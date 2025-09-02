@@ -1,0 +1,233 @@
+"use client";
+
+import { useMemo, useRef, useState } from "react";
+
+type TabKey = "node" | "python" | "curl";
+
+const BRAND = {
+  name: "GPYou Network",
+  apiBase: "https://api.gpynet.com",
+};
+
+const nodeSnippet = (prompt: string) => `import OpenAI from "openai";
+const client = new OpenAI({ baseURL: "${BRAND.apiBase}/v1", apiKey: process.env.GPYOU_API_KEY });
+
+const res = await client.chat.completions.create({
+  model: "gpy-chat",
+  messages: [
+    { role: "system", content: "You are a helpful assistant." },
+    { role: "user", content: ${JSON.stringify(prompt || "Write a friendly welcome message for new users.")} }
+  ],
+  stream: false
+});
+
+console.log(res.choices[0].message.content);`;
+
+const pythonSnippet = (prompt: string) => `from openai import OpenAI
+import os
+
+client = OpenAI(base_url="${BRAND.apiBase}/v1", api_key=os.getenv("GPYOU_API_KEY"))
+
+resp = client.chat.completions.create(
+    model="gpy-chat",
+    messages=[
+        {"role":"system","content":"You are a helpful assistant."},
+        {"role":"user","content": ${JSON.stringify(prompt || "Write a friendly welcome message for new users.")}}
+    ],
+)
+
+print(resp.choices[0].message.content)`;
+
+const curlSnippet = (prompt: string) => `curl ${BRAND.apiBase}/v1/chat/completions \\
+  -H "Authorization: Bearer GPYOU_API_KEY" \\
+  -H "Content-Type: application/json" \\
+  -d '{
+    "model": "gpy-chat",
+    "messages": [
+      {"role":"system","content":"You are a helpful assistant."},
+      {"role":"user","content": ${JSON.stringify(prompt || "Write a friendly welcome message for new users.")}}
+    ]
+  }'`;
+
+export default function PlaygroundPage() {
+  const [userPrompt, setUserPrompt] = useState("Write a friendly welcome message for new users.");
+  const [isStreaming, setIsStreaming] = useState(false);
+  const [assistant, setAssistant] = useState<string | null>(null);
+  const [tab, setTab] = useState<TabKey>("node");
+  const streamRef = useRef<number | null>(null);
+
+  const code = useMemo(() => {
+    if (tab === "node") return nodeSnippet(userPrompt);
+    if (tab === "python") return pythonSnippet(userPrompt);
+    return curlSnippet(userPrompt);
+  }, [tab, userPrompt]);
+
+  function handleGenerate() {
+    if (isStreaming) return;
+    setAssistant("");
+    setIsStreaming(true);
+
+    // Lightweight, local-only “stream” simulation so we don’t need a backend yet.
+    const demo = [
+      "Welcome to GPYou —",
+      " your new, private AI endpoint.",
+      " Plug in like OpenAI,",
+      " save money,",
+      " and keep your data yours.",
+    ];
+    let i = 0;
+    streamRef.current = window.setInterval(() => {
+      setAssistant((prev) => (prev ?? "") + demo[i]);
+      i += 1;
+      if (i >= demo.length) {
+        stopStream();
+      }
+    }, 350);
+  }
+
+  function stopStream() {
+    setIsStreaming(false);
+    if (streamRef.current) {
+      clearInterval(streamRef.current);
+      streamRef.current = null;
+    }
+  }
+
+  async function copy(text: string) {
+    try {
+      await navigator.clipboard.writeText(text);
+      alert("Copied!");
+    } catch {
+      alert("Press Ctrl/Cmd+C to copy.");
+    }
+  }
+
+  return (
+    <main className="min-h-screen bg-[var(--c-carbon)] text-neutral-100">
+
+      {/* Hero */}
+      <section className="px-6 py-10 md:py-14">
+        <div className="mx-auto grid max-w-6xl gap-8 md:grid-cols-2">
+          <div className="order-2 md:order-1">
+            <h1 className="text-3xl font-semibold md:text-4xl">See it in action</h1>
+            <p className="mt-4 text-neutral-300">
+              Type a prompt, watch it stream back, and copy a ready-to-use snippet. No lock-in, no jargon—just fast,
+              private AI that plugs in like OpenAI.
+            </p>
+            <ul className="mt-5 space-y-2 text-sm text-neutral-400">
+              <li>• Drop-in compatible with your existing client libraries</li>
+              <li>• Privacy-first: we don’t keep your prompts unless you choose to</li>
+              <li>• Fair, usage-based pricing with volume discounts</li>
+            </ul>
+          </div>
+
+          {/* Chat card */}
+          <div className="order-1 md:order-2 rounded-2xl border border-neutral-800 bg-neutral-900/40 p-4">
+            <div className="rounded-xl border border-neutral-800 bg-neutral-950 p-4">
+              <div className="mb-3 flex items-center justify-between text-sm text-neutral-400">
+                <span>Chat Preview</span>
+                <span>{isStreaming ? "Streaming…" : assistant ? "Done" : "Ready"}</span>
+              </div>
+
+              {/* User message */}
+              <div className="rounded-lg border border-neutral-800 bg-neutral-900 p-3 text-sm text-neutral-200">
+                <div className="opacity-80">You</div>
+                <div className="text-neutral-300 break-words">{userPrompt}</div>
+              </div>
+
+              {/* Assistant message */}
+              <div className="mt-3 rounded-lg border border-neutral-800 bg-neutral-900 p-3 text-sm">
+                <div className="opacity-80">GPYou</div>
+                <div className="mt-1 text-neutral-300 min-h-10">
+                  {assistant ? assistant : isStreaming ? (
+                    <span className="animate-pulse">Thinking…</span>
+                  ) : (
+                    <span className="text-neutral-500">Press “Generate” to preview a response.</span>
+                  )}
+                </div>
+              </div>
+
+              {/* Prompt input */}
+              <div className="mt-4 flex gap-2">
+                <input
+                  value={userPrompt}
+                  onChange={(e) => setUserPrompt(e.target.value)}
+                  className="w-full rounded-xl border border-neutral-800 bg-neutral-950 px-3 py-2 text-sm outline-none placeholder:text-neutral-500 focus:border-neutral-700"
+                  placeholder="Ask anything…"
+                />
+                <button
+                  onClick={isStreaming ? stopStream : handleGenerate}
+                  className="rounded-xl bg-[var(--c-copper)] px-4 py-2 text-sm font-medium text-neutral-900 hover:brightness-95"
+                >
+                  {isStreaming ? "Stop" : "Generate"}
+                </button>
+              </div>
+
+              {/* Quick stats (friendly wording) */}
+              <div className="mt-4 grid grid-cols-3 gap-2 text-xs text-neutral-400">
+                <div className="rounded border border-neutral-800 bg-neutral-900 p-2 text-center">Fast replies</div>
+                <div className="rounded border border-neutral-800 bg-neutral-900 p-2 text-center">Pay as you go</div>
+                <div className="rounded border border-neutral-800 bg-neutral-900 p-2 text-center">Private by default</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* Code snippets */}
+      <section className="px-6 pb-24">
+        <div className="mx-auto max-w-6xl">
+          <div className="flex items-center justify-between">
+            <h2 className="text-2xl font-semibold">Copy-paste to your app</h2>
+            <button
+              onClick={() => copy(code)}
+              className="rounded-lg border border-neutral-800 px-3 py-1.5 text-xs text-neutral-300 hover:bg-neutral-900/60"
+            >
+              Copy snippet
+            </button>
+          </div>
+
+          {/* Tabs */}
+          <div className="mt-4 flex gap-2 text-sm">
+            {[
+              ["node", "Node.js"],
+              ["python", "Python"],
+              ["curl", "cURL"],
+            ].map(([k, label]) => {
+              const active = tab === (k as TabKey);
+              return (
+                <button
+                  key={k}
+                  onClick={() => setTab(k as TabKey)}
+                  className={[
+                    "rounded-lg border px-3 py-1.5",
+                    active
+                      ? "border-[var(--c-verdigris)] bg-neutral-900 text-neutral-100"
+                      : "border-neutral-800 bg-neutral-900/40 text-neutral-300 hover:bg-neutral-900/70",
+                  ].join(" ")}
+                >
+                  {label}
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Code block */}
+          <div className="mt-3 rounded-xl border border-neutral-800 bg-neutral-950 p-4">
+            <pre className="overflow-x-auto text-sm leading-6 text-neutral-200">
+{code}
+            </pre>
+          </div>
+
+          {/* Helper footer */}
+          <div className="mt-3 text-xs text-neutral-500">
+            Works with the same OpenAI client libraries you already use. Set{" "}
+            <code className="rounded bg-neutral-900 px-1 py-0.5">baseURL</code> to{" "}
+            <code className="rounded bg-neutral-900 px-1 py-0.5">{BRAND.apiBase}/v1</code> and your{" "}
+            <code className="rounded bg-neutral-900 px-1 py-0.5">GPYOU_API_KEY</code>.
+          </div>
+        </div>
+      </section>
+    </main>
+  );
+}
