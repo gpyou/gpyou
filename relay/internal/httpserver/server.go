@@ -62,7 +62,10 @@ func New(log *slog.Logger, cfg config.Config, reg registry.Store, sch *scheduler
 	r.HandleFunc("/debug/pprof/symbol", pprof.Symbol)
 	r.HandleFunc("/debug/pprof/trace", pprof.Trace)
 
-	// v0 endpoints
+    // CORS: simple dev-friendly middleware; allow JSON posts from browsers
+    r.Use(corsMiddleware)
+
+    // v0 endpoints
 	r.Post("/v1/provider/heartbeat", s.providerHeartbeat)
 	r.Post("/v1/jobs/assign", s.jobsAssign)
 	r.Post("/v1/jobs/release", s.jobsRelease)
@@ -111,6 +114,29 @@ func (s *Server) write(w http.ResponseWriter, code int, v any) {
 			s.log.Warn("failed to encode response", "err", err)
 		}
 	}
+}
+
+// corsMiddleware sets permissive CORS headers suitable for local development
+// and handles OPTIONS preflight requests.
+func corsMiddleware(next http.Handler) http.Handler {
+    return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+        origin := r.Header.Get("Origin")
+        if origin != "" {
+            w.Header().Set("Access-Control-Allow-Origin", origin)
+            w.Header().Set("Vary", "Origin")
+        } else {
+            w.Header().Set("Access-Control-Allow-Origin", "*")
+        }
+        w.Header().Set("Access-Control-Allow-Methods", "GET,POST,OPTIONS")
+        w.Header().Set("Access-Control-Allow-Headers", "Content-Type, X-Provider-Key, Authorization")
+
+        if r.Method == http.MethodOptions {
+            // Preflight OK
+            w.WriteHeader(http.StatusNoContent)
+            return
+        }
+        next.ServeHTTP(w, r)
+    })
 }
 
 func (s *Server) providerHeartbeat(w http.ResponseWriter, r *http.Request) {

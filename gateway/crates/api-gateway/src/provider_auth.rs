@@ -60,17 +60,11 @@ async fn verify_provider_key(db: &Db, cache: &RedisPool, presented: &str) -> Res
 /// Extractor enforcing X-Provider-Key or `Authorization: Provider <key>`
 pub struct ProviderAuth(pub ProviderPrincipal);
 
-impl<S> FromRequestParts<S> for ProviderAuth
-where
-    S: Send + Sync,
-{
+impl FromRequestParts<crate::routes::AppState> for ProviderAuth {
     type Rejection = (StatusCode, &'static str);
 
-    fn from_request_parts(parts: &mut Parts, _state: &S) -> impl Future<Output = Result<Self, Self::Rejection>> + Send {
-        let state = parts
-            .extensions
-            .get::<axum::extract::State<crate::routes::AppState>>()
-            .cloned();
+    fn from_request_parts(parts: &mut Parts, state: &crate::routes::AppState) -> impl Future<Output = Result<Self, Self::Rejection>> + Send {
+        let app_state = state.clone();
 
         // Prefer explicit header
         let key_header = parts
@@ -88,7 +82,6 @@ where
             .map(str::to_owned);
 
         async move {
-            let axum::extract::State(app_state) = state.ok_or((StatusCode::INTERNAL_SERVER_ERROR, "State missing"))?;
             let cfg = app_state.cfg.clone();
             let db = app_state.db.clone();
             let redis = app_state.redis.clone();
@@ -129,4 +122,3 @@ where
         }
     }
 }
-

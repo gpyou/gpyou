@@ -1,6 +1,11 @@
 -- 0014_studio_leases.sql — assignments/leases from providers to jobs
 
-CREATE TYPE studio_lease_status AS ENUM ('ASSIGNED','RUNNING','COMPLETED','FAILED','CANCELED');
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_type WHERE typname = 'studio_lease_status') THEN
+    CREATE TYPE studio_lease_status AS ENUM ('ASSIGNED','RUNNING','COMPLETED','FAILED','CANCELED');
+  END IF;
+END$$;
 
 CREATE TABLE IF NOT EXISTS studio_leases (
   id uuid PRIMARY KEY,

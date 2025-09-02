@@ -34,9 +34,35 @@ ALTER TABLE usage_receipts ALTER COLUMN output_bytes SET NOT NULL;
 ALTER TABLE usage_receipts ALTER COLUMN status_code SET NOT NULL;
 
 -- Guard rails.
-ALTER TABLE usage_receipts
-  ADD CONSTRAINT usage_receipts_prompt_tokens_nn CHECK (prompt_tokens >= 0),
-  ADD CONSTRAINT usage_receipts_output_tokens_nn CHECK (output_tokens >= 0),
-  ADD CONSTRAINT usage_receipts_input_bytes_nn CHECK (input_bytes >= 0),
-  ADD CONSTRAINT usage_receipts_output_bytes_nn CHECK (output_bytes >= 0),
-  ADD CONSTRAINT usage_receipts_latency_ms_nn CHECK (latency_ms >= 0);
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint WHERE conname = 'usage_receipts_prompt_tokens_nn' AND conrelid = 'usage_receipts'::regclass
+  ) THEN
+    ALTER TABLE usage_receipts ADD CONSTRAINT usage_receipts_prompt_tokens_nn CHECK (prompt_tokens >= 0);
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint WHERE conname = 'usage_receipts_output_tokens_nn' AND conrelid = 'usage_receipts'::regclass
+  ) THEN
+    ALTER TABLE usage_receipts ADD CONSTRAINT usage_receipts_output_tokens_nn CHECK (output_tokens >= 0);
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint WHERE conname = 'usage_receipts_input_bytes_nn' AND conrelid = 'usage_receipts'::regclass
+  ) THEN
+    ALTER TABLE usage_receipts ADD CONSTRAINT usage_receipts_input_bytes_nn CHECK (input_bytes >= 0);
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint WHERE conname = 'usage_receipts_output_bytes_nn' AND conrelid = 'usage_receipts'::regclass
+  ) THEN
+    ALTER TABLE usage_receipts ADD CONSTRAINT usage_receipts_output_bytes_nn CHECK (output_bytes >= 0);
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint WHERE conname = 'usage_receipts_latency_ms_nn' AND conrelid = 'usage_receipts'::regclass
+  ) THEN
+    ALTER TABLE usage_receipts ADD CONSTRAINT usage_receipts_latency_ms_nn CHECK (latency_ms >= 0);
+  END IF;
+END$$;

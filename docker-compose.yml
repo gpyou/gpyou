@@ -1,0 +1,116 @@
+services:
+  postgres:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: gpyou
+      POSTGRES_PASSWORD: gpyou
+      POSTGRES_DB: gpyou
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+
+  redis:
+    image: redis:7
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  relay:
+    build:
+      context: ./relay
+      dockerfile: Dockerfile
+    image: gpyou/relay:dev
+    environment:
+      GO_PORT: "9090"
+      REGISTRY_BACKEND: "memory"
+      LEASES_BACKEND: "memory"
+      SCHEDULER_READONLY: "false"
+    ports:
+      - "9090:9090"
+    depends_on:
+      redis:
+        condition: service_started
+
+  mock-vllm:
+    build:
+      context: ./dev/mock-vllm
+      dockerfile: Dockerfile
+    image: gpyou/mock-vllm:dev
+    environment:
+      PORT: "3000"
+    ports:
+      - "3001:3000"
+
+  db-migrate:
+    image: postgres:16
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://gpyou:gpyou@postgres:5432/gpyou
+    volumes:
+      - ./gateway/migrations:/migrations:ro
+    entrypoint: ["bash", "-lc", "set -euo pipefail; for f in /migrations/*.sql; do echo '--- applying' $$f; psql \"$$DATABASE_URL\" -v ON_ERROR_STOP=1 -f \"$$f\"; done; echo 'migrations ok' "]
+
+  gateway:
+    build:
+      context: ./gateway
+      dockerfile: Dockerfile
+    image: gpyou/gateway:dev
+    environment:
+      BIND_ADDR: 0.0.0.0:8787
+      DATABASE_URL: postgresql://gpyou:gpyou@postgres:5432/gpyou
+      REDIS_URL: redis://redis:6379
+      VLLM_BASE_URL: http://mock-vllm:3000/v1
+      HMAC_ACTIVE_KID: dev-2025-08-27
+      DEV_OVERRIDE_API_KEY: sk_dev_ChangeMe
+      DEV_OVERRIDE_PROVIDER_KEY: pk_dev_ChangeMe
+      SCHEDULER_BASE_URLS: http://relay:9090
+      ENV: development
+      RUST_LOG: info
+    ports:
+      - "8787:8787"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      db-migrate:
+        condition: service_completed_successfully
+
+  seed-dev:
+    image: gpyou/gateway:dev
+    depends_on:
+      postgres:
+        condition: service_healthy
+      db-migrate:
+        condition: service_completed_successfully
+    environment:
+      DATABASE_URL: postgresql://gpyou:gpyou@postgres:5432/gpyou
+    entrypoint: ["/usr/local/bin/seed_dev", "--project-name", "Dev Project", "--api-key", "sk_dev_ChangeMe", "--kid", "dev-2025-08-27", "--region", "us-central1"]
+
+  seed-provider:
+    image: gpyou/gateway:dev
+    depends_on:
+      postgres:
+        condition: service_healthy
+      db-migrate:
+        condition: service_completed_successfully
+    environment:
+      DATABASE_URL: postgresql://gpyou:gpyou@postgres:5432/gpyou
+    entrypoint: ["/usr/local/bin/seed_provider", "--name", "Local Provider", "--key", "pk_dev_ChangeMe"]
+
+volumes:
+  pgdata:

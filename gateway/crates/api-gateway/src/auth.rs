@@ -2,7 +2,7 @@ use crate::{db::Db, redis::RedisPool};
 use anyhow::Result;
 use argon2::{Argon2, PasswordHash, PasswordVerifier};
 use axum::{
-    extract::{FromRequestParts, State},
+    extract::FromRequestParts,
     http::{header, request::Parts, StatusCode},
 };
 use redis::AsyncCommands;
@@ -68,18 +68,11 @@ pub async fn verify_api_key(db: &Db, cache: &RedisPool, presented: &str) -> Resu
 /// NOTE: This now pulls `State<AppState>` and also inserts `ApiPrincipal` into request extensions on success.
 pub struct ApiAuth(pub ApiPrincipal);
 
-impl<S> FromRequestParts<S> for ApiAuth
-where
-    S: Send + Sync,
-{
+impl FromRequestParts<crate::routes::AppState> for ApiAuth {
     type Rejection = (StatusCode, &'static str);
 
-    fn from_request_parts(parts: &mut Parts, _state: &S) -> impl Future<Output = Result<Self, Self::Rejection>> + Send {
-        // Access the router state directly (your AppState lives in routes::mod)
-        let state = parts
-            .extensions
-            .get::<State<crate::routes::AppState>>()
-            .cloned();
+    fn from_request_parts(parts: &mut Parts, state: &crate::routes::AppState) -> impl Future<Output = Result<Self, Self::Rejection>> + Send {
+        let app_state = state.clone();
 
         let authz = parts
             .headers
@@ -89,7 +82,6 @@ where
             .unwrap_or_default();
 
         async move {
-            let State(app_state) = state.ok_or((StatusCode::INTERNAL_SERVER_ERROR, "State missing"))?;
             let db = app_state.db.clone();
             let cfg = app_state.cfg.clone();
             let redis = app_state.redis.clone();
@@ -132,4 +124,3 @@ async fn dev_lookup_first_key(db: &Db) -> Result<Option<(Uuid, Uuid, String)>> {
     .await?;
     Ok(row.map(|r| (r.get("project_id"), r.get("id"), r.get("prefix"))))
 }
-

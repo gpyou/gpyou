@@ -1,8 +1,13 @@
 -- 0012_studio_jobs.sql — basic Studio job lifecycle storage
 
-CREATE TYPE studio_job_status AS ENUM (
-  'PENDING', 'ASSIGNED', 'RUNNING', 'COMPLETED', 'FAILED', 'CANCELED'
-);
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_type WHERE typname = 'studio_job_status') THEN
+    CREATE TYPE studio_job_status AS ENUM (
+      'PENDING', 'ASSIGNED', 'RUNNING', 'COMPLETED', 'FAILED', 'CANCELED'
+    );
+  END IF;
+END$$;
 
 CREATE TABLE IF NOT EXISTS studio_jobs (
   id uuid PRIMARY KEY,
