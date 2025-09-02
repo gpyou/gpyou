@@ -1,0 +1,50 @@
+// crates/api-gateway/src/routes/mod.rs
+use axum::{routing::{get, post}, Router};
+
+use crate::{config::Config, db::Db, redis::RedisPool};
+use crate::ws::ProviderHub;
+
+pub mod chat;
+pub mod embeddings;
+pub mod models;
+pub mod health;
+pub mod billing;
+pub mod usage;
+pub mod admin;
+pub mod studio;
+pub mod providers;
+
+#[derive(Clone)]
+pub struct AppState {
+    pub db: Db,
+    pub cfg: Config,
+    pub http: reqwest::Client,
+    pub redis: RedisPool,
+    pub ws: ProviderHub,
+}
+
+pub fn routes() -> Router<AppState> {
+    Router::new()
+        // OpenAI-compatible
+        .route("/v1/chat/completions", post(chat::chat_completions))
+        .route("/v1/embeddings", post(embeddings::embeddings))
+        .route("/v1/models", get(models::models))
+        // Health
+        .route("/health", get(health::healthz))
+        // Billing / Estimates
+        .route("/v1/billing/estimate/chat", post(billing::estimate_chat))
+        .route("/v1/billing/estimate/embeddings", post(billing::estimate_embeddings))
+        .route("/v1/billing/estimate/studio", post(studio::estimate_studio))
+        // Usage (for dashboard charts)
+        .route("/v1/usage/daily", get(usage::daily))
+        // Studio
+        .route("/v1/studio/jobs", post(studio::create_job))
+        .route("/v1/studio/jobs/{id}", get(studio::job_status))
+        // Admin (key management)
+        .route("/v1/api-keys", get(admin::list_api_keys).post(admin::create_api_key))
+        // Providers (heartbeat + lease lifecycle)
+        .route("/v1/providers/heartbeat", post(providers::heartbeat))
+        .route("/v1/providers/ws", get(providers::ws_upgrade))
+        .route("/v1/studio/leases/{lease_id}/progress", post(providers::lease_progress))
+        .route("/v1/studio/leases/{lease_id}/complete", post(providers::lease_complete))
+}

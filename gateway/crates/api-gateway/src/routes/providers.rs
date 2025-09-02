@@ -1,0 +1,308 @@
+// crates/api-gateway/src/routes/providers.rs
+use axum::{extract::{State, Path}, Json};
+use axum::extract::ws::{WebSocketUpgrade, WebSocket};
+use axum::response::IntoResponse;
+use serde::{Deserialize, Serialize};
+use sqlx::Row;
+use tracing::{error, info};
+use uuid::Uuid;
+
+use super::AppState;
+use crate::errors::ApiError;
+use crate::provider_auth::ProviderAuth;
+use crate::ws::run_provider_ws;
+
+/// ——— Heartbeat payload & response ———
+#[derive(Deserialize)]
+pub struct Heartbeat {
+    pub name: Option<String>,
+    pub version: Option<String>,
+    pub comfy_base_url: Option<String>,
+    pub capacity: Capacity,
+    pub supports: Supports,
+}
+
+#[derive(Deserialize)]
+pub struct Capacity {
+    pub max_parallel: i32,
+    pub in_use: i32,
+}
+
+#[derive(Deserialize, Serialize)]
+pub struct Supports {
+    pub kinds: Vec<String>,   // "image.generate" | "image.upscale" | "video.generate"
+    pub models: Vec<String>,  // freeform tags, e.g. "sdxl", "flux", "svd", etc.
+}
+
+#[derive(Serialize)]
+pub struct Assignment {
+    pub lease_id: Uuid,
+    pub job_id: Uuid,
+    pub spec: serde_json::Value, // StudioJobSpec JSON
+}
+
+#[derive(Serialize)]
+pub struct HeartbeatResp {
+    pub assigned: Vec<Assignment>,
+}
+
+pub async fn heartbeat(
+    State(state): State<AppState>,
+    ProviderAuth(p): ProviderAuth,
+    Json(hb): Json<Heartbeat>,
+) -> Result<Json<HeartbeatResp>, ApiError> {
+    // upsert providers row
+    sqlx::query(
+        r#"
+        INSERT INTO providers (id, name, comfy_base_url, capabilities, last_seen_at, max_parallel, in_use)
+        VALUES ($1, $2, $3, $4, now(), $5, $6)
+        ON CONFLICT (id)
+        DO UPDATE SET
+          name = COALESCE($2, providers.name),
+          comfy_base_url = COALESCE($3, providers.comfy_base_url),
+          capabilities = $4,
+          last_seen_at = now(),
+          max_parallel = $5,
+          in_use = $6
+        "#,
+    )
+    .bind(p.provider_id)
+    .bind(hb.name.as_deref())
+    .bind(hb.comfy_base_url.as_deref())
+    .bind(serde_json::json!({"version": hb.version, "supports": hb.supports}))
+    .bind(hb.capacity.max_parallel.max(0))
+    .bind(hb.capacity.in_use.max(0))
+    .execute(&state.db)
+    .await
+    .map_err(|e| ApiError::Anyhow(e.into()))?;
+
+    let mut assigned: Vec<Assignment> = Vec::new();
+
+    // how many can we take now?
+    let available = (hb.capacity.max_parallel - hb.capacity.in_use).max(0);
+    if available == 0 {
+        return Ok(Json(HeartbeatResp { assigned }));
+    }
+
+    // Match models by substring against spec->>'model'
+    let models = hb.supports.models.into_iter().map(|s| s.to_lowercase()).collect::<Vec<_>>();
+    let kinds  = hb.supports.kinds;
+
+    let mut tx = state.db.begin().await.map_err(|e| ApiError::Anyhow(e.into()))?;
+    for _ in 0..available {
+        // Atomically pick one PENDING job matching any of the provider kinds/models
+        let row = sqlx::query(
+            r#"
+            SELECT j.id, j.spec
+            FROM studio_jobs j
+            WHERE j.status = 'PENDING'
+              AND (j.kind = ANY($1))
+              AND (LOWER(j.spec->>'model')) = ANY($2)
+            ORDER BY j.created_at
+            FOR UPDATE SKIP LOCKED
+            LIMIT 1
+            "#,
+        )
+        .bind(&kinds[..])
+        .bind(&models[..])
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|e| ApiError::Anyhow(e.into()))?;
+
+        let Some(job_row) = row else { break; };
+
+        let job_id: Uuid = job_row.get("id");
+        let spec: serde_json::Value = job_row.get("spec");
+        let lease_id = Uuid::now_v7();
+
+        // Create lease + advance status
+        sqlx::query(
+            r#"
+            INSERT INTO studio_leases (id, job_id, provider_id, status, leased_at, lease_expires_at)
+            VALUES ($1, $2, $3, 'ASSIGNED', now(), now() + interval '10 minutes');
+            UPDATE studio_jobs SET status='ASSIGNED', started_at = COALESCE(started_at, now()) WHERE id=$2;
+            "#,
+        )
+        .bind(lease_id)
+        .bind(job_id)
+        .bind(p.provider_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| ApiError::Anyhow(e.into()))?;
+
+        assigned.push(Assignment { lease_id, job_id, spec });
+    }
+    tx.commit().await.map_err(|e| ApiError::Anyhow(e.into()))?;
+
+    Ok(Json(HeartbeatResp { assigned }))
+}
+
+/// Provider-authenticated WebSocket for instant notifications.
+pub async fn ws_upgrade(
+    State(state): State<AppState>,
+    ProviderAuth(p): ProviderAuth,
+    ws: WebSocketUpgrade,
+) -> impl IntoResponse {
+    ws.on_upgrade(move |socket: WebSocket| async move {
+        run_provider_ws(state.ws.clone(), p.provider_id, socket).await;
+    })
+}
+
+/// Optional progress pings (store last_progress & keepalive)
+#[derive(Deserialize)]
+pub struct ProgressPing { #[allow(dead_code)] pub stage: Option<String>, pub note: Option<String> }
+
+pub async fn lease_progress(
+    State(state): State<AppState>,
+    ProviderAuth(_p): ProviderAuth,
+    Path(lease_id): Path<Uuid>,
+    Json(pg): Json<ProgressPing>,
+) -> Result<String, ApiError> {
+    sqlx::query(
+        r#"
+        UPDATE studio_leases
+        SET last_progress = now(), progress_note = $2
+        WHERE id = $1
+        "#,
+    )
+    .bind(lease_id)
+    .bind(pg.note.as_deref())
+    .execute(&state.db)
+    .await
+    .map_err(|e| ApiError::Anyhow(e.into()))?;
+    Ok("ok".into())
+}
+
+/// Provider marks completion and (optionally) uploads assets later.
+/// We finalize job + write a usage receipt now.
+#[derive(Deserialize)]
+pub struct CompleteReq {
+    pub ok: bool,
+    pub wu_final: Option<f64>,
+    pub assets: Option<Vec<AssetIn>>,
+    pub model: Option<String>, // allow provider to echo resolved model tag
+}
+
+#[derive(Deserialize)]
+pub struct AssetIn {
+    pub url: String,
+    pub kind: Option<String>, // "image"|"video"|"thumb"|...
+    pub bytes: Option<i64>,
+}
+
+pub async fn lease_complete(
+    State(state): State<AppState>,
+    ProviderAuth(p): ProviderAuth,
+    Path(lease_id): Path<Uuid>,
+    Json(done): Json<CompleteReq>,
+) -> Result<String, ApiError> {
+    // Resolve lease → job
+    let row = sqlx::query(
+        r#"
+        SELECT l.job_id, j.project_id, j.api_key_id, j.model, j.wu_est
+        FROM studio_leases l
+        JOIN studio_jobs j ON j.id = l.job_id
+        WHERE l.id = $1 AND l.provider_id = $2
+        "#,
+    )
+    .bind(lease_id)
+    .bind(p.provider_id)
+    .fetch_optional(&state.db)
+    .await
+    .map_err(|e| ApiError::Anyhow(e.into()))?;
+
+    let Some(r) = row else { return Err(ApiError::Anyhow(anyhow::anyhow!("lease not found"))); };
+
+    let job_id: Uuid = r.get("job_id");
+    let project_id: Uuid = r.get("project_id");
+    let api_key_id: Uuid = r.get("api_key_id");
+    let model: String = done.model.or_else(|| r.try_get::<String,_>("model").ok()).unwrap_or_else(|| "studio".into());
+    let wu_est: f64 = r.get::<Option<f64>, _>("wu_est").unwrap_or(6.0);
+
+    let wu_final = done.wu_final.unwrap_or(wu_est);
+
+    let mut tx = state.db.begin().await.map_err(|e| ApiError::Anyhow(e.into()))?;
+
+    // Update lease + job
+    sqlx::query("UPDATE studio_leases SET status=$2, completed_at=now() WHERE id=$1")
+        .bind(lease_id)
+        .bind(if done.ok { "COMPLETED" } else { "FAILED" })
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| ApiError::Anyhow(e.into()))?;
+
+    sqlx::query("UPDATE studio_jobs SET status=$2, ended_at=now(), wu_final=$3 WHERE id=$1")
+        .bind(job_id)
+        .bind(if done.ok { "COMPLETED" } else { "FAILED" })
+        .bind(wu_final)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| ApiError::Anyhow(e.into()))?;
+
+    // Persist assets (if provided)
+    if let Some(list) = done.assets {
+        for a in list {
+            sqlx::query(
+                r#"INSERT INTO studio_assets (job_id, provider_id, kind, url, bytes) VALUES ($1,$2,$3,$4,$5)"#,
+            )
+            .bind(job_id)
+            .bind(p.provider_id)
+            .bind(a.kind.as_deref().unwrap_or("unknown"))
+            .bind(a.url)
+            .bind(a.bytes.unwrap_or(0))
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| ApiError::Anyhow(e.into()))?;
+        }
+    }
+
+    tx.commit().await.map_err(|e| ApiError::Anyhow(e.into()))?;
+
+    // ——— Write usage receipt (same pipeline as chat/embeddings) ———
+    let started_at = chrono::Utc::now();
+    let ended_at   = chrono::Utc::now();
+    let latency_ms = 0i64;
+
+    let body = crate::receipts::UsageReceiptBody {
+        id: Uuid::now_v7(),
+        project_id,
+        api_key_id,
+        model_id: &model,
+        region: None,
+        started_at,
+        ended_at,
+        latency_ms,
+        prompt_tokens: 0,
+        output_tokens: 0,
+    };
+
+    let request_sha = None::<Vec<u8>>;
+    let response_sha = None::<Vec<u8>>;
+
+    match crate::receipts::load_hmac_key(&state.db, &state.cfg.hmac_active_kid).await {
+        Ok(hkey) => {
+            let signed = crate::receipts::sign_receipt_body(&body, &hkey);
+            let extras = crate::receipts::ReceiptExtras {
+                endpoint: "studio",
+                request_id: job_id,
+                input_bytes: 0,
+                output_bytes: 0,
+                status_code: if done.ok { 200 } else { 500 },
+                request_sha256: request_sha,
+                response_sha256: response_sha,
+            };
+            let bill = crate::receipts::BillingFields { price_usd: None, wu: Some(wu_final) };
+
+            if let Err(e) = crate::receipts::insert_signed_receipt_billed(&state.db, &signed, &body, &extras, &bill).await {
+                error!(error=?e, "studio receipt insert failed");
+            } else {
+                let _ = crate::webhooks::enqueue_receipt(&state.db, body.id).await;
+                info!(?job_id, ?wu_final, "studio receipt stored (provider)");
+            }
+        }
+        Err(e) => error!(error=?e, "no active HMAC key for studio receipt"),
+    }
+
+    Ok("ok".into())
+}
+

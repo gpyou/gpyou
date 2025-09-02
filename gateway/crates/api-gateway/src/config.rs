@@ -1,0 +1,179 @@
+use anyhow::Result;
+use serde::{de, Deserialize, Deserializer};
+use std::fmt;
+
+#[derive(Debug, Deserialize, Clone)]
+pub struct Config {
+    pub bind_addr: String,
+    pub database_url: String,
+    pub redis_url: String,
+    pub vllm_base_url: String,
+    pub dev_override_api_key: Option<String>,
+    pub hmac_active_kid: String,
+    pub comfy_direct_url: Option<String>,
+    pub dev_override_provider_key: Option<String>,
+    // Optional list of Relay/Scheduler base URLs (http://host:9090)
+    #[serde(default, deserialize_with = "deserialize_urls")]
+    pub scheduler_base_urls: Vec<String>,
+    // Region hint for scheduling
+    pub region: Option<String>,
+    #[serde(default = "default_rate_limit_namespace")]
+    pub rate_limit_namespace: String,
+    #[serde(default = "default_rate_limit_refill")]
+    pub rate_limit_refill: u64,
+    #[serde(default = "default_rate_limit_burst")]
+    pub rate_limit_burst: u64,
+}
+
+impl Config {
+    pub fn from_env() -> Result<Self> {
+        dotenvy::dotenv().ok();
+        // Read from environment variables. We avoid using a single-underscore
+        // separator because many env var names contain single underscores (e.g.
+        // DATABASE_URL) and treating '_' as a nesting separator would turn
+        // DATABASE_URL into a nested key like "database.url" which doesn't
+        // match the flat struct fields (e.g. `database_url`). Use a double
+        // underscore as the separator so single underscores remain part of the
+        // key names.
+        let cfg = config::Config::builder()
+            .set_default("bind_addr", "0.0.0.0:8080")?
+            .add_source(
+                config::Environment::default()
+                    .separator("__")
+                    .try_parsing(true),
+            )
+            .build()?;
+        cfg.try_deserialize().map_err(Into::into)
+    }
+}
+
+fn default_rate_limit_namespace() -> String { "rl".to_string() }
+fn default_rate_limit_refill() -> u64 { 1 }
+fn default_rate_limit_burst() -> u64 { 60 }
+
+fn deserialize_urls<'de, D>(deserializer: D) -> Result<Vec<String>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    struct UrlsVisitor;
+
+    impl<'de> de::Visitor<'de> for UrlsVisitor {
+        type Value = Vec<String>;
+
+        fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+            formatter.write_str("a string or list of strings")
+        }
+
+        fn visit_str<E>(self, v: &str) -> Result<Self::Value, E>
+        where
+            E: de::Error,
+        {
+            Ok(v.split(',')
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect())
+        }
+
+        fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
+        where
+            A: de::SeqAccess<'de>,
+        {
+            let mut out = Vec::new();
+            while let Some(value) = seq.next_element::<String>()? {
+                out.push(value);
+            }
+            Ok(out)
+        }
+    }
+
+    deserializer.deserialize_any(UrlsVisitor)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::env;
+    use std::sync::Mutex;
+
+    static ENV_MUTEX: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn loads_configuration_from_environment() {
+        let _guard = ENV_MUTEX.lock().unwrap();
+
+        // Preserve existing environment variables
+        let prev_database = env::var("DATABASE_URL").ok();
+        let prev_redis = env::var("REDIS_URL").ok();
+        let prev_vllm = env::var("VLLM_BASE_URL").ok();
+        let prev_kid = env::var("HMAC_ACTIVE_KID").ok();
+        let prev_override = env::var("DEV_OVERRIDE_API_KEY").ok();
+        let prev_sched = env::var("SCHEDULER_BASE_URLS").ok();
+        let prev_rl_ns = env::var("RATE_LIMIT_NAMESPACE").ok();
+        let prev_rl_refill = env::var("RATE_LIMIT_REFILL").ok();
+        let prev_rl_burst = env::var("RATE_LIMIT_BURST").ok();
+
+        env::set_var("DATABASE_URL", "postgres://localhost/db");
+        env::set_var("REDIS_URL", "redis://localhost");
+        env::set_var("VLLM_BASE_URL", "http://vllm");
+        env::set_var("HMAC_ACTIVE_KID", "kid123");
+        env::set_var("DEV_OVERRIDE_API_KEY", "override");
+        env::set_var("SCHEDULER_BASE_URLS", "http://sched1,http://sched2");
+        env::set_var("RATE_LIMIT_NAMESPACE", "rl");
+        env::set_var("RATE_LIMIT_REFILL", "2");
+        env::set_var("RATE_LIMIT_BURST", "10");
+
+        let cfg = Config::from_env().expect("load config");
+
+        assert_eq!(cfg.bind_addr, "0.0.0.0:8080");
+        assert_eq!(cfg.database_url, "postgres://localhost/db");
+        assert_eq!(cfg.redis_url, "redis://localhost");
+        assert_eq!(cfg.vllm_base_url, "http://vllm");
+        assert_eq!(cfg.hmac_active_kid, "kid123");
+        assert_eq!(cfg.dev_override_api_key.as_deref(), Some("override"));
+        assert_eq!(
+            cfg.scheduler_base_urls,
+            vec!["http://sched1", "http://sched2"]
+        );
+        assert_eq!(cfg.rate_limit_namespace, "rl");
+        assert_eq!(cfg.rate_limit_refill, 2);
+        assert_eq!(cfg.rate_limit_burst, 10);
+
+        // Restore environment variables
+        match prev_database {
+            Some(v) => env::set_var("DATABASE_URL", v),
+            None => env::remove_var("DATABASE_URL"),
+        };
+        match prev_redis {
+            Some(v) => env::set_var("REDIS_URL", v),
+            None => env::remove_var("REDIS_URL"),
+        };
+        match prev_vllm {
+            Some(v) => env::set_var("VLLM_BASE_URL", v),
+            None => env::remove_var("VLLM_BASE_URL"),
+        };
+        match prev_kid {
+            Some(v) => env::set_var("HMAC_ACTIVE_KID", v),
+            None => env::remove_var("HMAC_ACTIVE_KID"),
+        };
+        match prev_override {
+            Some(v) => env::set_var("DEV_OVERRIDE_API_KEY", v),
+            None => env::remove_var("DEV_OVERRIDE_API_KEY"),
+        };
+        match prev_sched {
+            Some(v) => env::set_var("SCHEDULER_BASE_URLS", v),
+            None => env::remove_var("SCHEDULER_BASE_URLS"),
+        };
+        match prev_rl_ns {
+            Some(v) => env::set_var("RATE_LIMIT_NAMESPACE", v),
+            None => env::remove_var("RATE_LIMIT_NAMESPACE"),
+        };
+        match prev_rl_refill {
+            Some(v) => env::set_var("RATE_LIMIT_REFILL", v),
+            None => env::remove_var("RATE_LIMIT_REFILL"),
+        };
+        match prev_rl_burst {
+            Some(v) => env::set_var("RATE_LIMIT_BURST", v),
+            None => env::remove_var("RATE_LIMIT_BURST"),
+        };
+    }
+}

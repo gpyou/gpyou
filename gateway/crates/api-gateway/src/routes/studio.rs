@@ -1,0 +1,231 @@
+// crates/api-gateway/src/routes/studio.rs
+use axum::{extract::{Path, State}, http::HeaderMap, Json};
+use serde::Serialize;
+use tracing::{error, info};
+use uuid::Uuid;
+use sqlx::Row;
+
+use super::AppState;
+use crate::{auth::ApiAuth, errors::ApiError};
+use crate::idempotency::{compute_dedup_sha, get as idem_get, put as idem_put};
+use crate::receipts::{UsageReceiptBody, load_hmac_key, sign_receipt_body, insert_signed_receipt_billed, ReceiptExtras, BillingFields};
+use crate::types::studio::{StudioJobSpec, StudioEstimate, CreateStudioJobResp};
+use crate::studio::wu::estimate_wu;
+
+#[derive(Serialize)]
+pub struct JobStatusResp {
+    job_id: Uuid,
+    status: String,
+    wu_estimate: Option<f64>,
+    wu_final: Option<f64>,
+    error: Option<String>,
+}
+
+pub async fn estimate_studio(
+    State(_state): State<AppState>,
+    ApiAuth(_p): ApiAuth,
+    Json(spec): Json<StudioJobSpec>,
+) -> Result<Json<StudioEstimate>, ApiError> {
+    let wu = estimate_wu(&spec);
+    Ok(Json(StudioEstimate { wu_estimate: wu, price_usd: None }))
+}
+
+pub async fn create_job(
+    State(state): State<AppState>,
+    ApiAuth(principal): ApiAuth,
+    headers: HeaderMap,
+    Json(spec): Json<StudioJobSpec>,
+) -> Result<Json<CreateStudioJobResp>, ApiError> {
+    // ——— Idempotency (optional) ———
+    let idem_key = headers.get("Idempotency-Key").and_then(|v| v.to_str().ok());
+    let canonical = serde_json::to_vec(&spec).unwrap_or_default();
+    let dedup_sha = compute_dedup_sha("POST", "/v1/studio/jobs", principal.project_id, &canonical);
+
+    if let Some(k) = idem_key {
+        if let Ok(Some(cached)) = idem_get(&state.db, principal.project_id, k, &dedup_sha).await {
+            let v: CreateStudioJobResp = serde_json::from_value(cached).unwrap_or_else(|_| CreateStudioJobResp {
+                job_id: Uuid::nil(), status: "unknown".into(),
+                estimate: StudioEstimate { wu_estimate: 0.0, price_usd: None }
+            });
+            return Ok(Json(v));
+        }
+    }
+
+    let wu = estimate_wu(&spec);
+    let job_id = Uuid::now_v7();
+
+    // Insert job row (queued)
+    let spec_val = serde_json::to_value(&spec).map_err(|e| ApiError::Anyhow(e.into()))?;
+    sqlx::query(
+        r#"
+        INSERT INTO studio_jobs (id, project_id, api_key_id, kind, model, spec, status, wu_est, created_at, queued_at)
+        VALUES ($1,$2,$3,$4,$5,$6,'PENDING',$7, now(), now())
+        "#,
+    )
+    .bind(job_id)
+    .bind(principal.project_id)
+    .bind(principal.api_key_id)
+    .bind(match spec.kind { crate::types::studio::StudioKind::ImageGenerate => "image.generate",
+                            crate::types::studio::StudioKind::ImageUpscale   => "image.upscale",
+                            crate::types::studio::StudioKind::VideoGenerate  => "video.generate", })
+    .bind(&spec.model)
+    .bind(spec_val)
+    .bind(wu)
+    .execute(&state.db)
+    .await
+    .map_err(|e| ApiError::Anyhow(e.into()))?;
+
+    // Optional DEV direct-run against a single ComfyUI (for local testing)
+    // Clone owned values so the spawned task has 'static captures.
+    if let Some(base) = state.cfg.comfy_direct_url.clone() {
+        if let Some(graph) = spec.graph_json.clone() {
+            let http = state.http.clone();
+            let db = state.db.clone();
+            let cfg = state.cfg.clone();
+            let model = spec.model.clone();
+            let project_id = principal.project_id;
+            let api_key_id = principal.api_key_id;
+            let canonical_req = canonical.clone();
+
+            tokio::spawn(async move {
+                // Mark RUNNING
+                let _ = sqlx::query("UPDATE studio_jobs SET status='RUNNING', started_at=now() WHERE id=$1")
+                    .bind(job_id).execute(&db).await;
+
+                // Submit to Comfy
+                let prompt_id = match crate::studio::comfy::submit_graph(&http, &base, &graph).await {
+                    Ok(pid) => pid,
+                    Err(e) => {
+                        error!(error=?e, "comfy submit failed");
+                        let _ = sqlx::query("UPDATE studio_jobs SET status='FAILED', error=$2 WHERE id=$1")
+                            .bind(job_id).bind(format!("{e:?}")).execute(&db).await;
+                        return;
+                    }
+                };
+
+                info!(?prompt_id, ?job_id, "studio job submitted (dev-direct)");
+
+                // v0: we don't poll results; mark COMPLETED immediately with wu_final = wu_est
+                let _ = sqlx::query(
+                    "UPDATE studio_jobs SET status='COMPLETED', ended_at=now(), wu_final=wu_est WHERE id=$1",
+                )
+                .bind(job_id)
+                .execute(&db)
+                .await;
+
+                // ——— Write a usage receipt (endpoint = 'studio') ———
+                let started_at = chrono::Utc::now(); // best-effort
+                let ended_at = chrono::Utc::now();
+                let latency_ms = 0i64;
+
+                let body = UsageReceiptBody {
+                    id: Uuid::now_v7(),
+                    project_id,
+                    api_key_id,
+                    model_id: &model,
+                    region: None,
+                    started_at,
+                    ended_at,
+                    latency_ms,
+                    prompt_tokens: 0,
+                    output_tokens: 0,
+                };
+
+                // Hashes of request/response (no response body here)
+                let request_sha = {
+                    use sha2::{Digest, Sha256};
+                    let mut h = Sha256::new();
+                    h.update(&canonical_req);
+                    Some(h.finalize().to_vec())
+                };
+                let response_sha = None::<Vec<u8>>;
+
+                match load_hmac_key(&db, &cfg.hmac_active_kid).await {
+                    Ok(hkey) => {
+                        let signed = sign_receipt_body(&body, &hkey);
+                        let extras = ReceiptExtras {
+                            endpoint: "studio",
+                            request_id: job_id, // reuse job_id as logical request id
+                            input_bytes: canonical_req.len() as i32,
+                            output_bytes: 0,
+                            status_code: 200,
+                            request_sha256: request_sha,
+                            response_sha256: response_sha,
+                        };
+                        let bill = BillingFields { price_usd: None, wu: Some(wu) };
+
+                        if let Err(e) = insert_signed_receipt_billed(&db, &signed, &body, &extras, &bill).await {
+                            error!(error=?e, "studio receipt insert failed");
+                        } else {
+                            let _ = crate::webhooks::enqueue_receipt(&db, body.id).await;
+                            info!(?job_id, ?wu, "studio receipt stored");
+                        }
+                    }
+                    Err(e) => error!(error=?e, "no active HMAC key for studio receipt"),
+                }
+            });
+        }
+    }
+
+    let resp = CreateStudioJobResp {
+        job_id,
+        status: "PENDING".into(),
+        estimate: StudioEstimate { wu_estimate: wu, price_usd: None },
+    };
+
+    // Notify connected providers over WebSocket (hybrid push/pull)
+    {
+        let kind = match spec.kind { crate::types::studio::StudioKind::ImageGenerate => "image.generate",
+                                      crate::types::studio::StudioKind::ImageUpscale   => "image.upscale",
+                                      crate::types::studio::StudioKind::VideoGenerate  => "video.generate", };
+        let payload = serde_json::json!({
+            "type": "job_available",
+            "job_id": job_id, // informational: providers still call heartbeat for assignment
+            "kind": kind,
+            "model": spec.model,
+        }).to_string();
+        // Fire-and-forget broadcast; providers will self-filter and then call heartbeat
+        let _ = state.ws.broadcast_text(&payload).await;
+    }
+
+    // idempotency store
+    if let Some(k) = idem_key {
+        match serde_json::to_value(&resp) {
+            Ok(v) => { let _ = idem_put(&state.db, principal.project_id, k, &dedup_sha, &v).await; }
+            Err(e) => { tracing::error!(error=?e, "failed to serialize studio idempotency response"); }
+        }
+    }
+
+    Ok(Json(resp))
+}
+
+pub async fn job_status(
+    State(state): State<AppState>,
+    ApiAuth(principal): ApiAuth,
+    Path(job_id): Path<Uuid>,
+) -> Result<Json<JobStatusResp>, ApiError> {
+    let row = sqlx::query(
+        r#"
+        SELECT status, wu_est, wu_final, error
+        FROM studio_jobs
+        WHERE id = $1 AND project_id = $2
+        "#,
+    )
+    .bind(job_id)
+    .bind(principal.project_id)
+    .fetch_optional(&state.db)
+    .await
+    .map_err(|e| ApiError::Anyhow(e.into()))?;
+
+    if let Some(r) = row {
+        Ok(Json(JobStatusResp {
+            job_id,
+            status: r.get::<String, _>("status"),
+            wu_estimate: r.try_get::<Option<f64>, _>("wu_est").ok().flatten(),
+            wu_final: r.try_get::<Option<f64>, _>("wu_final").ok().flatten(),
+            error: r.try_get::<Option<String>, _>("error").ok().flatten(),
+        }))
+    } else {
+        Err(ApiError::Anyhow(anyhow::anyhow!("not found")))
+    }
+}

@@ -1,0 +1,503 @@
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use axum::{extract::State, http::HeaderMap, response::Response, Json};
+use bytes::Bytes;
+use futures::StreamExt;
+use tokio::sync::{mpsc, Mutex};
+use tokio_stream::wrappers::ReceiverStream;
+use tracing::{error, info, instrument, warn};
+use uuid::Uuid;
+
+use super::AppState;
+use crate::relay;
+use crate::{
+    auth::ApiAuth,
+    idempotency::{compute_dedup_sha, get as idem_get, put as idem_put},
+    pricing::price_and_wu,
+    receipts::{
+        insert_signed_receipt_billed, load_hmac_key, sign_receipt_body, BillingFields,
+        ReceiptExtras, UsageReceiptBody,
+    },
+    tokenization::{count_output_tokens, count_prompt_tokens},
+    types::openai::ChatCompletionRequest,
+};
+
+#[instrument(skip_all, fields(model = %payload.model))]
+pub async fn chat_completions(
+    State(state): State<AppState>,
+    ApiAuth(principal): ApiAuth,
+    headers: HeaderMap,
+    Json(payload): Json<ChatCompletionRequest>,
+) -> Result<Response, crate::errors::ApiError> {
+    let started_wall = Instant::now();
+    let started_at = chrono::Utc::now();
+
+    // Prepare upstream JSON; default to stream=true unless provided
+    let mut upstream = serde_json::to_value(&payload).unwrap_or_default();
+    if upstream.get("stream").is_none() {
+        upstream["stream"] = serde_json::json!(true);
+    }
+    let want_stream = upstream
+        .get("stream")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
+    let canonical_req = serde_json::to_vec(&upstream).unwrap_or_default();
+
+    // Token estimates
+    let prompt_text = payload
+        .messages
+        .iter()
+        .map(|m| m.content.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let prompt_tokens = count_prompt_tokens(&payload.model, &prompt_text).unwrap_or(0) as i32;
+
+    // Idempotency for non-stream
+    let idem_key = headers
+        .get("Idempotency-Key")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_owned());
+    if !want_stream {
+        let dedup_sha = compute_dedup_sha(
+            "POST",
+            "/v1/chat/completions",
+            principal.project_id,
+            &canonical_req,
+        );
+        if let Some(k) = idem_key.as_deref() {
+            if let Ok(Some(cached)) = idem_get(&state.db, principal.project_id, k, &dedup_sha).await
+            {
+                let bytes = serde_json::to_vec(&cached).unwrap_or_else(|_| b"{}".to_vec());
+                let resp = Response::builder()
+                    .status(200)
+                    .header("content-type", "application/json")
+                    .body(axum::body::Body::from(bytes))
+                    .map_err(|e| crate::errors::ApiError::Anyhow(e.into()))?;
+                return Ok(resp);
+            }
+        }
+    }
+
+    // Scheduler step (optional)
+    let job_id = Uuid::new_v4().to_string();
+    let mut schedule: Option<relay::ScheduleChatResp> = None;
+    let mut sched_base: Option<String> = None;
+    if !state.cfg.scheduler_base_urls.is_empty() {
+        let region = state.cfg.region.as_deref();
+        match relay::schedule_chat_any(
+            &state.http,
+            &state.cfg.scheduler_base_urls,
+            &job_id,
+            &payload.model,
+            region,
+            true,
+        )
+        .await
+        {
+            Ok((s, base)) => {
+                schedule = Some(s);
+                sched_base = Some(base);
+            }
+            Err(e) => {
+                warn!(error=?e, "scheduler unavailable; fall back to VLLM_BASE_URL");
+            }
+        }
+    }
+
+    // Helper to build URL
+    let build_url = |base: &str| format!("{}/chat/completions", base.trim_end_matches('/'));
+    let http = state.http.clone();
+
+    // Non-stream or no scheduler: single upstream
+    if !want_stream || schedule.is_none() {
+        let url = schedule
+            .as_ref()
+            .map(|s| build_url(&s.primary.base_url))
+            .unwrap_or_else(|| {
+                format!(
+                    "{}/chat/completions",
+                    state.cfg.vllm_base_url.trim_end_matches('/')
+                )
+            });
+
+        let upstream_res = http
+            .post(&url)
+            .header("Content-Type", "application/json")
+            .body(canonical_req.clone())
+            .send()
+            .await
+            .map_err(|e| {
+                error!(error=?e, "upstream error");
+                crate::errors::ApiError::Anyhow(e.into())
+            })?;
+
+        let status = upstream_res.status();
+        let body_vec = upstream_res
+            .bytes()
+            .await
+            .map_err(|e| crate::errors::ApiError::Anyhow(e.into()))?
+            .to_vec();
+
+        // Output tokens best-effort
+        let output_tokens = serde_json::from_slice::<serde_json::Value>(&body_vec)
+            .ok()
+            .and_then(|v| {
+                v.get("usage")
+                    .and_then(|u| u.get("completion_tokens"))
+                    .and_then(|n| n.as_i64())
+            })
+            .unwrap_or(0) as i32;
+
+        // Idempotency store on success
+        if status.is_success() {
+            if let Some(k) = idem_key.as_deref() {
+                let dedup_sha = compute_dedup_sha(
+                    "POST",
+                    "/v1/chat/completions",
+                    principal.project_id,
+                    &canonical_req,
+                );
+                let response_json: serde_json::Value =
+                    serde_json::from_slice(&body_vec).unwrap_or(serde_json::json!({}));
+                let _ = idem_put(
+                    &state.db,
+                    principal.project_id,
+                    k,
+                    &dedup_sha,
+                    &response_json,
+                )
+                .await;
+            }
+        }
+
+        // Receipt
+        write_receipt_background(
+            &state,
+            &payload.model,
+            principal.project_id,
+            principal.api_key_id,
+            started_wall,
+            started_at,
+            prompt_tokens,
+            output_tokens,
+            &canonical_req,
+            &body_vec,
+            status.as_u16() as i32,
+            "chat.completions",
+        )
+        .await;
+
+        let resp = Response::builder()
+            .status(status)
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(body_vec))
+            .map_err(|e| crate::errors::ApiError::Anyhow(e.into()))?;
+        return Ok(resp);
+    }
+
+    // Streaming + hedging (gateway-side)
+    let sched = match schedule {
+        Some(s) => s,
+        None => {
+            return Err(crate::errors::ApiError::Anyhow(anyhow::anyhow!(
+                "scheduler required for streaming path"
+            )));
+        }
+    };
+    let primary_url = build_url(&sched.primary.base_url);
+    let backup_url = sched.backup.as_ref().map(|b| build_url(&b.base_url));
+    let hedge_after = Duration::from_millis(sched.hedge_after_ms.max(0) as u64);
+
+    let (tx, rx) = mpsc::channel::<Result<Bytes, reqwest::Error>>(64);
+    let output_text = Arc::new(Mutex::new(String::new()));
+    let winner: Arc<Mutex<Option<&'static str>>> = Arc::new(Mutex::new(None));
+    let winner_provider: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+
+    // PRIMARY
+    {
+        let http = http.clone();
+        let body = canonical_req.clone();
+        let tx = tx.clone();
+        let out_accum = output_text.clone();
+        let winner = winner.clone();
+        let winner_pid = winner_provider.clone();
+        let pid = sched.primary.provider_id.clone();
+        tokio::spawn(async move {
+            let res = http
+                .post(primary_url)
+                .header("Content-Type", "application/json")
+                .body(body)
+                .send()
+                .await;
+            match res {
+                Ok(up) if up.status().is_success() => {
+                    let mut stream = up.bytes_stream();
+                    while let Some(chunk) = stream.next().await {
+                        if let Ok(ref b) = chunk {
+                            if let Ok(s) = std::str::from_utf8(b) {
+                                let mut buf = out_accum.lock().await;
+                                buf.push_str(s);
+                            }
+                        }
+                        {
+                            let mut w = winner.lock().await;
+                            if w.is_none() {
+                                *w = Some("primary");
+                                let mut wp = winner_pid.lock().await;
+                                *wp = Some(pid.clone());
+                            }
+                        }
+                        if tx.send(chunk).await.is_err() {
+                            break;
+                        }
+                    }
+                }
+                Ok(up) => {
+                    let _ = tx
+                        .send(Ok(Bytes::from(format!(
+                            "data: [error {}]\\n\\n",
+                            up.status()
+                        ))))
+                        .await;
+                }
+                Err(e) => {
+                    let _ = tx
+                        .send(Ok(Bytes::from(format!("data: [error {:?}]\\n\\n", e))))
+                        .await;
+                }
+            }
+        });
+    }
+
+    // BACKUP (hedge)
+    if let Some(backup_url) = backup_url {
+        let http = http.clone();
+        let body = canonical_req.clone();
+        let tx = tx.clone();
+        let out_accum = output_text.clone();
+        let winner = winner.clone();
+        let winner_pid = winner_provider.clone();
+        let pid = if let Some(ref b) = sched.backup {
+            b.provider_id.clone()
+        } else {
+            String::new()
+        };
+        tokio::spawn(async move {
+            tokio::time::sleep(hedge_after).await;
+            if winner.lock().await.is_none() {
+                let res = http
+                    .post(backup_url)
+                    .header("Content-Type", "application/json")
+                    .body(body)
+                    .send()
+                    .await;
+                match res {
+                    Ok(up) if up.status().is_success() => {
+                        let mut stream = up.bytes_stream();
+                        while let Some(chunk) = stream.next().await {
+                            if let Ok(ref b) = chunk {
+                                if let Ok(s) = std::str::from_utf8(b) {
+                                    let mut buf = out_accum.lock().await;
+                                    buf.push_str(s);
+                                }
+                            }
+                            {
+                                let mut w = winner.lock().await;
+                                if w.is_none() {
+                                    *w = Some("backup");
+                                    let mut wp = winner_pid.lock().await;
+                                    *wp = Some(pid.clone());
+                                }
+                            }
+                            if tx.send(chunk).await.is_err() {
+                                break;
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        });
+    }
+
+    // Downstream response to client
+    let body = axum::body::Body::from_stream(ReceiverStream::new(rx));
+    let response = Response::builder()
+        .status(200)
+        .header("content-type", "text/event-stream")
+        .body(body)
+        .map_err(|e| crate::errors::ApiError::Anyhow(e.into()))?;
+
+    // Finalize: receipt + telemetry
+    {
+        let db = state.db.clone();
+        let cfg = state.cfg.clone();
+        let http = state.http.clone();
+        let model = payload.model.clone();
+        let project_id = principal.project_id;
+        let api_key_id = principal.api_key_id;
+        let canonical_req = canonical_req.clone();
+        let sched = sched.clone();
+        let sched_base = sched_base.clone();
+
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+
+            let ended_at = chrono::Utc::now();
+            let latency_ms = started_wall.elapsed().as_millis() as i64;
+            let output_text_s = { output_text.lock().await.clone() };
+            let output_tokens = count_output_tokens(&model, &output_text_s).unwrap_or(0) as i32;
+
+            let body_vec = output_text_s.into_bytes();
+            let (price_usd, wu) = price_and_wu(&model, prompt_tokens, output_tokens);
+
+            // Receipt
+            let id = Uuid::new_v4();
+            let body = UsageReceiptBody {
+                id,
+                project_id,
+                api_key_id,
+                model_id: &model,
+                region: None,
+                started_at,
+                ended_at,
+                latency_ms,
+                prompt_tokens,
+                output_tokens,
+            };
+            match load_hmac_key(&db, &cfg.hmac_active_kid).await {
+                Ok(hkey) => {
+                    let signed = sign_receipt_body(&body, &hkey);
+                    let extras = ReceiptExtras {
+                        endpoint: "chat.completions",
+                        request_id: Uuid::new_v4(),
+                        input_bytes: canonical_req.len() as i32,
+                        output_bytes: body_vec.len() as i32,
+                        status_code: 200,
+                        request_sha256: None,
+                        response_sha256: None,
+                    };
+                    let bill = BillingFields { price_usd, wu };
+                    if let Err(e) =
+                        insert_signed_receipt_billed(&db, &signed, &body, &extras, &bill).await
+                    {
+                        error!(error=?e, "failed to insert receipt");
+                    } else {
+                        info!(prompt_tokens, output_tokens, latency_ms, price_usd=?price_usd, wu=?wu, "receipt stored");
+                        let _ = crate::webhooks::enqueue_receipt(&db, id).await;
+                    }
+                }
+                Err(e) => error!(error=?e, "no active HMAC key"),
+            }
+
+            // Telemetry back to relay
+            if let Some(sched_base) = sched_base.as_deref() {
+                let provider_id = {
+                    winner_provider
+                        .lock()
+                        .await
+                        .clone()
+                        .unwrap_or(sched.primary.provider_id.clone())
+                };
+                let _ = relay::decision_finish(
+                    &http,
+                    sched_base,
+                    &sched.decision_id,
+                    &relay::DecisionFinish {
+                        provider_id: &provider_id,
+                        ok: true,
+                        latency_ms,
+                        prompt_tokens,
+                        output_tokens,
+                    },
+                )
+                .await;
+            }
+        });
+    }
+
+    Ok(response)
+}
+
+// Spawn a background task to write a receipt for non-streaming responses.
+async fn write_receipt_background(
+    state: &AppState,
+    model: &str,
+    project_id: Uuid,
+    api_key_id: Uuid,
+    started_wall: Instant,
+    started_at: chrono::DateTime<chrono::Utc>,
+    prompt_tokens: i32,
+    output_tokens: i32,
+    canonical_req: &[u8],
+    body_vec: &[u8],
+    status_code: i32,
+    endpoint: &'static str,
+) {
+    let db = state.db.clone();
+    let cfg = state.cfg.clone();
+    let model = model.to_string();
+    let canonical_req = canonical_req.to_vec();
+    let body_vec = body_vec.to_vec();
+
+    tokio::spawn(async move {
+        let ended_at = chrono::Utc::now();
+        let latency_ms = started_wall.elapsed().as_millis() as i64;
+        let id = Uuid::new_v4();
+
+        let (price_usd, wu) = price_and_wu(&model, prompt_tokens, output_tokens);
+
+        // Hashes of request/response
+        let request_sha = {
+            use sha2::{Digest, Sha256};
+            let mut h = Sha256::new();
+            h.update(&canonical_req);
+            Some(h.finalize().to_vec())
+        };
+        let response_sha = {
+            use sha2::{Digest, Sha256};
+            let mut h = Sha256::new();
+            h.update(&body_vec);
+            Some(h.finalize().to_vec())
+        };
+
+        let body = UsageReceiptBody {
+            id,
+            project_id,
+            api_key_id,
+            model_id: &model,
+            region: None,
+            started_at,
+            ended_at,
+            latency_ms,
+            prompt_tokens,
+            output_tokens,
+        };
+
+        match load_hmac_key(&db, &cfg.hmac_active_kid).await {
+            Ok(hkey) => {
+                let signed = sign_receipt_body(&body, &hkey);
+                let extras = ReceiptExtras {
+                    endpoint,
+                    request_id: Uuid::new_v4(),
+                    input_bytes: canonical_req.len() as i32,
+                    output_bytes: body_vec.len() as i32,
+                    status_code,
+                    request_sha256: request_sha,
+                    response_sha256: response_sha,
+                };
+                let bill = BillingFields { price_usd, wu };
+                if let Err(e) =
+                    insert_signed_receipt_billed(&db, &signed, &body, &extras, &bill).await
+                {
+                    error!(error=?e, "failed to insert receipt");
+                } else {
+                    info!(prompt_tokens, output_tokens, latency_ms, price_usd=?price_usd, wu=?wu, "receipt stored");
+                    let _ = crate::webhooks::enqueue_receipt(&db, id).await;
+                }
+            }
+            Err(e) => error!(error=?e, "no active HMAC key"),
+        }
+    });
+}

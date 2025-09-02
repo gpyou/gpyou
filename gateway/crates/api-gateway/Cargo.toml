@@ -1,0 +1,53 @@
+[package]
+name = "api-gateway"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+anyhow = { workspace = true }
+argon2 = { workspace = true }
+axum = { workspace = true, features = ["macros", "json", "tokio", "http1", "http2", "ws"] }
+base64 = { workspace = true }
+bytes = { workspace = true }
+chrono = { workspace = true }
+clap = { workspace = true, features = ["derive"] }
+config = { workspace = true }
+dotenvy = { workspace = true }
+futures = { workspace = true }
+hex = { workspace = true }
+hmac = { workspace = true }
+http = { workspace = true }
+hyper = { workspace = true, features = ["http2", "server"] }
+opentelemetry = { workspace = true }
+opentelemetry-otlp = { workspace = true }
+password-hash = { workspace = true }
+rand = { workspace = true }
+reqwest = { workspace = true }
+ring = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+serde_repr = { workspace = true }
+sqlx = { workspace = true, features = ["runtime-tokio-rustls", "postgres", "uuid", "chrono", "macros", "migrate", "json"] }
+tokio = { workspace = true }
+tokio-stream = { workspace = true, features = ["signal"] }
+tokio-util = { workspace = true, features = ["io"] }
+tower = { workspace = true }
+tower-http = { workspace = true }
+tracing = { workspace = true }
+tracing-opentelemetry = { workspace = true }
+tracing-subscriber = { workspace = true }
+uuid = { workspace = true }
+sha2 = { workspace = true }
+thiserror = { workspace = true }
+redis = { workspace = true }
+deadpool = { workspace = true }
+
+# Optional GPT tokenization (tiktoken) — declare locally, not via workspace
+tiktoken-rs = { version = "0.7", package = "tiktoken-rs", optional = true }
+
+async-trait = "0.1"
+
+[features]
+default = []
+gpt = ["tiktoken-rs"]
+

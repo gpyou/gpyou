@@ -1,0 +1,60 @@
+version: "3.9"
+
+services:
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 6
+
+  relay1:
+    build: .
+    environment:
+      GO_REGION: global
+      REGISTRY_BACKEND: redis
+      LEASES_BACKEND: redis
+      REDIS_ADDR: redis:6379
+      REDIS_PREFIX: relay-demo
+      LOG_LEVEL: info
+      # Enable leader election (defaults on for redis)
+      LEADER_ELECTION: "true"
+      LEADER_TTL_SECONDS: 10
+    depends_on:
+      redis:
+        condition: service_healthy
+    ports:
+      - "9091:9090"
+
+  relay2:
+    build: .
+    environment:
+      GO_REGION: global
+      REGISTRY_BACKEND: redis
+      LEASES_BACKEND: redis
+      REDIS_ADDR: redis:6379
+      REDIS_PREFIX: relay-demo
+      LOG_LEVEL: info
+      LEADER_ELECTION: "true"
+      LEADER_TTL_SECONDS: 10
+    depends_on:
+      redis:
+        condition: service_healthy
+    ports:
+      - "9092:9090"
+
+  probe1:
+    image: curlimages/curl:8.8.0
+    command: sh -c 'while true; do echo -n "relay1 readyz: "; curl -s -o /dev/null -w "%{http_code}\n" http://relay1:9090/readyz; sleep 5; done'
+    depends_on:
+      - relay1
+
+  probe2:
+    image: curlimages/curl:8.8.0
+    command: sh -c 'while true; do echo -n "relay2 readyz: "; curl -s -o /dev/null -w "%{http_code}\n" http://relay2:9090/readyz; sleep 5; done'
+    depends_on:
+      - relay2
+

@@ -1,0 +1,163 @@
+// crates/api-gateway/src/routes/embeddings.rs
+use axum::{extract::State, http::{HeaderMap, Response}, response::IntoResponse, Json};
+use tracing::{error, info};
+use uuid::Uuid;
+
+use crate::routes::AppState;
+use crate::{auth::ApiAuth, errors::ApiError};
+use crate::receipts::{
+    UsageReceiptBody, load_hmac_key, sign_receipt_body,
+    insert_signed_receipt_billed, ReceiptExtras, BillingFields
+};
+use crate::tokenization::count_prompt_tokens;
+use crate::types::openai::EmbeddingsRequest;
+use crate::idempotency::{compute_dedup_sha, get as idem_get, put as idem_put};
+use crate::pricing::price_and_wu;
+
+#[tracing::instrument(skip_all, fields(model = %payload.model))]
+pub async fn embeddings(
+    State(state): State<AppState>,
+    ApiAuth(principal): ApiAuth,
+    headers: HeaderMap,
+    Json(payload): Json<EmbeddingsRequest>,
+) -> Result<impl IntoResponse, ApiError> {
+    // ——— Idempotency setup ———
+    let idem_key = headers
+        .get("Idempotency-Key")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_owned());
+
+    let upstream = serde_json::to_value(&payload).unwrap_or_default();
+    let canonical_req = serde_json::to_vec(&upstream).unwrap_or_default();
+    let dedup_sha = compute_dedup_sha("POST", "/v1/embeddings", principal.project_id, &canonical_req);
+
+    if let Some(k) = idem_key.as_deref() {
+        if let Ok(Some(cached)) = idem_get(&state.db, principal.project_id, k, &dedup_sha).await {
+            let bytes = serde_json::to_vec(&cached).unwrap_or_else(|_| b"{}".to_vec());
+            let resp = Response::builder()
+                .status(200)
+                .header("content-type","application/json")
+                .body(axum::body::Body::from(bytes))
+                .map_err(|e| ApiError::Anyhow(e.into()))?;
+            return Ok(resp);
+        }
+    }
+
+    let started_wall = std::time::Instant::now();
+    let started_at = chrono::Utc::now();
+
+    // Forward to vLLM
+    let url = format!("{}/embeddings", state.cfg.vllm_base_url.trim_end_matches('/'));
+    let upstream_res = state.http
+        .post(&url)
+        .header("Content-Type", "application/json")
+        .body(canonical_req.clone())
+        .send()
+        .await
+        .map_err(|e| ApiError::Anyhow(e.into()))?;
+
+    let status = upstream_res.status();
+    let bytes = upstream_res.bytes().await.map_err(|e| ApiError::Anyhow(e.into()))?;
+    let body_vec = bytes.to_vec();
+
+    // Try to pull usage.prompt_tokens; if missing/zero, estimate from `input`
+    let mut prompt_tokens: i32 = {
+        let v = serde_json::from_slice::<serde_json::Value>(&body_vec).unwrap_or_default();
+        v.get("usage")
+            .and_then(|u| u.get("prompt_tokens"))
+            .and_then(|n| n.as_i64())
+            .unwrap_or(0) as i32
+    };
+    if prompt_tokens == 0 {
+        // crude but consistent with your local tokenization util
+        let input_str = match &payload.input {
+            serde_json::Value::String(s) => s.clone(),
+            _ => payload.input.to_string(),
+        };
+        prompt_tokens = count_prompt_tokens(&payload.model, &input_str).unwrap_or(0) as i32;
+    }
+
+    // ——— Receipt write (with extras + billing) ———
+    let db = state.db.clone();
+    let cfg = state.cfg.clone();
+    let model = payload.model.clone();
+    let project_id = principal.project_id;
+    let api_key_id = principal.api_key_id;
+
+    let request_id = Uuid::now_v7();
+    let request_sha = {
+        use sha2::{Digest, Sha256};
+        let mut h = Sha256::new();
+        h.update(&canonical_req);
+        Some(h.finalize().to_vec())
+    };
+    let response_sha = {
+        use sha2::{Digest, Sha256};
+        let mut h = Sha256::new();
+        h.update(&body_vec);
+        Some(h.finalize().to_vec())
+    };
+
+    // idempotency cache (only for 2xx)
+    if status.is_success() {
+        if let Some(k) = idem_key.as_deref() {
+            let response_json: serde_json::Value = serde_json::from_slice(&body_vec).unwrap_or(serde_json::json!({}));
+            let _ = idem_put(&state.db, project_id, k, &dedup_sha, &response_json).await;
+        }
+    }
+
+    let output_bytes = body_vec.len() as i32;
+    let (price_usd, wu) = price_and_wu(&model, prompt_tokens, 0);
+
+    tokio::spawn(async move {
+        let ended_at = chrono::Utc::now();
+        let latency_ms = started_wall.elapsed().as_millis() as i64;
+        let id = Uuid::now_v7();
+
+        let body = UsageReceiptBody {
+            id,
+            project_id,
+            api_key_id,
+            model_id: &model,
+            region: None,
+            started_at,
+            ended_at,
+            latency_ms,
+            prompt_tokens,
+            output_tokens: 0,
+        };
+
+        match load_hmac_key(&db, &cfg.hmac_active_kid).await {
+            Ok(hkey) => {
+                let signed = sign_receipt_body(&body, &hkey);
+                let extras = ReceiptExtras {
+                    endpoint: "embeddings",
+                    request_id,
+                    input_bytes: canonical_req.len() as i32,
+                    output_bytes,
+                    status_code: status.as_u16() as i32,
+                    request_sha256: request_sha,
+                    response_sha256: response_sha,
+                };
+                let bill = BillingFields { price_usd, wu };
+                if let Err(e) = insert_signed_receipt_billed(&db, &signed, &body, &extras, &bill).await {
+                    error!(error=?e, "failed to insert receipt");
+                } else {
+                    info!(prompt_tokens, latency_ms, price_usd=?price_usd, wu=?wu, "embeddings receipt stored");
+                    // Queue webhook
+                    let _ = crate::webhooks::enqueue_receipt(&db, id).await;
+                }
+            }
+            Err(e) => error!(error=?e, "no active HMAC key"),
+        }
+    });
+
+    let resp = Response::builder()
+        .status(status)
+        .header("content-type", "application/json")
+        .body(axum::body::Body::from(body_vec))
+        .map_err(|e| ApiError::Anyhow(e.into()))?;
+
+    Ok(resp)
+}
+

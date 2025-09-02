@@ -1,0 +1,99 @@
+package types
+
+import "time"
+
+type GPU struct {
+	Name   string  `json:"name"`
+	VRAMGB float64 `json:"vram_gb"`
+}
+
+type CacheInfo struct {
+	BaseModels  []string `json:"base_models"`
+	Loras       int      `json:"loras"`
+	ControlNets int      `json:"controlnets"`
+}
+
+type Heartbeat struct {
+	ProviderID     string    `json:"provider_id"`
+	ProviderURL    string    `json:"provider_url"`
+	Region         string    `json:"region"`
+	Capabilities   []string  `json:"capabilities"`
+	GPUs           []GPU     `json:"gpus"`
+	AvailableVRAM  float64   `json:"available_vram_gb"`
+	RunningJobs    int       `json:"running_jobs"`
+	MaxConcurrency int       `json:"max_concurrency"`
+	PerfNorm       float64   `json:"perf_norm"`
+	Cache          CacheInfo `json:"cache"`
+	ETAms          int       `json:"queue_eta_ms"`
+	Models         []string  `json:"models"`
+	P95ms          float64   `json:"p95_ms,omitempty"`
+	Ts             time.Time `json:"ts"`
+	Version        string    `json:"version"`
+}
+
+// ——— Schedule (Gateway → Relay) ———
+
+type ScheduleChatRequest struct {
+	JobID      string   `json:"job_id"`
+	Region     string   `json:"region,omitempty"`
+	Kind       string   `json:"kind"` // e.g. "llm.chat"
+	Model      string   `json:"model"`
+	Priority   string   `json:"priority"`  // "priority"|"standard"|"sponsored"
+	MinVRAMGB  float64  `json:"min_vram_gb"`
+	CacheKeys  []string `json:"cache_keys"`
+	AllowHedge bool     `json:"allow_hedge"`
+
+	// sticky lease compatibility: accept either sticky_lease or legacy lease_id
+	StickyLease string `json:"sticky_lease,omitempty"`
+	LeaseID     string `json:"lease_id,omitempty"`
+}
+
+type ProviderTarget struct {
+	ProviderID string `json:"provider_id"`
+	BaseURL    string `json:"base_url"`
+	Region     string `json:"region"`
+}
+
+type ScheduleChatResponse struct {
+	DecisionID   string         `json:"decision_id"`
+	LeaseID      string         `json:"lease_id"`
+	ExpiresAt    time.Time      `json:"expires_at"`
+	Primary      ProviderTarget `json:"primary"`
+	HedgeAfterMS int            `json:"hedge_after_ms"`
+	Backup       *ProviderTarget `json:"backup,omitempty"`
+}
+
+// ——— Back-compat shim for /v1/jobs/assign ———
+
+type AssignRequest struct {
+	JobID      string   `json:"job_id"`
+	Region     string   `json:"region,omitempty"`
+	Kind       string   `json:"kind"` // e.g. "llm.chat"
+	Model      string   `json:"model"`
+	Priority   string   `json:"priority"`
+	MinVRAMGB  float64  `json:"min_vram_gb"`
+	CacheKeys  []string `json:"cache_keys"`
+	LeaseID    string   `json:"lease_id,omitempty"`
+	AllowHedge bool     `json:"allow_hedge,omitempty"`
+}
+
+// ——— Telemetry / finish (Gateway → Relay) ———
+
+type DecisionFinish struct {
+	ProviderID    string `json:"provider_id"`
+	OK            bool   `json:"ok"`
+	LatencyMS     int64  `json:"latency_ms"`
+	PromptTokens  int    `json:"prompt_tokens"`
+	OutputTokens  int    `json:"output_tokens"`
+}
+
+// Also accepted by /v1/jobs/release; decision_id may come from path param
+type ReleaseRequest struct {
+	DecisionID   string `json:"decision_id,omitempty"`
+	LeaseID      string `json:"lease_id,omitempty"`
+	ProviderID   string `json:"provider_id"`
+	OK           bool   `json:"ok"`
+	LatencyMS    int64  `json:"latency_ms"`
+	PromptTokens int    `json:"prompt_tokens"`
+	OutputTokens int    `json:"output_tokens"`
+}

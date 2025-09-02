@@ -1,0 +1,84 @@
+# gpyou-agent
+
+Small agent that emits periodic heartbeats to a relay service. It is written in Rust and
+uses `reqwest` and `tokio` under the hood.
+
+## Building
+
+```sh
+cargo build
+```
+
+The resulting binary will be placed in `target/debug/gpyou-agent`. For release builds run
+`cargo build --release`.
+
+## Configuration
+
+Configuration is provided through environment variables. The agent can also read a file
+of `KEY=VALUE` pairs and load them into the environment with the `--config` flag.
+
+Required variables:
+
+| Variable | Description |
+|---|---|
+| `RELAY_BASE` | Base URL of the relay service. |
+| `PROVIDER_ID` | Unique identifier for the provider. |
+| `PROVIDER_URL` | Base URL of the provider API, e.g. `http://127.0.0.1:8000/v1`. |
+| `REGION` | Region where the provider runs. |
+| `MODELS` | Comma-separated list of model names served by the provider. |
+| `GPU_NAME` | Name of the GPU. |
+| `GPU_VRAM_GB` | GPU memory in gigabytes. |
+| `PERF_NORM` | Normalized performance score for the hardware. |
+| `MAX_CONCURRENCY` | Maximum number of concurrent jobs. |
+| `HEARTBEAT_MS` | Interval in milliseconds between heartbeat requests. |
+
+Optional:
+
+| Variable | Description |
+|---|---|
+| `PROVIDER_KEY` | Auth key sent with heartbeat requests. |
+| `RUST_LOG` | Standard `tracing` filter for log verbosity. |
+
+## Usage
+
+Create an environment file `config.env`:
+
+```env
+RELAY_BASE=https://relay.example.com
+PROVIDER_ID=example-provider
+PROVIDER_URL=http://127.0.0.1:8000/v1
+REGION=us-east
+MODELS=gpt-4,gpt-3.5
+GPU_NAME=NVIDIA A100
+GPU_VRAM_GB=40
+PERF_NORM=1.0
+MAX_CONCURRENCY=4
+HEARTBEAT_MS=1000
+```
+
+Run the agent using the config file:
+
+```sh
+cargo run -- --config config.env
+```
+
+Environment variables can also be supplied directly:
+
+```sh
+RELAY_BASE=... PROVIDER_ID=... PROVIDER_URL=... REGION=... MODELS=... \
+GPU_NAME=... GPU_VRAM_GB=... PERF_NORM=1.0 MAX_CONCURRENCY=4 HEARTBEAT_MS=1000 \
+cargo run
+```
+
+The heartbeat interval can be overridden on the command line:
+
+```sh
+cargo run -- --config config.env --heartbeat-ms 5000
+```
+
+## Development tips
+
+- Format code with `cargo fmt`.
+- Run lints with `cargo clippy -- -D warnings`.
+- Run tests with `cargo test`.
+
