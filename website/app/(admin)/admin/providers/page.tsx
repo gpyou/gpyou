@@ -50,14 +50,15 @@ export default function AdminProvidersPage() {
       method: "POST",
       headers: { "content-type": "application/json", ...(providerKey ? { "X-Provider-Key": providerKey } : {}) },
       body: JSON.stringify({
-        lease_ttl_sec: 180,
-        available_vram_gb: hb.available_vram_gb,
-        running_jobs: hb.running_jobs,
-        max_concurrency: hb.max_concurrency,
-        perf_norm: hb.perf_norm,
-        queue_eta_ms: hb.queue_eta_ms,
-        models: hb.models,
         version: hb.version,
+        capacity: {
+          max_parallel: hb.max_concurrency,
+          in_use: hb.running_jobs,
+        },
+        supports: {
+          kinds: hb.capabilities,
+          models: hb.models,
+        },
       }),
     });
     alert(`Gateway heartbeat → ${r.status}`);
