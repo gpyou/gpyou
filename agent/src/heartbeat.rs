@@ -37,6 +37,10 @@ pub async fn send(cfg: &Config, http: &reqwest::Client) -> anyhow::Result<()> {
     if cfg.comfy_direct_url.is_some() {
         caps.push("studio");
     }
+    let vllm_models = {
+        let m = state::get_models();
+        if m.is_empty() { cfg.models.clone() } else { m }
+    };
     let hb = Heartbeat {
         provider_id: &cfg.provider_id,
         provider_url: &cfg.provider_url,
@@ -62,12 +66,12 @@ pub async fn send(cfg: &Config, http: &reqwest::Client) -> anyhow::Result<()> {
         max_concurrency: cfg.max_concurrency,
         perf_norm: cfg.perf_norm,
         cache: Cache {
-            base_models: cfg.models.clone(),
+            base_models: vllm_models.clone(),
             loras: 0,
             controlnets: 0,
         },
         queue_eta_ms: 0,
-        models: cfg.models.clone(),
+        models: vllm_models,
         p95_ms: 800,
         version: "0.1.0",
     };
