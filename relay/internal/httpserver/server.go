@@ -50,6 +50,10 @@ func New(log *slog.Logger, cfg config.Config, reg registry.Store, sch *scheduler
     s.readonly.Store(cfg.Readonly)
     r := chi.NewRouter()
 
+    // CORS: simple dev-friendly middleware; allow JSON posts from browsers
+    // Must be registered before any routes to avoid chi panic.
+    r.Use(corsMiddleware)
+
     // Health & metrics
     r.Get("/healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
     r.Get("/readyz", s.readyz)
@@ -61,9 +65,6 @@ func New(log *slog.Logger, cfg config.Config, reg registry.Store, sch *scheduler
 	r.HandleFunc("/debug/pprof/profile", pprof.Profile)
 	r.HandleFunc("/debug/pprof/symbol", pprof.Symbol)
 	r.HandleFunc("/debug/pprof/trace", pprof.Trace)
-
-    // CORS: simple dev-friendly middleware; allow JSON posts from browsers
-    r.Use(corsMiddleware)
 
     // v0 endpoints
 	r.Post("/v1/provider/heartbeat", s.providerHeartbeat)
