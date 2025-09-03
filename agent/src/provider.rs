@@ -56,7 +56,13 @@ pub async fn run_provider_heartbeat(
         "image.upscale".to_string(),
         "video.generate".to_string(),
     ];
-    let models = cfg.models.iter().map(|s| s.to_lowercase()).collect::<Vec<_>>();
+    // Prefer dynamically discovered vLLM models; fall back to configured list
+    let models_cfg = cfg.models.clone();
+    let models_src = {
+        let m = state::get_models();
+        if m.is_empty() { models_cfg.clone() } else { m }
+    };
+    let models = models_src.iter().map(|s| s.to_lowercase()).collect::<Vec<_>>();
 
     let mut t = tokio::time::interval(interval);
     loop {
@@ -68,7 +74,7 @@ pub async fn run_provider_heartbeat(
             capacity: Capacity { max_parallel: cfg.max_concurrency, in_use },
             gpu: GPUBrief { name: Some(gpu.0.clone()), vram_gb: Some(gpu.1), perf_norm: Some(cfg.perf_norm) },
             supports: Supports { kinds: kinds.clone(), models: models.clone() },
-            cached: Some(serde_json::json!({ "models": cfg.models })),
+            cached: Some(serde_json::json!({ "models": models_src })),
         };
 
         let url = format!("{}/v1/providers/heartbeat", base.trim_end_matches('/'));
@@ -91,12 +97,17 @@ pub async fn run_provider_heartbeat(
         for a in resp.assigned {
             let permit = match in_flight.clone().try_acquire_owned() {
                 Ok(p) => p,
-                Err(_) => break,
+                Err(_) => {
+                    let currently = *running_count.lock();
+                    info!(running = currently, max = cfg.max_concurrency, "concurrency limit reached; deferring leases");
+                    break
+                },
             };
             {
                 let mut n = running_count.lock();
                 *n += 1;
                 state::set_running_jobs(*n);
+                info!(running = *n, max = cfg.max_concurrency, lease_id = %a.lease_id, job_id = %a.job_id, "lease started");
             }
             let http_c = http.clone();
             let cfg_c = cfg.clone();
@@ -115,6 +126,7 @@ pub async fn run_provider_heartbeat(
                 let mut n = running_count.lock();
                 *n = (*n - 1).max(0);
                 state::set_running_jobs(*n);
+                info!(running = *n, max = cfg_c.max_concurrency, lease_id = %lease_id, job_id = %job_id, "lease finished");
             });
         }
     }

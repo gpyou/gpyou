@@ -122,48 +122,63 @@ async fn proxy_chat_completions(
     let (tx, rx) = tokio::sync::mpsc::channel::<Result<axum::body::Bytes, std::io::Error>>(16);
     tokio::spawn(async move {
         let mut s = upstream.bytes_stream();
+        // Detect downstream disconnects promptly; when the receiver side of this
+        // channel is dropped (client gone or hedged loser), this future resolves.
+        let mut rx_closed = tx.closed();
+        tokio::pin!(rx_closed);
         let mut first_at: Option<std::time::Instant> = None;
         let mut completion_tokens: Option<i32> = None;
         let mut prompt_tokens: Option<i32> = None;
         let mut total_tokens: Option<i32> = None;
         let mut saw_body_bytes: usize = 0;
 
-        while let Some(item) = s.next().await {
-            match item {
-                Ok(chunk) => {
-                    saw_body_bytes += chunk.len();
-                    if first_at.is_none() {
-                        first_at = Some(std::time::Instant::now());
-                        let ttft = first_at.unwrap().duration_since(start).as_millis() as i64;
-                        debug!(endpoint = "chat.completions", ttft_ms = ttft, "first token received");
-                    }
+        loop {
+            tokio::select! {
+                // Downstream disconnected (gateway likely canceled hedge loser) — abort upstream immediately
+                _ = &mut rx_closed => {
+                    debug!(endpoint = "chat.completions", "downstream closed; canceling upstream stream");
+                    break;
+                }
+                maybe_item = s.next() => {
+                    let Some(item) = maybe_item else { break };
+                    match item {
+                        Ok(chunk) => {
+                            saw_body_bytes += chunk.len();
+                            if first_at.is_none() {
+                                first_at = Some(std::time::Instant::now());
+                                let ttft = first_at.unwrap().duration_since(start).as_millis() as i64;
+                                debug!(endpoint = "chat.completions", ttft_ms = ttft, "first token received");
+                            }
 
-                    if let Ok(text) = std::str::from_utf8(&chunk) {
-                        for line in text.split('\n') {
-                            let line = line.trim_start();
-                            if let Some(rest) = line.strip_prefix("data:") {
-                                let json_part = rest.trim();
-                                if json_part == "[DONE]" { /* done */ }
-                                else if json_part.starts_with('{') && json_part.ends_with('}') {
-                                    if let Ok(v) = serde_json::from_str::<serde_json::Value>(json_part) {
-                                        if let Some(u) = v.get("usage") {
-                                            prompt_tokens = u.get("prompt_tokens").and_then(|x| x.as_i64()).map(|x| x as i32);
-                                            completion_tokens = u.get("completion_tokens").and_then(|x| x.as_i64()).map(|x| x as i32);
-                                            total_tokens = u.get("total_tokens").and_then(|x| x.as_i64()).map(|x| x as i32);
+                            if let Ok(text) = std::str::from_utf8(&chunk) {
+                                for line in text.split('\n') {
+                                    let line = line.trim_start();
+                                    if let Some(rest) = line.strip_prefix("data:") {
+                                        let json_part = rest.trim();
+                                        if json_part == "[DONE]" { /* done */ }
+                                        else if json_part.starts_with('{') && json_part.ends_with('}') {
+                                            if let Ok(v) = serde_json::from_str::<serde_json::Value>(json_part) {
+                                                if let Some(u) = v.get("usage") {
+                                                    prompt_tokens = u.get("prompt_tokens").and_then(|x| x.as_i64()).map(|x| x as i32);
+                                                    completion_tokens = u.get("completion_tokens").and_then(|x| x.as_i64()).map(|x| x as i32);
+                                                    total_tokens = u.get("total_tokens").and_then(|x| x.as_i64()).map(|x| x as i32);
+                                                }
+                                            }
                                         }
                                     }
                                 }
                             }
+
+                            if tx.send(Ok(axum::body::Bytes::from(chunk))).await.is_err() {
+                                // Receiver already dropped — stop immediately
+                                break;
+                            }
+                        }
+                        Err(e) => {
+                            let _ = tx.send(Err(std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))).await;
+                            break;
                         }
                     }
-
-                    if tx.send(Ok(axum::body::Bytes::from(chunk))).await.is_err() {
-                        break; // client disconnected
-                    }
-                }
-                Err(e) => {
-                    let _ = tx.send(Err(std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))).await;
-                    break;
                 }
             }
         }

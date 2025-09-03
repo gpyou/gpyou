@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use tokio::time::sleep;
 use tracing::{info, warn, debug};
 use uuid::Uuid;
+use std::path::PathBuf;
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "kebab-case")] 
@@ -77,9 +78,9 @@ impl StudioRunner for DefaultStudioRunner {
         }
 
         // Diffusers fallback (Python child). If it fails, drop to synthetic as a last resort
-        if let Err(e) = run_diffusers_fallback(http, &progress_url, &complete_url, &spec, cfg).await {
+        if let Err(e) = run_diffusers_fallback(http, &progress_url, &complete_url, &spec, cfg, lease_id).await {
             warn!(error=?e, "diffusers fallback failed; using synthetic path");
-            synthetic_run(http, &progress_url, &complete_url, &spec, cfg).await?;
+            synthetic_run(http, &progress_url, &complete_url, &spec, cfg, lease_id).await?;
         }
         Ok(())
     }
@@ -97,12 +98,42 @@ async fn post_progress(http: &reqwest::Client, url: &str, stage: Option<&str>, n
     Ok(())
 }
 
+// Cancellation flag: simple file-based switch for now.
+fn cancel_flag_path(lease_id: Uuid) -> PathBuf {
+    let dir = std::env::var("CANCEL_FLAG_DIR").unwrap_or_else(|_| "/tmp".into());
+    let mut p = PathBuf::from(dir);
+    p.push(format!("gpy_studio_cancel_{}", lease_id));
+    p
+}
+
+async fn is_canceled(lease_id: Uuid) -> bool {
+    tokio::task::spawn_blocking(move || cancel_flag_path(lease_id).exists())
+        .await
+        .unwrap_or(false)
+}
+
+async fn complete_canceled(
+    http: &reqwest::Client,
+    complete_url: &str,
+    model: &str,
+) -> Result<()> {
+    let body = CompleteReq { ok: false, wu_final: None, model: Some(model), assets: None };
+    let _ = http
+        .post(complete_url)
+        .header("X-Provider-Key", std::env::var("PROVIDER_KEY").unwrap_or_default())
+        .json(&body)
+        .send()
+        .await?;
+    Ok(())
+}
+
 async fn synthetic_run(
     http: &reqwest::Client,
     progress_url: &str,
     complete_url: &str,
     spec: &StudioSpec,
     cfg: &Config,
+    lease_id: Uuid,
 ) -> Result<()> {
     let steps = spec.steps.unwrap_or(30).max(2);
     let interval = cfg.progress_interval;
@@ -113,6 +144,12 @@ async fn synthetic_run(
     post_progress(http, progress_url, Some("generating"), Some("starting sampler"), cfg).await.ok();
 
     for i in 1..=steps {
+        // Early cancel check (hedge loser / user cancel)
+        if is_canceled(lease_id).await {
+            post_progress(http, progress_url, Some("canceled"), Some("stopping pipeline"), cfg).await.ok();
+            complete_canceled(http, complete_url, &spec.model).await.ok();
+            return Ok(());
+        }
         let pct = (i * 100 / steps).clamp(0, 100);
         if pct >= last_percent.saturating_add(10) || i == steps / 2 || i == steps {
             let stage = format!("denoise:step_{}/{}", i, steps);
@@ -191,6 +228,12 @@ async fn run_comfy(
     let poll_every = cfg.progress_interval.min(Duration::from_secs(2));
 
     loop {
+        // Early cancel check
+        if is_canceled(lease_id).await {
+            post_progress(http, progress_url, Some("canceled"), Some("stopping pipeline"), cfg).await.ok();
+            complete_canceled(http, complete_url, &spec.model).await.ok();
+            return Ok(());
+        }
         if !posted_generating && start.elapsed() > Duration::from_millis(800) {
             post_progress(http, progress_url, Some("generating"), Some("running graph"), cfg).await.ok();
             posted_generating = true;
@@ -314,9 +357,17 @@ async fn run_diffusers_fallback(
     complete_url: &str,
     spec: &StudioSpec,
     cfg: &Config,
+    lease_id: Uuid,
 ) -> Result<()> {
     post_progress(http, progress_url, Some("queued"), Some("starting local fallback"), cfg).await.ok();
     post_progress(http, progress_url, Some("generating"), Some("python child running"), cfg).await.ok();
+
+    // Early cancel check before doing heavy work
+    if is_canceled(lease_id).await {
+        post_progress(http, progress_url, Some("canceled"), Some("stopping pipeline"), cfg).await.ok();
+        complete_canceled(http, complete_url, &spec.model).await.ok();
+        return Ok(());
+    }
 
     // Prepare a temp output path
     let tmp_dir = std::env::temp_dir();
@@ -366,6 +417,13 @@ if __name__ == '__main__':
             Vec::new()
         }
     };
+
+    // Cancel check after generation
+    if is_canceled(lease_id).await {
+        post_progress(http, progress_url, Some("canceled"), Some("stopping pipeline"), cfg).await.ok();
+        complete_canceled(http, complete_url, &spec.model).await.ok();
+        return Ok(());
+    }
 
     // Preview
     if !bytes.is_empty() {
