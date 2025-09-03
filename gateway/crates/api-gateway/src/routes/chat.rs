@@ -165,14 +165,6 @@ pub async fn chat_completions(
             .bind(job_id)
             .execute(&state.db)
             .await;
-        if let Some(s) = &schedule {
-            if let Ok(lease_id) = Uuid::parse_str(&s.lease_id) {
-                let _ = sqlx::query("UPDATE llm_leases SET status='RUNNING' WHERE id=$1")
-                    .bind(lease_id)
-                    .execute(&state.db)
-                    .await;
-            }
-        }
 
         let upstream_res = http
             .post(&url)
@@ -190,14 +182,7 @@ pub async fn chat_completions(
                     .bind(format!("{e:?}"))
                     .execute(&state.db)
                     .await;
-                if let Some(s) = &schedule {
-                    if let Ok(lease_id) = Uuid::parse_str(&s.lease_id) {
-                        let _ = sqlx::query("UPDATE llm_leases SET status='FAILED', completed_at=now() WHERE id=$1")
-                            .bind(lease_id)
-                            .execute(&state.db)
-                            .await;
-                    }
-                }
+                // Leave lease status to be driven by provider ACK/COMPLETED
                 error!(error=?e, "upstream error");
                 return Err(crate::errors::ApiError::Anyhow(e.into()));
             }
@@ -212,14 +197,7 @@ pub async fn chat_completions(
                     .bind(format!("{e:?}"))
                     .execute(&state.db)
                     .await;
-                if let Some(s) = &schedule {
-                    if let Ok(lease_id) = Uuid::parse_str(&s.lease_id) {
-                        let _ = sqlx::query("UPDATE llm_leases SET status='FAILED', completed_at=now() WHERE id=$1")
-                            .bind(lease_id)
-                            .execute(&state.db)
-                            .await;
-                    }
-                }
+                // Leave lease status to be driven by provider ACK/COMPLETED
                 return Err(crate::errors::ApiError::Anyhow(e.into()));
             }
         };
@@ -278,6 +256,7 @@ pub async fn chat_completions(
             .bind(job_id)
             .execute(&state.db)
             .await;
+        // Mark lease COMPLETE if we have a lease id (best-effort)
         if let Some(s) = &schedule {
             if let Ok(lease_id) = Uuid::parse_str(&s.lease_id) {
                 let _ = sqlx::query("UPDATE llm_leases SET status='COMPLETED', completed_at=now() WHERE id=$1")
@@ -384,18 +363,12 @@ pub async fn chat_completions(
     let client_canceled = Arc::new(Mutex::new(false));
     let winner_notify = Arc::new(tokio::sync::Notify::new());
 
-    // Mark RUNNING as we are about to contact the primary provider
+    // Mark RUNNING as we are about to contact the primary provider (job only; lease will flip via provider ACK)
     {
         let _ = sqlx::query("UPDATE llm_jobs SET status='RUNNING', started_at=now() WHERE id=$1")
             .bind(job_id)
             .execute(&state.db)
             .await;
-        if let Ok(lease_uuid) = Uuid::parse_str(&sched.lease_id) {
-            let _ = sqlx::query("UPDATE llm_leases SET status='RUNNING' WHERE id=$1")
-                .bind(lease_uuid)
-                .execute(&state.db)
-                .await;
-        }
     }
 
     // PRIMARY

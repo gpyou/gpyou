@@ -306,3 +306,42 @@ pub async fn lease_complete(
     Ok("ok".into())
 }
 
+// —— LLM: provider ACK start — marks job RUNNING and flips/creates lease to RUNNING for this provider
+pub async fn llm_job_start(
+    State(state): State<AppState>,
+    ProviderAuth(p): ProviderAuth,
+    Path(job_id): Path<Uuid>,
+) -> Result<String, ApiError> {
+    // Best-effort: advance job to RUNNING
+    let _ = sqlx::query("UPDATE llm_jobs SET status='RUNNING', started_at=COALESCE(started_at, now()) WHERE id=$1")
+        .bind(job_id)
+        .execute(&state.db)
+        .await;
+
+    // Flip existing lease for this provider or create one
+    let lease_row = sqlx::query("SELECT id FROM llm_leases WHERE job_id=$1 AND provider_id=$2 ORDER BY leased_at LIMIT 1")
+        .bind(job_id)
+        .bind(p.provider_id)
+        .fetch_optional(&state.db)
+        .await
+        .map_err(|e| ApiError::Anyhow(e.into()))?;
+
+    if let Some(r) = lease_row {
+        let lease_id: Uuid = r.get("id");
+        let _ = sqlx::query("UPDATE llm_leases SET status='RUNNING' WHERE id=$1")
+            .bind(lease_id)
+            .execute(&state.db)
+            .await;
+    } else {
+        // Create an on-the-fly lease and mark RUNNING
+        let lease_id = Uuid::now_v7();
+        let _ = sqlx::query("INSERT INTO llm_leases (id, job_id, provider_id, status, leased_at) VALUES ($1,$2,$3,'RUNNING', now())")
+            .bind(lease_id)
+            .bind(job_id)
+            .bind(p.provider_id)
+            .execute(&state.db)
+            .await;
+    }
+
+    Ok("ok".into())
+}
