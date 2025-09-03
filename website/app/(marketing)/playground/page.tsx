@@ -1,6 +1,7 @@
 "use client";
 
-import { useMemo, useRef, useState } from "react";
+import { Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { GATEWAY_BASE } from "@/lib/env";
 
 type TabKey = "node" | "python" | "curl";
 
@@ -50,11 +51,45 @@ const curlSnippet = (prompt: string) => `curl ${BRAND.apiBase}/v1/chat/completio
   }'`;
 
 export default function PlaygroundPage() {
+  const [model, setModel] = useState<string>("mistralai/Mistral-7B-Instruct-v0.2");
   const [userPrompt, setUserPrompt] = useState("Write a friendly welcome message for new users.");
   const [isStreaming, setIsStreaming] = useState(false);
   const [assistant, setAssistant] = useState<string | null>(null);
   const [tab, setTab] = useState<TabKey>("node");
   const streamRef = useRef<number | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
+
+  // Resolve Gateway + API key (dev-friendly):
+  // - Gateway base from env.ts (NEXT_PUBLIC_GATEWAY_BASE or localStorage)
+  // - API key from localStorage("admin.apiKey") or NEXT_PUBLIC_DEV_API_KEY
+  const [gatewayBase, setGatewayBase] = useState<string>("");
+  const [apiKey, setApiKey] = useState<string>("");
+  const [usingBackend, setUsingBackend] = useState<boolean>(false);
+
+  useEffect(() => {
+    // Pick up model from URL search params if present
+    try {
+      if (typeof window !== "undefined") {
+        const sp = new URLSearchParams(window.location.search);
+        const fromQuery = (sp.get("model") || "").trim();
+        if (fromQuery) setModel(fromQuery);
+      }
+    } catch {}
+
+    // Pick up gateway base
+    setGatewayBase(GATEWAY_BASE);
+    // Pick up API key from Admin page storage or dev override
+    try {
+      const fromLS = typeof window !== "undefined" ? localStorage.getItem("admin.apiKey") : null;
+      const parsed = fromLS ? JSON.parse(fromLS) : "";
+      const fromEnv = process.env.NEXT_PUBLIC_DEV_API_KEY || "";
+      const key = (parsed || fromEnv || "").toString();
+      setApiKey(key);
+      setUsingBackend(!!gatewayBase && !!key);
+    } catch {
+      setUsingBackend(false);
+    }
+  }, [GATEWAY_BASE]);
 
   const code = useMemo(() => {
     if (tab === "node") return nodeSnippet(userPrompt);
@@ -62,12 +97,74 @@ export default function PlaygroundPage() {
     return curlSnippet(userPrompt);
   }, [tab, userPrompt]);
 
-  function handleGenerate() {
+  async function handleGenerate() {
     if (isStreaming) return;
     setAssistant("");
     setIsStreaming(true);
 
-    // Lightweight, local-only “stream” simulation so we don’t need a backend yet.
+    // If Gateway + API key available, call real backend; otherwise fall back to mock stream.
+    if (gatewayBase && apiKey) {
+      try {
+        const ctrl = new AbortController();
+        abortRef.current = ctrl;
+        const url = `${gatewayBase.replace(/\/$/, "")}/v1/chat/completions`;
+        const resp = await fetch(url, {
+          method: "POST",
+          signal: ctrl.signal,
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${apiKey}`,
+            Accept: "text/event-stream",
+          },
+          body: JSON.stringify({
+            model,
+            stream: true,
+            messages: [
+              { role: "system", content: "You are a helpful assistant." },
+              { role: "user", content: userPrompt || "Hello!" },
+            ],
+          }),
+        });
+        if (!resp.ok || !resp.body) {
+          const txt = await resp.text().catch(() => "");
+          throw new Error(`${resp.status} ${resp.statusText}${txt ? ` — ${txt}` : ""}`);
+        }
+
+        const reader = resp.body.getReader();
+        const decoder = new TextDecoder("utf-8");
+        let buffer = "";
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const parts = buffer.split("\n\n");
+          buffer = parts.pop() || "";
+          for (const part of parts) {
+            const line = part.trim().split("\n").find((l) => l.startsWith("data:"));
+            if (!line) continue;
+            const payload = line.slice(5).trim();
+            if (!payload || payload === "[DONE]") {
+              stopStream();
+              continue;
+            }
+            try {
+              const j = JSON.parse(payload);
+              const delta = j?.choices?.[0]?.delta?.content || "";
+              if (delta) setAssistant((prev) => (prev ?? "") + delta);
+            } catch {
+              // Non-JSON event chunk; ignore
+            }
+          }
+        }
+        stopStream();
+        return;
+      } catch (e: any) {
+        // Fall back to demo stream with an error preface
+        setAssistant(`(backend error: ${e?.message || e})\n\n`);
+      }
+    }
+
+    // Fallback: local-only demo streaming
     const demo = [
       "Welcome to GPYou —",
       " your new, private AI endpoint.",
@@ -91,6 +188,10 @@ export default function PlaygroundPage() {
       clearInterval(streamRef.current);
       streamRef.current = null;
     }
+    if (abortRef.current) {
+      try { abortRef.current.abort(); } catch {}
+      abortRef.current = null;
+    }
   }
 
   async function copy(text: string) {
@@ -103,7 +204,8 @@ export default function PlaygroundPage() {
   }
 
   return (
-    <main className="min-h-screen bg-[var(--c-carbon)] text-neutral-100">
+    <Suspense fallback={<main className="min-h-screen bg-[var(--c-carbon)] text-neutral-100" />}> 
+      <main className="min-h-screen bg-[var(--c-carbon)] text-neutral-100">
 
       {/* Hero */}
       <section className="px-6 py-10 md:py-14">
@@ -126,7 +228,10 @@ export default function PlaygroundPage() {
             <div className="rounded-xl border border-neutral-800 bg-neutral-950 p-4">
               <div className="mb-3 flex items-center justify-between text-sm text-neutral-400">
                 <span>Chat Preview</span>
-                <span>{isStreaming ? "Streaming…" : assistant ? "Done" : "Ready"}</span>
+                <span className="flex items-center gap-2">
+                  <span className="hidden sm:inline text-xs text-neutral-500">{usingBackend ? `via ${new URL(gatewayBase).host}` : "local demo"}</span>
+                  <span>{isStreaming ? "Streaming…" : assistant ? "Done" : "Ready"}</span>
+                </span>
               </div>
 
               {/* User message */}
@@ -161,6 +266,11 @@ export default function PlaygroundPage() {
                 >
                   {isStreaming ? "Stop" : "Generate"}
                 </button>
+              </div>
+
+              {/* Model hint */}
+              <div className="mt-2 text-[11px] text-neutral-500">
+                Model: <code className="rounded bg-neutral-900 px-1 py-0.5">{model}</code>
               </div>
 
               {/* Quick stats (friendly wording) */}
@@ -228,6 +338,7 @@ export default function PlaygroundPage() {
           </div>
         </div>
       </section>
-    </main>
+      </main>
+    </Suspense>
   );
 }

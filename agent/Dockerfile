@@ -1,4 +1,4 @@
-FROM rust:1.89 as build
+FROM rust:1.89-bookworm as build
 WORKDIR /app
 COPY . .
 RUN cargo build --release

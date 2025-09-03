@@ -170,12 +170,16 @@ services:
   # GPU path (profile: gpu)
   vllm:
     profiles: [gpu]
-    image: ghcr.io/vllm-project/vllm-openai:latest
+    image: vllm/vllm-openai:latest
+    gpus: all
     restart: unless-stopped
     command: [
       "--host", "0.0.0.0",
       "--port", "8000",
-      "--model", "mistralai/Mistral-7B-Instruct-v0.2",
+      # Model can be a HF repo id or a local directory inside the container.
+      # When using a local directory, set VLLM_MODEL_PATH in .env.simnet
+      # (e.g., /models/Qwen3-8B) and bind-mount LOCAL_LLM_DIR -> /models below.
+      "--model", "${VLLM_MODEL_PATH:-mistralai/Mistral-7B-Instruct-v0.2}",
       "--trust-remote-code"
     ]
     environment:
@@ -183,8 +187,12 @@ services:
       HUGGINGFACE_HUB_TOKEN: ${HUGGINGFACE_HUB_TOKEN:-}
     volumes:
       - hfhome:/root/.cache/huggingface
+      # Optional: bind mount local model directories for offline/explicit local serving
+      # Set LOCAL_LLM_DIR in .env.simnet, e.g., /media/echo/WD4TB/gpyou-models/llm
+      - ${LOCAL_LLM_DIR:-/media/echo/WD4TB/gpyou-models/llm}:/models:ro
     ports:
       - "8000:8000"
+    pull_policy: always
     healthcheck:
       test: ["CMD-SHELL", "curl -fsS http://localhost:8000/v1/models || exit 1"]
       interval: 10s
@@ -197,6 +205,45 @@ services:
             - driver: nvidia
               count: 1
               capabilities: [gpu]
+    networks: [simnet]
+
+  # GGUF path (profile: gguf) — optional llama.cpp OpenAI-compatible server
+  # Uses your local GGUF models via a bind mount. Adjust MODEL_PATH below to pick one.
+  llama-cpp:
+    profiles: [gguf]
+    image: ghcr.io/ggerganov/llama.cpp:server-cuda
+    restart: unless-stopped
+    # Change the model filename below to whichever you want to serve.
+    # Common flags:
+    # -ngl 999 uses as many GPU layers as possible
+    # -c 8192 sets context tokens; tune to your GPU VRAM
+    # -np 2 allows limited parallel requests
+    command: [
+      "--server",
+      "--host", "0.0.0.0",
+      "--port", "8000",
+      "-m", "${LLAMA_MODEL_PATH}",
+      "-ngl", "999",
+      "-c", "8192",
+      "-np", "2"
+    ]
+    volumes:
+      # Point this to your GGUF directory
+      - /media/echo/WD4TB/gpyou-models/llm/:/models:ro
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    ports:
+      - "8000:8000"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8000/v1/models || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 60
     networks: [simnet]
 
   # CPU fallback (profile: mock)
