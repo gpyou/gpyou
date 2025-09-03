@@ -17,3 +17,4 @@ pub mod types;
 pub mod relay;
 pub mod ws;
 pub mod crypto;
+pub mod metrics;

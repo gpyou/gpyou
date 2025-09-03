@@ -31,6 +31,7 @@ mod provider_auth;
 mod relay;
 mod ws;
 mod crypto;
+mod metrics;
 use crate::rate_limit::RateLimitLayer;
 
 use crate::routes::AppState;
@@ -40,6 +41,7 @@ use crate::config::Config;
 async fn main() -> anyhow::Result<()> {
     dotenvy::dotenv().ok();
     telemetry::init("api-gateway");
+    metrics::init();
 
     let cfg = Config::from_env()?;
     let db = db::connect(&cfg.database_url).await?;

@@ -26,6 +26,8 @@ pub struct AppState {
 
 pub fn routes() -> Router<AppState> {
     Router::new()
+        // Metrics for Prometheus
+        .route("/metrics", get(crate::metrics::scrape))
         // OpenAI-compatible
         .route("/v1/chat/completions", post(chat::chat_completions))
         .route("/v1/embeddings", post(embeddings::embeddings))

@@ -1,0 +1,77 @@
+use axum::response::{IntoResponse, Response};
+use once_cell::sync::Lazy;
+use prometheus::{Encoder, HistogramVec, IntCounterVec, TextEncoder};
+
+pub static HEDGE_ATTEMPTS_TOTAL: Lazy<IntCounterVec> = Lazy::new(|| {
+    prometheus::register_int_counter_vec!(
+        "hedge_attempts_total",
+        "Hedge attempts initiated (backup scheduled)",
+        &["model", "region"]
+    )
+    .expect("register hedge_attempts_total")
+});
+
+pub static HEDGE_WINS_TOTAL: Lazy<IntCounterVec> = Lazy::new(|| {
+    prometheus::register_int_counter_vec!(
+        "hedge_wins_total",
+        "Hedge race wins by side",
+        &["winner"] // primary|backup
+    )
+    .expect("register hedge_wins_total")
+});
+
+pub static HEDGE_CANCELS_TOTAL: Lazy<IntCounterVec> = Lazy::new(|| {
+    prometheus::register_int_counter_vec!(
+        "hedge_cancels_total",
+        "Cancellations: client disconnect or hedge loser",
+        &["reason"] // client|hedge_loser
+    )
+    .expect("register hedge_cancels_total")
+});
+
+pub static TTFT_MS: Lazy<HistogramVec> = Lazy::new(|| {
+    prometheus::register_histogram_vec!(
+        "ttft_ms",
+        "Time to first token/byte (ms)",
+        &["provider", "model", "region"],
+        vec![25.0, 50.0, 100.0, 200.0, 400.0, 800.0, 1200.0, 2000.0, 4000.0]
+    )
+    .expect("register ttft_ms")
+});
+
+pub static TOKENS_PER_SEC: Lazy<HistogramVec> = Lazy::new(|| {
+    prometheus::register_histogram_vec!(
+        "tokens_per_sec",
+        "Output tokens per second (winner stream)",
+        &["provider", "model", "region"],
+        vec![1.0, 2.0, 5.0, 10.0, 20.0, 40.0, 80.0, 160.0]
+    )
+    .expect("register tokens_per_sec")
+});
+
+pub fn init() {
+    // Touch statics to force registration at startup
+    let _ = &*HEDGE_ATTEMPTS_TOTAL;
+    let _ = &*HEDGE_WINS_TOTAL;
+    let _ = &*HEDGE_CANCELS_TOTAL;
+    let _ = &*TTFT_MS;
+    let _ = &*TOKENS_PER_SEC;
+}
+
+pub async fn scrape() -> impl IntoResponse {
+    let metric_families = prometheus::gather();
+    let mut buf = Vec::new();
+    let encoder = TextEncoder::new();
+    if let Err(e) = encoder.encode(&metric_families, &mut buf) {
+        return Response::builder()
+            .status(500)
+            .body(axum::body::Body::from(format!("encode error: {}", e)))
+            .unwrap();
+    }
+    Response::builder()
+        .status(200)
+        .header("content-type", encoder.format_type())
+        .body(axum::body::Body::from(buf))
+        .unwrap()
+}
+

@@ -44,6 +44,8 @@ deadpool = { workspace = true }
 ethers-core = { workspace = true }
 k256 = { workspace = true }
 ethers-signers = { workspace = true }
+prometheus = "0.13"
+once_cell = "1"
 
 # Optional GPT tokenization (tiktoken) — declare locally, not via workspace
 tiktoken-rs = { version = "0.7", package = "tiktoken-rs", optional = true }

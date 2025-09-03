@@ -265,6 +265,13 @@ pub async fn chat_completions(
     let primary_url = build_url(&sched.primary.base_url);
     let backup_url = sched.backup.as_ref().map(|b| build_url(&b.base_url));
     let hedge_after = Duration::from_millis(sched.hedge_after_ms.max(0) as u64);
+    let model_label = payload.model.clone();
+    let region_label = state.cfg.region.clone().unwrap_or_else(|| "".to_string());
+    if sched.backup.is_some() {
+        crate::metrics::HEDGE_ATTEMPTS_TOTAL
+            .with_label_values(&[&model_label, &region_label])
+            .inc();
+    }
 
     let (tx, rx) = mpsc::channel::<Result<Bytes, reqwest::Error>>(64);
     let output_primary = Arc::new(Mutex::new(String::new()));
@@ -289,6 +296,8 @@ pub async fn chat_completions(
         let ttft_recorded_flag = ttft_recorded.clone();
         let started_wall = started_wall.clone();
         let client_canceled_flag = client_canceled.clone();
+        let model_label = model_label.clone();
+        let region_label = region_label.clone();
         tokio::spawn(async move {
             let res = http
                 .post(primary_url)
@@ -331,6 +340,12 @@ pub async fn chat_completions(
                                     *ttft_do = true;
                                     let ttft_ms = started_wall.elapsed().as_millis() as i64;
                                     info!(provider_id = %pid, ttft_ms, hedge="maybe", winner="primary", "first token/byte from winner");
+                                    crate::metrics::TTFT_MS
+                                        .with_label_values(&[&pid, &model_label, &region_label])
+                                        .observe(ttft_ms as f64);
+                                    crate::metrics::HEDGE_WINS_TOTAL
+                                        .with_label_values(&["primary"]) 
+                                        .inc();
                                 }
                             }
                         }
@@ -382,6 +397,8 @@ pub async fn chat_completions(
         let ttft_recorded_flag = ttft_recorded.clone();
         let started_wall = started_wall.clone();
         let client_canceled_flag = client_canceled.clone();
+        let model_label = model_label.clone();
+        let region_label = region_label.clone();
         tokio::spawn(async move {
             tokio::time::sleep(hedge_after).await;
             if winner.lock().await.is_none() {
@@ -426,6 +443,12 @@ pub async fn chat_completions(
                                         *ttft_do = true;
                                         let ttft_ms = started_wall.elapsed().as_millis() as i64;
                                         info!(provider_id = %pid, ttft_ms, hedge="used", winner="backup", "first token/byte from winner");
+                                        crate::metrics::TTFT_MS
+                                            .with_label_values(&[&pid, &model_label, &region_label])
+                                            .observe(ttft_ms as f64);
+                                        crate::metrics::HEDGE_WINS_TOTAL
+                                            .with_label_values(&["backup"]) 
+                                            .inc();
                                     }
                                 }
                             }
@@ -492,6 +515,12 @@ pub async fn chat_completions(
             let (price_usd, wu) = price_and_wu(&model, prompt_tokens, output_tokens);
             let tokens_per_sec = if latency_ms > 0 { (output_tokens as f64) / ((latency_ms as f64) / 1000.0) } else { 0.0 };
             info!(winner=%winner_side, hedge_used = %matches!(winner_side, "backup"), output_tokens, latency_ms, tokens_per_sec, "stream summary");
+            // winner metrics
+            if let Some(provider_id) = winner_provider.lock().await.clone() {
+                crate::metrics::TOKENS_PER_SEC
+                    .with_label_values(&[&provider_id, &model, &region_label])
+                    .observe(tokens_per_sec.max(0.0));
+            }
 
             // Receipt
             let id = Uuid::new_v4();
@@ -607,6 +636,9 @@ pub async fn chat_completions(
                             },
                         )
                         .await;
+                        crate::metrics::HEDGE_CANCELS_TOTAL
+                            .with_label_values(&["hedge_loser"])
+                            .inc();
                     }
                 }
             }
