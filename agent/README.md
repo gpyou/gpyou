@@ -44,6 +44,7 @@ Optional:
 | `PROGRESS_INTERVAL_MS` | Min interval between Studio progress posts (default 2000). |
 | `PREVIEW_TARGET_URL` | Optional signed URL/template for previews (not required; defaults to data: URL). |
 | `VLLM_CMD` | Optional command to spawn a local vLLM process; agent restarts on exit. |
+| `PER_JOB_VRAM_GB` | Estimated VRAM usage per running job (GB). Default 8.0. Used for dynamic available_vram_gb in relay heartbeat. |
 
 ## Usage
 

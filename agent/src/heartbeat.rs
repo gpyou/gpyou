@@ -51,15 +51,12 @@ pub async fn send(cfg: &Config, http: &reqwest::Client) -> anyhow::Result<()> {
             })
             .collect(),
         available_vram_gb: {
-            // Use a simple model: reserve 20% headroom and scale by free concurrency
+            // Per-job VRAM estimate: total*headroom - running*per_job_vram
             let total: f32 = cfg.gpus.iter().map(|(_, v)| *v as f32).sum::<f32>();
-            let headroom = 0.8f32;
-            let running = state::get_running_jobs();
-            let max = cfg.max_concurrency.max(1) as f32;
-            let mut frac_free = 1.0 - (running as f32 / max);
-            if frac_free < 0.0 { frac_free = 0.0; }
-            if frac_free > 1.0 { frac_free = 1.0; }
-            total * headroom * frac_free
+            let headroom = 0.8f32; // reserve for drivers/overhead/cache
+            let used = state::get_running_jobs().max(0) as f32 * cfg.per_job_vram_gb.max(0.0);
+            let avail = total * headroom - used;
+            if avail < 0.0 { 0.0 } else { avail }
         },
         running_jobs: state::get_running_jobs(),
         max_concurrency: cfg.max_concurrency,

@@ -18,6 +18,7 @@ pub struct Config {
     pub vllm_base_url: Option<String>,    // vLLM HTTP base (e.g. http://127.0.0.1:8001/v1)
     pub progress_interval: Duration,      // Min interval between Studio progress posts
     pub preview_target_url: Option<String>, // Optional signed URL template/provider
+    pub per_job_vram_gb: f32,             // Estimated VRAM usage per running job (GB)
 }
 
 impl Config {
@@ -65,6 +66,9 @@ impl Config {
                 .unwrap_or(2000),
         );
         let preview_target_url = std::env::var("PREVIEW_TARGET_URL").ok();
+        let per_job_vram_gb: f32 = std::env::var("PER_JOB_VRAM_GB").ok()
+            .and_then(|s| s.parse::<f32>().ok())
+            .unwrap_or(8.0);
         Ok(Self {
             relay_base,
             provider_id,
@@ -80,6 +84,7 @@ impl Config {
             vllm_base_url,
             progress_interval,
             preview_target_url,
+            per_job_vram_gb,
         })
     }
 }
