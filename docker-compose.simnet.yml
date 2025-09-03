@@ -1,0 +1,221 @@
+version: "3.9"
+
+name: gpyou-simnet
+
+volumes:
+  pgdata:
+  hfhome:
+
+networks:
+  simnet:
+    driver: bridge
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: gpyou
+      POSTGRES_USER: gpyou
+      POSTGRES_PASSWORD: gpyou
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    networks: [simnet]
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    networks: [simnet]
+
+  db-migrate:
+    image: postgres:16-alpine
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://gpyou:gpyou@postgres:5432/gpyou
+    volumes:
+      - ./gateway/migrations:/migrations:ro
+    entrypoint: ["bash", "-lc", "set -euo pipefail; for f in /migrations/*.sql; do echo '--- applying' $$f; psql \"$$DATABASE_URL\" -v ON_ERROR_STOP=1 -f \"$$f\"; done; echo 'migrations ok' "]
+    networks: [simnet]
+
+  relay:
+    build:
+      context: ./relay
+      dockerfile: Dockerfile
+    image: gpyou/relay:simnet
+    restart: unless-stopped
+    environment:
+      # Map requested vars to actual relay config
+      GO_PORT: "9090"
+      ENABLE_HEDGING: "true"
+      HEDGE_AFTER_MS: "250"
+      LOG_LEVEL: info
+      REGISTRY_BACKEND: memory
+      LEASES_BACKEND: memory
+    ports:
+      - "9090:9090"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:9090/readyz || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+    depends_on:
+      redis:
+        condition: service_started
+    networks: [simnet]
+
+  gateway:
+    build:
+      context: ./gateway
+      dockerfile: Dockerfile
+    image: gpyou/gateway:simnet
+    restart: unless-stopped
+    environment:
+      BIND_ADDR: 0.0.0.0:8787
+      DATABASE_URL: postgresql://gpyou:gpyou@postgres:5432/gpyou
+      REDIS_URL: redis://redis:6379/0
+      # VLLM base is provided by Makefile via LLM_BASE_URL
+      VLLM_BASE_URL: ${LLM_BASE_URL}
+      # Optional: wire scheduler URLs if desired. Leaving enabled works; fallback still applies on errors.
+      SCHEDULER_BASE_URLS: http://relay:9090
+      CORS_ORIGINS: ${WEB_ORIGIN:-http://localhost:3000}
+      RUST_LOG: info
+      ENV: development
+      # Dev overrides (optional for local testing)
+      DEV_OVERRIDE_API_KEY: sk_dev_ChangeMe
+      DEV_OVERRIDE_PROVIDER_KEY: pk_dev_ChangeMe
+      HMAC_ACTIVE_KID: dev-2025-08-27
+    ports:
+      - "8787:8787"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8787/health || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      db-migrate:
+        condition: service_completed_successfully
+      relay:
+        condition: service_healthy
+    networks: [simnet]
+
+  agent-a:
+    build:
+      context: ./agent
+      dockerfile: Dockerfile
+    image: gpyou/agent:simnet
+    restart: unless-stopped
+    environment:
+      # Relay heartbeat (registry)
+      RELAY_BASE: http://relay:9090
+      PROVIDER_ID: agent-a
+      PROVIDER_URL: http://agent-a:8000
+      REGION: us-central1
+      MODELS: gpt-4o-mini
+      GPU_NAME: DEV-GPU
+      GPU_VRAM_GB: "24"
+      PERF_NORM: "1.0"
+      MAX_CONCURRENCY: "2"
+      HEARTBEAT_MS: "5000"
+      # Gateway provider heartbeat + vLLM proxy
+      GATEWAY_BASE: http://gateway:8787
+      PROVIDER_KEY: provider-key-a
+      VLLM_BASE_URL: ${LLM_BASE_URL}
+      RUST_LOG: info
+    depends_on:
+      relay:
+        condition: service_healthy
+      gateway:
+        condition: service_healthy
+    networks: [simnet]
+
+  agent-b:
+    build:
+      context: ./agent
+      dockerfile: Dockerfile
+    image: gpyou/agent:simnet
+    restart: unless-stopped
+    environment:
+      RELAY_BASE: http://relay:9090
+      PROVIDER_ID: agent-b
+      PROVIDER_URL: http://agent-b:8000
+      REGION: us-central1
+      MODELS: gpt-4o-mini
+      GPU_NAME: DEV-GPU
+      GPU_VRAM_GB: "24"
+      PERF_NORM: "1.0"
+      MAX_CONCURRENCY: "2"
+      HEARTBEAT_MS: "5000"
+      GATEWAY_BASE: http://gateway:8787
+      PROVIDER_KEY: provider-key-b
+      VLLM_BASE_URL: ${LLM_BASE_URL}
+      RUST_LOG: info
+    depends_on:
+      relay:
+        condition: service_healthy
+      gateway:
+        condition: service_healthy
+    networks: [simnet]
+
+  # GPU path (profile: gpu)
+  vllm:
+    profiles: [gpu]
+    image: ghcr.io/vllm-project/vllm-openai:latest
+    restart: unless-stopped
+    command: [
+      "--host", "0.0.0.0",
+      "--port", "8000",
+      "--model", "mistralai/Mistral-7B-Instruct-v0.2",
+      "--trust-remote-code"
+    ]
+    environment:
+      HF_HOME: /root/.cache/huggingface
+      HUGGINGFACE_HUB_TOKEN: ${HUGGINGFACE_HUB_TOKEN:-}
+    volumes:
+      - hfhome:/root/.cache/huggingface
+    ports:
+      - "8000:8000"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8000/v1/models || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 60
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    networks: [simnet]
+
+  # CPU fallback (profile: mock)
+  mock-vllm:
+    profiles: [mock]
+    build:
+      context: ./services/mock-vllm
+      dockerfile: Dockerfile
+    image: gpyou/mock-vllm:simnet
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8000/v1/models || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+    networks: [simnet]
