@@ -8,6 +8,7 @@ use tokio::sync::{mpsc, Mutex};
 use tokio_stream::wrappers::ReceiverStream;
 use tracing::{error, info, instrument, warn};
 use uuid::Uuid;
+use sqlx::Row;
 
 use super::AppState;
 use crate::relay;
@@ -79,8 +80,26 @@ pub async fn chat_completions(
         }
     }
 
+    // Persist LLM job lifecycle: insert QUEUED
+    let job_id = Uuid::now_v7();
+    let job_id_str = job_id.to_string();
+    let spec_val = upstream.clone();
+    let _ = sqlx::query(
+        r#"
+        INSERT INTO llm_jobs (id, project_id, api_key_id, model, spec, status, created_at, queued_at)
+        VALUES ($1,$2,$3,$4,$5,'QUEUED', now(), now())
+        ON CONFLICT (id) DO NOTHING
+        "#,
+    )
+    .bind(job_id)
+    .bind(principal.project_id)
+    .bind(principal.api_key_id)
+    .bind(&payload.model)
+    .bind(spec_val)
+    .execute(&state.db)
+    .await;
+
     // Scheduler step (optional)
-    let job_id = Uuid::new_v4().to_string();
     let mut schedule: Option<relay::ScheduleChatResp> = None;
     let mut sched_base: Option<String> = None;
     if !state.cfg.scheduler_base_urls.is_empty() {
@@ -88,7 +107,7 @@ pub async fn chat_completions(
         match relay::schedule_chat_any(
             &state.http,
             &state.cfg.scheduler_base_urls,
-            &job_id,
+            &job_id_str,
             &payload.model,
             region,
             true,
@@ -98,6 +117,26 @@ pub async fn chat_completions(
             Ok((s, base)) => {
                 schedule = Some(s);
                 sched_base = Some(base);
+                // Mark ASSIGNED; best-effort. Also insert a lease if UUIDs parse.
+                let _ = sqlx::query("UPDATE llm_jobs SET status='ASSIGNED' WHERE id=$1")
+                    .bind(job_id)
+                    .execute(&state.db)
+                    .await;
+                if let Some(s) = &schedule {
+                    if let (Ok(lease_id), Ok(provider_uuid)) = (
+                        Uuid::parse_str(&s.lease_id),
+                        Uuid::parse_str(&s.primary.provider_id),
+                    ) {
+                        let _ = sqlx::query(
+                            "INSERT INTO llm_leases (id, job_id, provider_id, status, leased_at) VALUES ($1,$2,$3,'ASSIGNED', now()) ON CONFLICT (id) DO NOTHING",
+                        )
+                        .bind(lease_id)
+                        .bind(job_id)
+                        .bind(provider_uuid)
+                        .execute(&state.db)
+                        .await;
+                    }
+                }
             }
             Err(e) => {
                 warn!(error=?e, "scheduler unavailable; fall back to VLLM_BASE_URL");
@@ -121,23 +160,69 @@ pub async fn chat_completions(
                 )
             });
 
+        // Mark RUNNING just before contacting provider (best-effort)
+        let _ = sqlx::query("UPDATE llm_jobs SET status='RUNNING', started_at=now() WHERE id=$1")
+            .bind(job_id)
+            .execute(&state.db)
+            .await;
+        if let Some(s) = &schedule {
+            if let Ok(lease_id) = Uuid::parse_str(&s.lease_id) {
+                let _ = sqlx::query("UPDATE llm_leases SET status='RUNNING' WHERE id=$1")
+                    .bind(lease_id)
+                    .execute(&state.db)
+                    .await;
+            }
+        }
+
         let upstream_res = http
             .post(&url)
             .header("Content-Type", "application/json")
             .body(canonical_req.clone())
             .send()
-            .await
-            .map_err(|e| {
+            .await;
+
+        let upstream_res = match upstream_res {
+            Ok(r) => r,
+            Err(e) => {
+                // Mark FAILED
+                let _ = sqlx::query("UPDATE llm_jobs SET status='FAILED', ended_at=now(), error=$2 WHERE id=$1")
+                    .bind(job_id)
+                    .bind(format!("{e:?}"))
+                    .execute(&state.db)
+                    .await;
+                if let Some(s) = &schedule {
+                    if let Ok(lease_id) = Uuid::parse_str(&s.lease_id) {
+                        let _ = sqlx::query("UPDATE llm_leases SET status='FAILED', completed_at=now() WHERE id=$1")
+                            .bind(lease_id)
+                            .execute(&state.db)
+                            .await;
+                    }
+                }
                 error!(error=?e, "upstream error");
-                crate::errors::ApiError::Anyhow(e.into())
-            })?;
+                return Err(crate::errors::ApiError::Anyhow(e.into()));
+            }
+        };
 
         let status = upstream_res.status();
-        let body_vec = upstream_res
-            .bytes()
-            .await
-            .map_err(|e| crate::errors::ApiError::Anyhow(e.into()))?
-            .to_vec();
+        let body_vec = match upstream_res.bytes().await {
+            Ok(b) => b.to_vec(),
+            Err(e) => {
+                let _ = sqlx::query("UPDATE llm_jobs SET status='FAILED', ended_at=now(), error=$2 WHERE id=$1")
+                    .bind(job_id)
+                    .bind(format!("{e:?}"))
+                    .execute(&state.db)
+                    .await;
+                if let Some(s) = &schedule {
+                    if let Ok(lease_id) = Uuid::parse_str(&s.lease_id) {
+                        let _ = sqlx::query("UPDATE llm_leases SET status='FAILED', completed_at=now() WHERE id=$1")
+                            .bind(lease_id)
+                            .execute(&state.db)
+                            .await;
+                    }
+                }
+                return Err(crate::errors::ApiError::Anyhow(e.into()));
+            }
+        };
 
         // Output tokens best-effort
         let output_tokens = serde_json::from_slice::<serde_json::Value>(&body_vec)
@@ -188,10 +273,25 @@ pub async fn chat_completions(
         )
         .await;
 
+        // Mark COMPLETED
+        let _ = sqlx::query("UPDATE llm_jobs SET status='COMPLETED', ended_at=now() WHERE id=$1")
+            .bind(job_id)
+            .execute(&state.db)
+            .await;
+        if let Some(s) = &schedule {
+            if let Ok(lease_id) = Uuid::parse_str(&s.lease_id) {
+                let _ = sqlx::query("UPDATE llm_leases SET status='COMPLETED', completed_at=now() WHERE id=$1")
+                    .bind(lease_id)
+                    .execute(&state.db)
+                    .await;
+            }
+        }
+
         // Build EIP-712 + HMAC headers (non-stream path)
         let mut resp_builder = Response::builder()
             .status(status)
-            .header("content-type", "application/json");
+            .header("content-type", "application/json")
+            .header("GPY-Job-ID", job_id.to_string());
 
         // Compute receipt fields for signing
         let ended_at_now = chrono::Utc::now();
@@ -283,6 +383,20 @@ pub async fn chat_completions(
     let ttft_recorded = Arc::new(Mutex::new(false));
     let client_canceled = Arc::new(Mutex::new(false));
     let winner_notify = Arc::new(tokio::sync::Notify::new());
+
+    // Mark RUNNING as we are about to contact the primary provider
+    {
+        let _ = sqlx::query("UPDATE llm_jobs SET status='RUNNING', started_at=now() WHERE id=$1")
+            .bind(job_id)
+            .execute(&state.db)
+            .await;
+        if let Ok(lease_uuid) = Uuid::parse_str(&sched.lease_id) {
+            let _ = sqlx::query("UPDATE llm_leases SET status='RUNNING' WHERE id=$1")
+                .bind(lease_uuid)
+                .execute(&state.db)
+                .await;
+        }
+    }
 
     // PRIMARY
     {
@@ -483,6 +597,7 @@ pub async fn chat_completions(
     let response = Response::builder()
         .status(200)
         .header("content-type", "text/event-stream")
+        .header("GPY-Job-ID", job_id.to_string())
         .body(body)
         .map_err(|e| crate::errors::ApiError::Anyhow(e.into()))?;
 
@@ -590,6 +705,18 @@ pub async fn chat_completions(
                     }
                 }
                 Err(e) => error!(error=?e, "no active HMAC key"),
+            }
+
+            // Mark COMPLETED (best-effort)
+            let _ = sqlx::query("UPDATE llm_jobs SET status='COMPLETED', ended_at=now() WHERE id=$1")
+                .bind(job_id)
+                .execute(&db)
+                .await;
+            if let Ok(lease_uuid) = Uuid::parse_str(&sched.lease_id) {
+                let _ = sqlx::query("UPDATE llm_leases SET status='COMPLETED', completed_at=now() WHERE id=$1")
+                    .bind(lease_uuid)
+                    .execute(&db)
+                    .await;
             }
 
             // Telemetry back to relay (winner OK=true unless client canceled)

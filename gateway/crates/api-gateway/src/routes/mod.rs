@@ -14,6 +14,7 @@ pub mod admin;
 pub mod studio;
 pub mod providers;
 pub mod well_known;
+pub mod llm;
 
 #[derive(Clone)]
 pub struct AppState {
@@ -43,6 +44,10 @@ pub fn routes() -> Router<AppState> {
         // Studio
         .route("/v1/studio/jobs", post(studio::create_job))
         .route("/v1/studio/jobs/{id}", get(studio::job_status))
+        // LLM job status
+        .route("/v1/llm/jobs/{id}", get(llm::job_status))
+        .route("/v1/llm/jobs/{id}/events", get(llm::job_events))
+        .route("/v1/llm/jobs/{id}/start", post(providers::llm_job_start))
         // Admin (key management)
         .route("/v1/api-keys", get(admin::list_api_keys).post(admin::create_api_key))
         // Providers (heartbeat + lease lifecycle)
