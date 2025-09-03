@@ -17,10 +17,17 @@ export default function AdminHome() {
   const [apiKey, setApiKey] = useState<string>("");
   const [providerKey, setProviderKey] = useState<string>("");
   const [region, setRegion] = useState<string>("");
+  const devOverrideKey = process.env.NEXT_PUBLIC_DEV_API_KEY || "";
+  const isDevEnv = process.env.NODE_ENV !== "production";
 
   const headers = useMemo(() => {
     const h: Record<string, string> = { "content-type": "application/json" };
-    if (apiKey) h["Authorization"] = `Bearer ${apiKey}`;
+    if (apiKey) {
+      h["Authorization"] = `Bearer ${apiKey}`;
+    } else if (isDevEnv && devOverrideKey) {
+      // Global dev convenience: attach dev override if no project key is set.
+      h["Authorization"] = `Bearer ${devOverrideKey}`;
+    }
     return h;
   }, [apiKey]);
 
@@ -61,6 +68,10 @@ export default function AdminHome() {
     setBusy(true);
     try {
       const r = await fetch(`${gateway}/v1/models`, { headers });
+      if (!r.ok) {
+        const t = await r.text().catch(() => "");
+        throw new Error(`${r.status} ${r.statusText}${t ? ` — ${t}` : ""}`);
+      }
       setModels(await r.json());
     } catch (e) {
       setModels({ error: String(e) });
@@ -70,7 +81,15 @@ export default function AdminHome() {
   async function loadUsage() {
     setBusy(true);
     try {
-      const r = await fetch(`${gateway}/v1/usage/daily?days=30`, { headers });
+      const h: Record<string, string> = { ...headers };
+      if (!apiKey && isDevEnv && devOverrideKey) {
+        h["Authorization"] = `Bearer ${devOverrideKey}`;
+      }
+      const r = await fetch(`${gateway}/v1/usage/daily?days=30`, { headers: h });
+      if (!r.ok) {
+        const t = await r.text().catch(() => "");
+        throw new Error(`${r.status} ${r.statusText}${t ? ` — ${t}` : ""}`);
+      }
       setUsage(await r.json());
     } catch (e) {
       setUsage(null);
@@ -79,12 +98,27 @@ export default function AdminHome() {
   }
 
   async function mintKey() {
-    if (!apiKey) { alert("You need an existing API key to mint more (ApiAuth)."); return; }
     setBusy(true);
     try {
-      const r = await fetch(`${gateway}/v1/api-keys`, { method: "POST", headers });
+      const h: Record<string, string> = { ...headers };
+      // Dev convenience: if no API key set, but a DEV override is configured for Gateway,
+      // use it to bootstrap the first real API key, then save that key locally.
+      if (!apiKey && isDevEnv && devOverrideKey) {
+        h["Authorization"] = `Bearer ${devOverrideKey}`;
+      } else if (!apiKey) {
+        throw new Error("No API key set. Provide a key or configure NEXT_PUBLIC_DEV_API_KEY to bootstrap in dev.");
+      }
+
+      const r = await fetch(`${gateway}/v1/api-keys`, { method: "POST", headers: h });
+      if (!r.ok) {
+        const t = await r.text().catch(() => "");
+        throw new Error(`${r.status} ${r.statusText}${t ? ` — ${t}` : ""}`);
+      }
       const j = (await r.json()) as CreatedKey;
-      alert(`Created key (prefix ${j.prefix}). Copy secret now:\n\n${j.secret}`);
+      // Autofill and persist the newly created API key
+      setApiKey(j.secret);
+      setLS("admin.apiKey", j.secret);
+      alert(`Created key (prefix ${j.prefix}). Saved to Project API key.`);
     } catch (e) {
       alert("Failed to create key: " + e);
     } finally { setBusy(false); }
@@ -93,7 +127,15 @@ export default function AdminHome() {
   async function listKeys() {
     setBusy(true);
     try {
-      const r = await fetch(`${gateway}/v1/api-keys`, { headers });
+      const h: Record<string, string> = { ...headers };
+      if (!apiKey && isDevEnv && devOverrideKey) {
+        h["Authorization"] = `Bearer ${devOverrideKey}`;
+      }
+      const r = await fetch(`${gateway}/v1/api-keys`, { headers: h });
+      if (!r.ok) {
+        const t = await r.text().catch(() => "");
+        throw new Error(`${r.status} ${r.statusText}${t ? ` — ${t}` : ""}`);
+      }
       const j = (await r.json()) as ApiKeyMeta[];
       alert(`Keys:\n${j.map(k => `${k.prefix} • ${k.created_at}${k.last_used_at ? ` (last: ${k.last_used_at})` : ""}`).join("\n")}`);
     } catch (e) {

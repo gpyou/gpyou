@@ -1,6 +1,6 @@
 use crate::{db::Db, redis::RedisPool};
 use anyhow::Result;
-use argon2::{Argon2, PasswordHash, PasswordVerifier};
+use argon2::{Argon2, PasswordHash, PasswordVerifier, PasswordHasher};
 use axum::{
     extract::FromRequestParts,
     http::{header, request::Parts, StatusCode},
@@ -10,6 +10,7 @@ use sqlx::Row;
 use std::future::Future;
 use uuid::Uuid;
 use tracing::warn;
+use password_hash::{SaltString, rand_core::OsRng};
 
 #[derive(Clone, Debug)]
 pub struct ApiPrincipal {
@@ -94,10 +95,14 @@ impl FromRequestParts<crate::routes::AppState> for ApiAuth {
             if allow_dev_override {
                 if let Some(dev) = cfg.dev_override_api_key.as_deref() {
                     if !dev.is_empty() && token == dev {
-                        if let Ok(Some((pid, kid, prefix))) = dev_lookup_first_key(&db).await {
-                            warn!(prefix = %prefix, "DEV override API key matched; bypassing verification");
+                        // If a key exists, use it; otherwise, seed one now to bootstrap dev flows.
+                        let seeded = match dev_lookup_first_key(&db).await {
+                            Ok(Some((pid, kid, prefix))) => Some((pid, kid, prefix)),
+                            _ => dev_seed_first_key(&db, dev).await.ok(),
+                        };
+                        if let Some((pid, kid, prefix)) = seeded {
+                            warn!(prefix = %prefix, "DEV override API key matched; bypassing verification (dev bootstrap)");
                             let principal = ApiPrincipal { project_id: pid, api_key_id: kid, prefix };
-                            // Make available to downstream layers/handlers
                             parts.extensions.insert(principal.clone());
                             return Ok(ApiAuth(principal));
                         }
@@ -123,4 +128,37 @@ async fn dev_lookup_first_key(db: &Db) -> Result<Option<(Uuid, Uuid, String)>> {
     .fetch_optional(db)
     .await?;
     Ok(row.map(|r| (r.get("project_id"), r.get("id"), r.get("prefix"))))
+}
+
+async fn dev_seed_first_key(db: &Db, dev_key: &str) -> Result<(Uuid, Uuid, String)> {
+    // 1) Insert a project (simple dev name)
+    let project_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO projects (name) VALUES ($1) RETURNING id"#,
+    )
+    .bind("Dev Project")
+    .fetch_one(db)
+    .await?;
+
+    // 2) Hash the provided dev key and store as api_key with wide scope for dev
+    let salt = SaltString::generate(&mut OsRng);
+    let phc = Argon2::default()
+        .hash_password(dev_key.as_bytes(), &salt)
+        .map_err(|e| anyhow::anyhow!("argon2: {:?}", e))?
+        .to_string();
+    let prefix: String = dev_key.chars().take(8).collect();
+    let scopes: Vec<String> = vec!["*".to_string()];
+
+    let api_key_id: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO api_keys (project_id, prefix, hash, scopes)
+           VALUES ($1, $2, $3, $4)
+           RETURNING id"#,
+    )
+    .bind(project_id)
+    .bind(&prefix)
+    .bind(phc.as_bytes())
+    .bind(&scopes[..])
+    .fetch_one(db)
+    .await?;
+
+    Ok((project_id, api_key_id, prefix))
 }
