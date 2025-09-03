@@ -1,5 +1,8 @@
 [workspace]
-members = ["crates/api-gateway"]
+members = [
+  "crates/api-gateway",
+  "crates/epoch-aggregator",
+]
 resolver = "2"
 
 [workspace.package]

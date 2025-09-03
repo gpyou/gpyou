@@ -1,0 +1,33 @@
+[package]
+name = "epoch-aggregator"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+anyhow = { workspace = true }
+clap = { workspace = true, features = ["derive"] }
+chrono = { workspace = true }
+dotenvy = { workspace = true }
+ethers-core = { workspace = true }
+hex = { workspace = true }
+hmac = { workspace = true }
+http = { workspace = true }
+reqwest = { workspace = true }
+ring = { workspace = true }
+base64 = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sqlx = { workspace = true }
+tokio = { workspace = true }
+tokio-stream = { workspace = true }
+tracing = { workspace = true }
+uuid = { workspace = true }
+thiserror = { workspace = true }
+
+# Non-workspace deps
+rust_decimal = { version = "1", features = ["serde"] }
+futures = "0.3"
+
+[features]
+default = []
