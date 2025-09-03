@@ -1,7 +1,7 @@
 use crate::config::Config;
 use crate::state;
 use anyhow::{Context, Result};
-use axum::{extract::State as AxumState, http::{HeaderMap, StatusCode}, response::Response, routing::post, Router};
+use axum::{extract::State as AxumState, http::{HeaderMap, StatusCode}, response::Response, routing::{get, post}, Router};
 use futures_util::{StreamExt, TryStreamExt};
 use tokio::process::Command;
 use tracing::{debug, info, warn};
@@ -299,6 +299,7 @@ pub async fn supervise_vllm(cfg: &Config, http: &reqwest::Client) -> Result<()> 
         let r = Router::new()
             .route(&format!("{}/chat/completions", prefix), post(proxy_chat_completions))
             .route(&format!("{}/embeddings", prefix), post(proxy_embeddings))
+            .route(&format!("{}/models", prefix), get(proxy_models))
             .with_state(st);
 
         tokio::spawn(async move {
@@ -315,4 +316,15 @@ pub async fn supervise_vllm(cfg: &Config, http: &reqwest::Client) -> Result<()> 
     }
 
     Ok(())
+}
+
+async fn proxy_models(
+    AxumState(st): AxumState<ProxyState>,
+) -> Result<Response, (StatusCode, String)> {
+    let url = format!("{}/models", st.vllm_base.trim_end_matches('/'));
+    let upstream = st.http.get(&url).send().await.map_err(internal_err)?;
+    let status = upstream.status();
+    let val: serde_json::Value = upstream.json().await.map_err(internal_err)?;
+    let body = axum::body::Body::from(serde_json::to_vec(&val).map_err(internal_err)?);
+    Ok(Response::builder().status(status).header("content-type", "application/json").body(body).unwrap())
 }

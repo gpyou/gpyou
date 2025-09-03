@@ -159,7 +159,9 @@ async fn synthetic_run(
         }
         // Mid-run preview
         if i == steps / 2 {
-            let preview_data_url = make_placeholder_png(spec.width.min(512), spec.height.min(512), 0x66).unwrap_or_default();
+            let preview_data_url = make_placeholder_png(spec.width.min(512), spec.height.min(512), 0x66)
+                .unwrap_or_default()
+                .0;
             let _ = post_progress(http, progress_url, Some("preview"), Some(&preview_data_url), cfg).await;
             if matches!(spec.kind, StudioKind::ImageUpscale) || spec.upscale_factor.unwrap_or(1) > 1 {
                 let _ = post_progress(http, progress_url, Some("upscaling"), Some("refining details"), cfg).await;
@@ -170,9 +172,18 @@ async fn synthetic_run(
 
     post_progress(http, progress_url, Some("finishing"), Some("assembling assets"), cfg).await.ok();
     // Final image
-    let final_url = make_placeholder_png(spec.width, spec.height, 0xAA).unwrap_or_default();
-    let assets = vec![AssetIn { url: &final_url, kind: Some(match spec.kind { StudioKind::VideoGenerate => "video", _ => "image" }), bytes: None }];
-    let body = CompleteReq { ok: true, wu_final: None, model: Some(&spec.model), assets: Some(assets) };
+    let (final_url, final_bytes) = make_placeholder_png(spec.width, spec.height, 0xAA).unwrap_or_default();
+    let assets = vec![AssetIn {
+        url: &final_url,
+        kind: Some(match spec.kind { StudioKind::VideoGenerate => "video", _ => "image" }),
+        bytes: Some(final_bytes as i64),
+    }];
+    let body = CompleteReq {
+        ok: true,
+        wu_final: Some(estimate_wu(&spec)),
+        model: Some(&spec.model),
+        assets: Some(assets),
+    };
     let _ = http
         .post(complete_url)
         .header("X-Provider-Key", std::env::var("PROVIDER_KEY").unwrap_or_default())
@@ -182,7 +193,8 @@ async fn synthetic_run(
     Ok(())
 }
 
-fn make_placeholder_png(width: u32, height: u32, shade: u8) -> Result<String> {
+// Returns (data_url, bytes_len)
+fn make_placeholder_png(width: u32, height: u32, shade: u8) -> Result<(String, usize)> {
     let mut img: ImageBuffer<Rgba<u8>, Vec<u8>> = ImageBuffer::new(width, height);
     for (x, y, p) in img.enumerate_pixels_mut() {
         let g = ((x as f32 / width as f32) * 255.0) as u8;
@@ -195,7 +207,7 @@ fn make_placeholder_png(width: u32, height: u32, shade: u8) -> Result<String> {
         image::codecs::png::PngEncoder::new(&mut cursor).write_image(&img, width, height, ColorType::Rgba8.into())?;
     }
     let b64 = base64::engine::general_purpose::STANDARD.encode(&buf);
-    Ok(format!("data:image/png;base64,{}", b64))
+    Ok((format!("data:image/png;base64,{}", b64), buf.len()))
 }
 
 async fn run_comfy(
@@ -247,7 +259,7 @@ async fn run_comfy(
                 if !final_urls.is_empty() {
                     let final_url = &final_urls[0];
                     let mut preview_data_url: Option<String> = None;
-                    if !posted_preview {
+            if !posted_preview {
                         match http.get(final_url).send().await {
                             Ok(rimg) if rimg.status().is_success() => {
                                 if let Ok(bytes) = rimg.bytes().await {
@@ -267,8 +279,20 @@ async fn run_comfy(
 
                     post_progress(http, progress_url, Some("finishing"), Some("assembling assets"), cfg).await.ok();
                     // Complete with assets
-                    let assets: Vec<AssetIn> = final_urls.iter().map(|u| AssetIn { url: u, kind: Some(match spec.kind { StudioKind::VideoGenerate => "video", _ => "image" }), bytes: bytes_opt }).collect();
-                    let body = CompleteReq { ok: true, wu_final: None, model: Some(&spec.model), assets: Some(assets) };
+                    let assets: Vec<AssetIn> = final_urls
+                        .iter()
+                        .map(|u| AssetIn {
+                            url: u,
+                            kind: Some(match spec.kind { StudioKind::VideoGenerate => "video", _ => "image" }),
+                            bytes: bytes_opt,
+                        })
+                        .collect();
+                    let body = CompleteReq {
+                        ok: true,
+                        wu_final: Some(estimate_wu(&spec)),
+                        model: Some(&spec.model),
+                        assets: Some(assets),
+                    };
                     let _ = http
                         .post(complete_url)
                         .header("X-Provider-Key", std::env::var("PROVIDER_KEY").unwrap_or_default())
@@ -411,10 +435,17 @@ if __name__ == '__main__':
             match tokio::fs::read(&out_path).await { Ok(b) => b, Err(_) => Vec::new() }
         }
         _ => {
-            // fallback in Rust
-            let data_url = make_placeholder_png(spec.width, spec.height, 0x99).unwrap_or_default();
-            // Convert data URL back to bytes for preview generation ease
-            Vec::new()
+            // fallback in Rust (create placeholder bytes)
+            let (data_url, bytes_len) = make_placeholder_png(spec.width, spec.height, 0x99).unwrap_or_default();
+            // We only need bytes for final payload; keep data_url handy below
+            // Re-encode placeholder back into bytes for preview handling path compatibility
+            let prefix = "data:image/png;base64,";
+            if let Some(b64) = data_url.strip_prefix(prefix) {
+                match base64::engine::general_purpose::STANDARD.decode(b64.as_bytes()) {
+                    Ok(v) => v,
+                    Err(_) => vec![0u8; bytes_len],
+                }
+            } else { vec![0u8; bytes_len] }
         }
     };
 
@@ -431,21 +462,32 @@ if __name__ == '__main__':
             post_progress(http, progress_url, Some("preview"), Some(&preview), cfg).await.ok();
         }
     } else {
-        let preview = make_placeholder_png(spec.width.min(512), spec.height.min(512), 0x77).unwrap_or_default();
+        let preview = make_placeholder_png(spec.width.min(512), spec.height.min(512), 0x77)
+            .unwrap_or_default()
+            .0;
         post_progress(http, progress_url, Some("preview"), Some(&preview), cfg).await.ok();
     }
 
     post_progress(http, progress_url, Some("finishing"), Some("assembling assets"), cfg).await.ok();
 
-    // Final asset as data URL if we have bytes, else placeholder
-    let final_url = if !bytes.is_empty() {
+    // Final asset as data URL + bytes
+    let (final_url, final_bytes) = if !bytes.is_empty() {
         let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
-        format!("data:image/png;base64,{}", b64)
+        (format!("data:image/png;base64,{}", b64), bytes.len())
     } else {
         make_placeholder_png(spec.width, spec.height, 0xAA).unwrap_or_default()
     };
-    let assets = vec![AssetIn { url: &final_url, kind: Some(match spec.kind { StudioKind::VideoGenerate => "video", _ => "image" }), bytes: None }];
-    let body = CompleteReq { ok: true, wu_final: None, model: Some(&spec.model), assets: Some(assets) };
+    let assets = vec![AssetIn {
+        url: &final_url,
+        kind: Some(match spec.kind { StudioKind::VideoGenerate => "video", _ => "image" }),
+        bytes: Some(final_bytes as i64),
+    }];
+    let body = CompleteReq {
+        ok: true,
+        wu_final: Some(estimate_wu(&spec)),
+        model: Some(&spec.model),
+        assets: Some(assets),
+    };
     let _ = http
         .post(complete_url)
         .header("X-Provider-Key", std::env::var("PROVIDER_KEY").unwrap_or_default())
@@ -453,4 +495,30 @@ if __name__ == '__main__':
         .send()
         .await?;
     Ok(())
+}
+
+// Local Studio WU estimate mirrors gateway's formula for finalization when needed.
+fn estimate_wu(spec: &StudioSpec) -> f64 {
+    let w = spec.width.max(64);
+    let h = spec.height.max(64);
+    let base = (w as f64 * h as f64) / 1_000_000.0;
+
+    let steps = spec.steps.unwrap_or(30).max(1) as f64;
+    let steps_factor = steps / 30.0;
+
+    let m = spec.model.to_lowercase();
+    let mut coeff = if m.contains("flux") { 1.3 }
+    else if m.contains("svd") || m.contains("video") { 1.6 }
+    else { 1.0 };
+
+    if matches!(spec.kind, StudioKind::ImageUpscale) {
+        let f = spec.upscale_factor.unwrap_or(2).max(2).min(4) as f64;
+        let tiles_factor = if f >= 4.0 { 2.2 } else { 1.3 };
+        coeff = 0.35 * tiles_factor;
+    }
+
+    let batch = spec.batch.unwrap_or(1).max(1) as f64;
+    let raw = base * steps_factor * coeff * batch;
+    let wu = raw.max(6.0);
+    (wu * 1_000_000.0).round() / 1_000_000.0
 }
