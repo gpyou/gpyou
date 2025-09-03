@@ -282,6 +282,7 @@ pub async fn chat_completions(
     let backup_started = Arc::new(Mutex::new(false));
     let ttft_recorded = Arc::new(Mutex::new(false));
     let client_canceled = Arc::new(Mutex::new(false));
+    let winner_notify = Arc::new(tokio::sync::Notify::new());
 
     // PRIMARY
     {
@@ -298,7 +299,12 @@ pub async fn chat_completions(
         let client_canceled_flag = client_canceled.clone();
         let model_label = model_label.clone();
         let region_label = region_label.clone();
+        let winner_notify_cl = winner_notify.clone();
         tokio::spawn(async move {
+            {
+                let mut ps = primary_started_flag.lock().await;
+                *ps = true;
+            }
             let res = http
                 .post(primary_url)
                 .header("Content-Type", "application/json")
@@ -307,11 +313,8 @@ pub async fn chat_completions(
                 .await;
             match res {
                 Ok(up) if up.status().is_success() => {
-                    {
-                        let mut ps = primary_started_flag.lock().await;
-                        *ps = true;
-                    }
-                    let mut stream = up.bytes_stream();
+                        // already marked started above
+                        let mut stream = up.bytes_stream();
                     while let Some(chunk) = stream.next().await {
                         // If backup already won, stop streaming and drop upstream to cancel.
                         {
@@ -346,6 +349,7 @@ pub async fn chat_completions(
                                     crate::metrics::HEDGE_WINS_TOTAL
                                         .with_label_values(&["primary"]) 
                                         .inc();
+                                    winner_notify_cl.notify_waiters();
                                 }
                             }
                         }
@@ -399,9 +403,14 @@ pub async fn chat_completions(
         let client_canceled_flag = client_canceled.clone();
         let model_label = model_label.clone();
         let region_label = region_label.clone();
+        let winner_notify_cl = winner_notify.clone();
         tokio::spawn(async move {
             tokio::time::sleep(hedge_after).await;
             if winner.lock().await.is_none() {
+                {
+                    let mut bs = backup_started_flag.lock().await;
+                    *bs = true;
+                }
                 let res = http
                     .post(backup_url)
                     .header("Content-Type", "application/json")
@@ -410,10 +419,7 @@ pub async fn chat_completions(
                     .await;
                 match res {
                     Ok(up) if up.status().is_success() => {
-                        {
-                            let mut bs = backup_started_flag.lock().await;
-                            *bs = true;
-                        }
+                        // already marked started above
                         let mut stream = up.bytes_stream();
                         while let Some(chunk) = stream.next().await {
                             // If primary already won, stop streaming and drop upstream to cancel.
@@ -449,6 +455,7 @@ pub async fn chat_completions(
                                         crate::metrics::HEDGE_WINS_TOTAL
                                             .with_label_values(&["backup"]) 
                                             .inc();
+                                        winner_notify_cl.notify_waiters();
                                     }
                                 }
                             }
@@ -497,7 +504,9 @@ pub async fn chat_completions(
         let backup_started = backup_started.clone();
 
         tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(50)).await;
+            // Wait until a winner produces output, with a soft fallback delay
+            // to avoid hanging in pathological cases.
+            let _ = tokio::time::timeout(Duration::from_secs(2), winner_notify.notified()).await;
 
             let ended_at = chrono::Utc::now();
             let latency_ms = started_wall.elapsed().as_millis() as i64;
@@ -515,12 +524,18 @@ pub async fn chat_completions(
             let (price_usd, wu) = price_and_wu(&model, prompt_tokens, output_tokens);
             let tokens_per_sec = if latency_ms > 0 { (output_tokens as f64) / ((latency_ms as f64) / 1000.0) } else { 0.0 };
             info!(winner=%winner_side, hedge_used = %matches!(winner_side, "backup"), output_tokens, latency_ms, tokens_per_sec, "stream summary");
-            // winner metrics
-            if let Some(provider_id) = winner_provider.lock().await.clone() {
-                crate::metrics::TOKENS_PER_SEC
-                    .with_label_values(&[&provider_id, &model, &region_label])
-                    .observe(tokens_per_sec.max(0.0));
-            }
+            // winner metrics (derive provider from winner_side)
+            let winner_provider_id = match winner_side {
+                "backup" => sched
+                    .backup
+                    .as_ref()
+                    .map(|b| b.provider_id.clone())
+                    .unwrap_or_else(|| sched.primary.provider_id.clone()),
+                _ => sched.primary.provider_id.clone(),
+            };
+            crate::metrics::TOKENS_PER_SEC
+                .with_label_values(&[&winner_provider_id, &model, &region_label])
+                .observe(tokens_per_sec.max(0.0));
 
             // Receipt
             let id = Uuid::new_v4();
@@ -579,13 +594,8 @@ pub async fn chat_completions(
 
             // Telemetry back to relay (winner OK=true unless client canceled)
             if let Some(sched_base) = sched_base.as_deref() {
-                let provider_id = {
-                    winner_provider
-                        .lock()
-                        .await
-                        .clone()
-                        .unwrap_or(sched.primary.provider_id.clone())
-                };
+                // Winner provider id from winner_side
+                let provider_id = winner_provider_id.clone();
                 let ok_flag = { let cc = client_canceled.lock().await; !*cc };
                 let _ = relay::decision_finish(
                     &http,
