@@ -30,6 +30,7 @@ mod studio;
 mod provider_auth;
 mod relay;
 mod ws;
+mod crypto;
 use crate::rate_limit::RateLimitLayer;
 
 use crate::routes::AppState;

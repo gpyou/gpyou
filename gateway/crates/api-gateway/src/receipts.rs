@@ -70,6 +70,11 @@ pub struct SignedReceipt {
     pub body_sha256: Vec<u8>,
     pub sig_kid: String,
     pub sig_mac_b64: String,
+    // EIP-712 additions (optional if signer not configured)
+    pub body_keccak256: Option<Vec<u8>>, // bytes32
+    pub eip712_kid: Option<u16>,
+    pub eip712_sig: Option<Vec<u8>>,     // 65 bytes r||s||v
+    pub eip712_signer: Option<Vec<u8>>,  // 20 bytes address
 }
 
 /// Sign the canonical body json and return wire fields.
@@ -89,8 +94,47 @@ pub fn sign_receipt_body(body: &UsageReceiptBody<'_>, hkey: &HmacKey) -> SignedR
         body_sha256,
         sig_kid: hkey.kid.clone(),
         sig_mac_b64,
+        body_keccak256: None,
+        eip712_kid: None,
+        eip712_sig: None,
+        eip712_signer: None,
     }
 }
+
+/// Compute EIP-712 message + signature and attach to SignedReceipt.
+pub fn attach_eip712_signature(
+    signed: &mut SignedReceipt,
+    kid: u16,
+    signer: &crate::crypto::eip712::Eip712Signer,
+    receipt_id: Uuid,
+    project_id: Uuid,
+    model_id: &str,
+    total_tokens: u64,
+    started_at: chrono::DateTime<chrono::Utc>,
+    finished_at: chrono::DateTime<chrono::Utc>,
+) -> anyhow::Result<()> {
+    use crate::crypto::eip712 as e712;
+    let body_keccak = e712::keccak32(signed.body_json.as_bytes());
+    let msg = e712::build_message(
+        receipt_id,
+        project_id,
+        None,
+        model_id,
+        total_tokens,
+        started_at,
+        finished_at,
+        signed.body_json.as_bytes(),
+        kid,
+    );
+    let digest = e712::eip712_digest(&msg)?;
+    let sig = signer.sign_digest(digest)?;
+    signed.body_keccak256 = Some(body_keccak.to_vec());
+    signed.eip712_kid = Some(kid);
+    signed.eip712_sig = Some(sig.to_vec());
+    signed.eip712_signer = Some(signer.address.to_vec());
+    Ok(())
+}
+
 
 #[cfg(test)]
 mod tests {
@@ -128,11 +172,12 @@ pub async fn insert_signed_receipt_billed(
         INSERT INTO usage_receipts (
             id, project_id, api_key_id, model_id, region, started_at, ended_at, latency_ms,
             prompt_tokens, output_tokens, body_sha256, sig_kid, sig_mac_b64,
+            body_keccak256, eip712_kid, eip712_sig, eip712_signer,
             endpoint, request_id, input_bytes, output_bytes, status_code,
             request_sha256, response_sha256,
             price_usd, wu
         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,
-                  $14,$15,$16,$17,$18,$19,$20,$21,$22)
+                  $14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26)
         "#,
     )
     .bind(body.id)
@@ -148,6 +193,10 @@ pub async fn insert_signed_receipt_billed(
     .bind(&signed.body_sha256)
     .bind(&signed.sig_kid)
     .bind(&signed.sig_mac_b64)
+    .bind(&signed.body_keccak256)
+    .bind(signed.eip712_kid.map(|v| v as i16))
+    .bind(&signed.eip712_sig)
+    .bind(&signed.eip712_signer)
     .bind(extras.endpoint)
     .bind(extras.request_id)
     .bind(extras.input_bytes)

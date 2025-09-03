@@ -152,12 +152,63 @@ pub async fn embeddings(
         }
     });
 
-    let resp = Response::builder()
+    // Attach canonical EIP-712 + optional HMAC headers
+    let mut resp_builder = Response::builder()
         .status(status)
-        .header("content-type", "application/json")
+        .header("content-type", "application/json");
+
+    // Compute a synthetic receipt for header signing
+    let ended_at_now = chrono::Utc::now();
+    let receipt_id = Uuid::new_v4();
+    if let Ok(hkey) = load_hmac_key(&state.db, &state.cfg.hmac_active_kid).await {
+        let body_struct = UsageReceiptBody {
+            id: receipt_id,
+            project_id: principal.project_id,
+            api_key_id: principal.api_key_id,
+            model_id: &payload.model,
+            region: state.cfg.region.as_deref(),
+            started_at,
+            ended_at: ended_at_now,
+            latency_ms: started_wall.elapsed().as_millis() as i64,
+            prompt_tokens,
+            output_tokens: 0,
+        };
+        let signed = sign_receipt_body(&body_struct, &hkey);
+        let mac_header = format!("hmac-sha256:{}:{}", signed.sig_kid, signed.sig_mac_b64);
+        resp_builder = resp_builder.header("GPY-MAC", mac_header);
+    }
+    if let (Some(kid), Some(ref sk_hex)) = (&state.cfg.gpy_eip712_kid, &state.cfg.gpy_eip712_privkey) {
+        if let Ok(signer) = crate::crypto::eip712::Eip712Signer::from_hex_privkey(*kid, sk_hex) {
+            let body_json_bytes = match serde_json::to_vec(&serde_json::from_slice::<serde_json::Value>(&body_vec).unwrap_or(serde_json::json!({}))) {
+                Ok(v) => v,
+                Err(_) => body_vec.clone(),
+            };
+            let msg = crate::crypto::eip712::build_message(
+                receipt_id,
+                principal.project_id,
+                None,
+                &payload.model,
+                prompt_tokens as u64, // usage for embeddings = prompt tokens
+                started_at,
+                ended_at_now,
+                &body_json_bytes,
+                *kid,
+            );
+            if let Ok(digest) = crate::crypto::eip712::eip712_digest(&msg) {
+                if let Ok(sig65) = signer.sign_digest(digest) {
+                    let sig_hex = crate::crypto::eip712::hex_encode_lower(&sig65);
+                    let hdr = format!("eip712:{}:{}", kid, sig_hex);
+                    resp_builder = resp_builder
+                        .header("GPY-Signature", hdr)
+                        .header("GPY-Signer", crate::crypto::eip712::hex_encode_lower(&signer.address));
+                }
+            }
+        }
+    }
+
+    let resp = resp_builder
         .body(axum::body::Body::from(body_vec))
         .map_err(|e| ApiError::Anyhow(e.into()))?;
 
     Ok(resp)
 }
-

@@ -16,3 +16,4 @@ pub mod studio;
 pub mod types;
 pub mod relay;
 pub mod ws;
+pub mod crypto;

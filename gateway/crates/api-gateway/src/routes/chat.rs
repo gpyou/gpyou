@@ -188,9 +188,66 @@ pub async fn chat_completions(
         )
         .await;
 
-        let resp = Response::builder()
+        // Build EIP-712 + HMAC headers (non-stream path)
+        let mut resp_builder = Response::builder()
             .status(status)
-            .header("content-type", "application/json")
+            .header("content-type", "application/json");
+
+        // Compute receipt fields for signing
+        let ended_at_now = chrono::Utc::now();
+        let receipt_id = Uuid::new_v4();
+        let total_tokens = (prompt_tokens as i64 + output_tokens as i64).max(0) as u64;
+
+        // HMAC header (existing, internal)
+        if let Ok(hkey) = load_hmac_key(&state.db, &state.cfg.hmac_active_kid).await {
+            let body_struct = UsageReceiptBody {
+                id: receipt_id,
+                project_id: principal.project_id,
+                api_key_id: principal.api_key_id,
+                model_id: &payload.model,
+                region: state.cfg.region.as_deref(),
+                started_at,
+                ended_at: ended_at_now,
+                latency_ms: started_wall.elapsed().as_millis() as i64,
+                prompt_tokens,
+                output_tokens,
+            };
+            let signed = sign_receipt_body(&body_struct, &hkey);
+            let mac_header = format!("hmac-sha256:{}:{}", signed.sig_kid, signed.sig_mac_b64);
+            resp_builder = resp_builder.header("GPY-MAC", mac_header);
+        }
+
+        // EIP-712 header (canonical)
+        if let (Some(kid), Some(ref sk_hex)) = (&state.cfg.gpy_eip712_kid, &state.cfg.gpy_eip712_privkey) {
+            if let Ok(signer) = crate::crypto::eip712::Eip712Signer::from_hex_privkey(*kid, sk_hex) {
+                let body_json_bytes = match serde_json::to_vec(&serde_json::from_slice::<serde_json::Value>(&body_vec).unwrap_or(serde_json::json!({}))) {
+                    Ok(v) => v,
+                    Err(_) => body_vec.clone(),
+                };
+                let msg = crate::crypto::eip712::build_message(
+                    receipt_id,
+                    principal.project_id,
+                    None,
+                    &payload.model,
+                    total_tokens,
+                    started_at,
+                    ended_at_now,
+                    &body_json_bytes,
+                    *kid,
+                );
+                if let Ok(digest) = crate::crypto::eip712::eip712_digest(&msg) {
+                    if let Ok(sig65) = signer.sign_digest(digest) {
+                        let sig_hex = crate::crypto::eip712::hex_encode_lower(&sig65);
+                        let hdr = format!("eip712:{}:{}", kid, sig_hex);
+                        resp_builder = resp_builder
+                            .header("GPY-Signature", hdr)
+                            .header("GPY-Signer", crate::crypto::eip712::hex_encode_lower(&signer.address));
+                    }
+                }
+            }
+        }
+
+        let resp = resp_builder
             .body(axum::body::Body::from(body_vec))
             .map_err(|e| crate::errors::ApiError::Anyhow(e.into()))?;
         return Ok(resp);
@@ -368,7 +425,23 @@ pub async fn chat_completions(
             };
             match load_hmac_key(&db, &cfg.hmac_active_kid).await {
                 Ok(hkey) => {
-                    let signed = sign_receipt_body(&body, &hkey);
+                    let mut signed = sign_receipt_body(&body, &hkey);
+                    if let (Some(kid), Some(ref sk_hex)) = (&cfg.gpy_eip712_kid, &cfg.gpy_eip712_privkey) {
+                        if let Ok(signer) = crate::crypto::eip712::Eip712Signer::from_hex_privkey(*kid, sk_hex) {
+                            let total_tokens = (prompt_tokens as i64 + output_tokens as i64).max(0) as u64;
+                            let _ = crate::receipts::attach_eip712_signature(
+                                &mut signed,
+                                *kid,
+                                &signer,
+                                id,
+                                project_id,
+                                &model,
+                                total_tokens,
+                                started_at,
+                                ended_at,
+                            );
+                        }
+                    }
                     let extras = ReceiptExtras {
                         endpoint: "chat.completions",
                         request_id: Uuid::new_v4(),
@@ -477,7 +550,23 @@ async fn write_receipt_background(
 
         match load_hmac_key(&db, &cfg.hmac_active_kid).await {
             Ok(hkey) => {
-                let signed = sign_receipt_body(&body, &hkey);
+                let mut signed = sign_receipt_body(&body, &hkey);
+                if let (Some(kid), Some(ref sk_hex)) = (&cfg.gpy_eip712_kid, &cfg.gpy_eip712_privkey) {
+                    if let Ok(signer) = crate::crypto::eip712::Eip712Signer::from_hex_privkey(*kid, sk_hex) {
+                        let total_tokens = (prompt_tokens as i64 + output_tokens as i64).max(0) as u64;
+                        let _ = crate::receipts::attach_eip712_signature(
+                            &mut signed,
+                            *kid,
+                            &signer,
+                            id,
+                            project_id,
+                            &model,
+                            total_tokens,
+                            started_at,
+                            ended_at,
+                        );
+                    }
+                }
                 let extras = ReceiptExtras {
                     endpoint,
                     request_id: Uuid::new_v4(),

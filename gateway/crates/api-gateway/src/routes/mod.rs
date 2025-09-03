@@ -13,6 +13,7 @@ pub mod usage;
 pub mod admin;
 pub mod studio;
 pub mod providers;
+pub mod well_known;
 
 #[derive(Clone)]
 pub struct AppState {
@@ -47,4 +48,6 @@ pub fn routes() -> Router<AppState> {
         .route("/v1/providers/ws", get(providers::ws_upgrade))
         .route("/v1/studio/leases/{lease_id}/progress", post(providers::lease_progress))
         .route("/v1/studio/leases/{lease_id}/complete", post(providers::lease_complete))
+        // Well-known signer registry
+        .route("/.well-known/gpy-signers.json", get(well_known::gpy_signers))
 }
