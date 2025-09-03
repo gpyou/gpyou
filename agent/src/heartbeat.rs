@@ -1,4 +1,5 @@
 use crate::config::Config;
+use crate::state;
 use serde::Serialize;
 use tracing::warn;
 
@@ -32,11 +33,15 @@ struct Heartbeat<'a> {
 }
 
 pub async fn send(cfg: &Config, http: &reqwest::Client) -> anyhow::Result<()> {
+    let mut caps: Vec<&'static str> = vec!["llm"];
+    if cfg.comfy_direct_url.is_some() {
+        caps.push("studio");
+    }
     let hb = Heartbeat {
         provider_id: &cfg.provider_id,
         provider_url: &cfg.provider_url,
         region: &cfg.region,
-        capabilities: vec!["llm"],
+        capabilities: caps,
         gpus: cfg
             .gpus
             .iter()
@@ -45,8 +50,18 @@ pub async fn send(cfg: &Config, http: &reqwest::Client) -> anyhow::Result<()> {
                 vram_gb: *v,
             })
             .collect(),
-        available_vram_gb: cfg.gpus.iter().map(|(_, v)| *v as f32).sum::<f32>() * 0.8, // rough
-        running_jobs: 0,
+        available_vram_gb: {
+            // Use a simple model: reserve 20% headroom and scale by free concurrency
+            let total: f32 = cfg.gpus.iter().map(|(_, v)| *v as f32).sum::<f32>();
+            let headroom = 0.8f32;
+            let running = state::get_running_jobs();
+            let max = cfg.max_concurrency.max(1) as f32;
+            let mut frac_free = 1.0 - (running as f32 / max);
+            if frac_free < 0.0 { frac_free = 0.0; }
+            if frac_free > 1.0 { frac_free = 1.0; }
+            total * headroom * frac_free
+        },
+        running_jobs: state::get_running_jobs(),
         max_concurrency: cfg.max_concurrency,
         perf_norm: cfg.perf_norm,
         cache: Cache {

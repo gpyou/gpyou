@@ -16,6 +16,11 @@ tokio = { version = "1", features = ["full"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 uuid = { version = "1", features = ["v7", "serde", "fast-rng"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
+base64 = "0.22"
+parking_lot = "0.12"
+async-trait = "0.1"
+shell-words = "1.1"
 
 [dev-dependencies]
 serial_test = "3"

@@ -38,6 +38,12 @@ Optional:
 |---|---|
 | `PROVIDER_KEY` | Auth key sent with heartbeat requests. |
 | `RUST_LOG` | Standard `tracing` filter for log verbosity. |
+| `GATEWAY_BASE` | Base URL of the control-plane gateway (for Studio leases). |
+| `COMFY_DIRECT_URL` | If set, submit Studio graphs to this ComfyUI URL (POST /prompt). |
+| `VLLM_BASE_URL` | vLLM HTTP base for health checks and OpenAI-compatible calling (e.g., http://127.0.0.1:8001/v1). |
+| `PROGRESS_INTERVAL_MS` | Min interval between Studio progress posts (default 2000). |
+| `PREVIEW_TARGET_URL` | Optional signed URL/template for previews (not required; defaults to data: URL). |
+| `VLLM_CMD` | Optional command to spawn a local vLLM process; agent restarts on exit. |
 
 ## Usage
 
@@ -67,6 +73,8 @@ Environment variables can also be supplied directly:
 ```sh
 RELAY_BASE=... PROVIDER_ID=... PROVIDER_URL=... REGION=... MODELS=... \
 GPU_NAME=... GPU_VRAM_GB=... PERF_NORM=1.0 MAX_CONCURRENCY=4 HEARTBEAT_MS=1000 \
+GATEWAY_BASE=http://127.0.0.1:8787 VLLM_BASE_URL=http://127.0.0.1:8001/v1 \
+COMFY_DIRECT_URL=http://127.0.0.1:8188 PROGRESS_INTERVAL_MS=2000 \
 cargo run
 ```
 
@@ -81,4 +89,3 @@ cargo run -- --config config.env --heartbeat-ms 5000
 - Format code with `cargo fmt`.
 - Run lints with `cargo clippy -- -D warnings`.
 - Run tests with `cargo test`.
-

@@ -12,6 +12,12 @@ pub struct Config {
     pub perf_norm: f32,
     pub max_concurrency: i32,
     pub heartbeat_every: Duration,
+    // New
+    pub gateway_base: Option<String>,     // Base URL of Gateway (for Studio lease lifecycle)
+    pub comfy_direct_url: Option<String>, // If set, we call ComfyUI directly
+    pub vllm_base_url: Option<String>,    // vLLM HTTP base (e.g. http://127.0.0.1:8001/v1)
+    pub progress_interval: Duration,      // Min interval between Studio progress posts
+    pub preview_target_url: Option<String>, // Optional signed URL template/provider
 }
 
 impl Config {
@@ -49,6 +55,16 @@ impl Config {
                 .parse()
                 .context("HEARTBEAT_MS is not a valid integer")?,
         );
+        let gateway_base = std::env::var("GATEWAY_BASE").ok();
+        let comfy_direct_url = std::env::var("COMFY_DIRECT_URL").ok();
+        let vllm_base_url = std::env::var("VLLM_BASE_URL").ok();
+        let progress_interval = Duration::from_millis(
+            std::env::var("PROGRESS_INTERVAL_MS")
+                .ok()
+                .and_then(|s| s.parse::<u64>().ok())
+                .unwrap_or(2000),
+        );
+        let preview_target_url = std::env::var("PREVIEW_TARGET_URL").ok();
         Ok(Self {
             relay_base,
             provider_id,
@@ -59,6 +75,11 @@ impl Config {
             perf_norm,
             max_concurrency,
             heartbeat_every,
+            gateway_base,
+            comfy_direct_url,
+            vllm_base_url,
+            progress_interval,
+            preview_target_url,
         })
     }
 }

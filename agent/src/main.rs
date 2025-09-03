@@ -1,5 +1,9 @@
 mod config;
 mod heartbeat;
+mod provider;
+mod studio;
+mod llm;
+mod state;
 
 use anyhow::Context;
 use clap::Parser;
@@ -52,11 +56,43 @@ async fn main() -> anyhow::Result<()> {
     let http = reqwest::Client::builder().http2_prior_knowledge().build()?;
     info!(?cfg, "agentd starting");
 
-    let mut t = tokio::time::interval(cfg.heartbeat_every);
-    loop {
-        t.tick().await;
-        if let Err(e) = heartbeat::send(&cfg, &http).await {
-            warn!(?e, "heartbeat failed")
+    // Relay heartbeat (LLM scheduler/registry)
+    let cfg_hb = cfg.clone();
+    let http_hb = http.clone();
+    tokio::spawn(async move {
+        let mut t = tokio::time::interval(cfg_hb.heartbeat_every);
+        loop {
+            t.tick().await;
+            if let Err(e) = heartbeat::send(&cfg_hb, &http_hb).await {
+                warn!(?e, "heartbeat failed")
+            }
         }
-    }
+    });
+
+    // vLLM supervisor + health
+    let cfg_llm = cfg.clone();
+    let http_llm = http.clone();
+    if let Err(e) = llm::supervise_vllm(&cfg_llm, &http_llm).await { warn!(?e, "vLLM supervisor error") }
+
+    // Provider heartbeat (Gateway) + Studio lease executor
+    let in_flight = std::sync::Arc::new(tokio::sync::Semaphore::new(cfg.max_concurrency as usize));
+    let running_count = std::sync::Arc::new(parking_lot::Mutex::new(0));
+    let runner = std::sync::Arc::new(studio::DefaultStudioRunner);
+    let cfg_prov = cfg.clone();
+    let http_prov = http.clone();
+    tokio::spawn(async move {
+        if let Err(e) = provider::run_provider_heartbeat(
+            cfg_prov,
+            http_prov,
+            in_flight,
+            running_count,
+            runner,
+            std::time::Duration::from_millis(2000),
+        ).await {
+            warn!(?e, "provider heartbeat loop failed")
+        }
+    });
+
+    // Keep process alive
+    loop { tokio::time::sleep(std::time::Duration::from_secs(3600)).await; }
 }
