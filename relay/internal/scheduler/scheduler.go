@@ -72,13 +72,24 @@ func (s *Scheduler) ScheduleChat(req types.ScheduleChatRequest) (types.ScheduleC
 		return types.ScheduleChatResponse{}, false
 	}
 
-	out := types.ScheduleChatResponse{
-		DecisionID:   decisionID,
-		LeaseID:      lease.LeaseID,
-		ExpiresAt:    lease.ExpiresAt,
-		Primary:      types.ProviderTarget{ProviderID: primary.HB.ProviderID, BaseURL: primary.HB.ProviderURL, Region: primary.HB.Region},
-		HedgeAfterMS: int(s.hedgeAfter.Milliseconds()),
-	}
+    // Compute hedge_after_ms from provider EWMA when available, fallback to configured default.
+    // Formula: min(max(200, 0.8 * p95_ms), 1200). Use provider EWMA as a proxy for p95.
+    hedgeAfter := s.hedgeAfter
+    if s.hedging {
+        base := primary.EWMAms
+        if base <= 0 {
+            base = 800 // conservative default in ms when no telemetry yet
+        }
+        ms := time.Duration(minInt(1200, maxInt(200, int(0.8*base)))) * time.Millisecond
+        hedgeAfter = ms
+    }
+    out := types.ScheduleChatResponse{
+        DecisionID:   decisionID,
+        LeaseID:      lease.LeaseID,
+        ExpiresAt:    lease.ExpiresAt,
+        Primary:      types.ProviderTarget{ProviderID: primary.HB.ProviderID, BaseURL: primary.HB.ProviderURL, Region: primary.HB.Region},
+        HedgeAfterMS: int(hedgeAfter.Milliseconds()),
+    }
 
 	if s.hedging && req.AllowHedge && len(scored) > 1 {
 		backup := scored[1].P
@@ -197,10 +208,16 @@ func clamp01(x float64) float64 {
 }
 func eqFold(a, b string) bool { return strings.EqualFold(a, b) }
 func max(a, b int) int {
-	if a > b {
-		return a
-	}
-	return b
+    if a > b {
+        return a
+    }
+    return b
+}
+func minInt(a, b int) int {
+    if a < b {
+        return a
+    }
+    return b
 }
 
 var randRead = rand.Read

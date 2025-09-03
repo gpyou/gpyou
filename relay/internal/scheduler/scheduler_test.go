@@ -65,3 +65,41 @@ func TestScheduleChatRandFailure(t *testing.T) {
 		t.Fatalf("expected failure")
 	}
 }
+
+func TestHedgeAfterFromEWMA(t *testing.T) {
+    reg := registry.NewRegistry(slog.Default(), 30*time.Second)
+    ls := leases.NewStore(180 * time.Second)
+    s := NewScheduler(slog.Default(), reg, ls, config.ScoreWeights{}, "eu", true, 300*time.Millisecond)
+
+    // Seed provider with p95_ms which initializes EWMAms
+    reg.Upsert(types.Heartbeat{
+        ProviderID:     "A",
+        ProviderURL:    "http://a",
+        Region:         "eu",
+        MaxConcurrency: 1,
+        P95ms:          1000, // ms
+    })
+    resp, ok := s.ScheduleChat(types.ScheduleChatRequest{Kind: "llm.chat", Region: "eu"})
+    if !ok {
+        t.Fatal("no candidate")
+    }
+    if resp.HedgeAfterMS != 800 { // 0.8 * 1000, clamped to [200,1200]
+        t.Fatalf("expected hedge_after_ms=800, got %d", resp.HedgeAfterMS)
+    }
+
+    // Low p95 should clamp to minimum 200ms
+    reg.Upsert(types.Heartbeat{
+        ProviderID:     "B",
+        ProviderURL:    "http://b",
+        Region:         "eu",
+        MaxConcurrency: 1,
+        P95ms:          100, // 0.8*100=80 < 200 -> 200
+    })
+    resp2, ok := s.ScheduleChat(types.ScheduleChatRequest{Kind: "llm.chat", Region: "eu"})
+    if !ok {
+        t.Fatal("no candidate")
+    }
+    if resp2.HedgeAfterMS < 200 {
+        t.Fatalf("expected hedge_after_ms >= 200, got %d", resp2.HedgeAfterMS)
+    }
+}

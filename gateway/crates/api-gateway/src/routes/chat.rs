@@ -267,19 +267,28 @@ pub async fn chat_completions(
     let hedge_after = Duration::from_millis(sched.hedge_after_ms.max(0) as u64);
 
     let (tx, rx) = mpsc::channel::<Result<Bytes, reqwest::Error>>(64);
-    let output_text = Arc::new(Mutex::new(String::new()));
+    let output_primary = Arc::new(Mutex::new(String::new()));
+    let output_backup = Arc::new(Mutex::new(String::new()));
     let winner: Arc<Mutex<Option<&'static str>>> = Arc::new(Mutex::new(None));
     let winner_provider: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+    let primary_started = Arc::new(Mutex::new(false));
+    let backup_started = Arc::new(Mutex::new(false));
+    let ttft_recorded = Arc::new(Mutex::new(false));
+    let client_canceled = Arc::new(Mutex::new(false));
 
     // PRIMARY
     {
         let http = http.clone();
         let body = canonical_req.clone();
         let tx = tx.clone();
-        let out_accum = output_text.clone();
+        let out_accum = output_primary.clone();
         let winner = winner.clone();
         let winner_pid = winner_provider.clone();
         let pid = sched.primary.provider_id.clone();
+        let primary_started_flag = primary_started.clone();
+        let ttft_recorded_flag = ttft_recorded.clone();
+        let started_wall = started_wall.clone();
+        let client_canceled_flag = client_canceled.clone();
         tokio::spawn(async move {
             let res = http
                 .post(primary_url)
@@ -289,8 +298,21 @@ pub async fn chat_completions(
                 .await;
             match res {
                 Ok(up) if up.status().is_success() => {
+                    {
+                        let mut ps = primary_started_flag.lock().await;
+                        *ps = true;
+                    }
                     let mut stream = up.bytes_stream();
                     while let Some(chunk) = stream.next().await {
+                        // If backup already won, stop streaming and drop upstream to cancel.
+                        {
+                            let w = winner.lock().await.clone();
+                            if let Some(who) = w {
+                                if who != "primary" {
+                                    break;
+                                }
+                            }
+                        }
                         if let Ok(ref b) = chunk {
                             if let Ok(s) = std::str::from_utf8(b) {
                                 let mut buf = out_accum.lock().await;
@@ -303,9 +325,25 @@ pub async fn chat_completions(
                                 *w = Some("primary");
                                 let mut wp = winner_pid.lock().await;
                                 *wp = Some(pid.clone());
+                                // Record TTFT once when the winner first produces output
+                                let mut ttft_do = ttft_recorded_flag.lock().await;
+                                if !*ttft_do {
+                                    *ttft_do = true;
+                                    let ttft_ms = started_wall.elapsed().as_millis() as i64;
+                                    info!(provider_id = %pid, ttft_ms, hedge="maybe", winner="primary", "first token/byte from winner");
+                                }
                             }
                         }
-                        if tx.send(chunk).await.is_err() {
+                        // Only forward if primary is the winner
+                        if let Some("primary") = *winner.lock().await {
+                            if tx.send(chunk).await.is_err() {
+                                // downstream went away; note cancel and stop
+                                let mut cc = client_canceled_flag.lock().await;
+                                *cc = true;
+                                break;
+                            }
+                        } else {
+                            // Someone else won; stop sending
                             break;
                         }
                     }
@@ -332,7 +370,7 @@ pub async fn chat_completions(
         let http = http.clone();
         let body = canonical_req.clone();
         let tx = tx.clone();
-        let out_accum = output_text.clone();
+        let out_accum = output_backup.clone();
         let winner = winner.clone();
         let winner_pid = winner_provider.clone();
         let pid = if let Some(ref b) = sched.backup {
@@ -340,6 +378,10 @@ pub async fn chat_completions(
         } else {
             String::new()
         };
+        let backup_started_flag = backup_started.clone();
+        let ttft_recorded_flag = ttft_recorded.clone();
+        let started_wall = started_wall.clone();
+        let client_canceled_flag = client_canceled.clone();
         tokio::spawn(async move {
             tokio::time::sleep(hedge_after).await;
             if winner.lock().await.is_none() {
@@ -351,8 +393,21 @@ pub async fn chat_completions(
                     .await;
                 match res {
                     Ok(up) if up.status().is_success() => {
+                        {
+                            let mut bs = backup_started_flag.lock().await;
+                            *bs = true;
+                        }
                         let mut stream = up.bytes_stream();
                         while let Some(chunk) = stream.next().await {
+                            // If primary already won, stop streaming and drop upstream to cancel.
+                            {
+                                let w = winner.lock().await.clone();
+                                if let Some(who) = w {
+                                    if who != "backup" {
+                                        break;
+                                    }
+                                }
+                            }
                             if let Ok(ref b) = chunk {
                                 if let Ok(s) = std::str::from_utf8(b) {
                                     let mut buf = out_accum.lock().await;
@@ -365,9 +420,24 @@ pub async fn chat_completions(
                                     *w = Some("backup");
                                     let mut wp = winner_pid.lock().await;
                                     *wp = Some(pid.clone());
+                                    // Record TTFT once when the winner first produces output
+                                    let mut ttft_do = ttft_recorded_flag.lock().await;
+                                    if !*ttft_do {
+                                        *ttft_do = true;
+                                        let ttft_ms = started_wall.elapsed().as_millis() as i64;
+                                        info!(provider_id = %pid, ttft_ms, hedge="used", winner="backup", "first token/byte from winner");
+                                    }
                                 }
                             }
-                            if tx.send(chunk).await.is_err() {
+                            // Only forward if backup is the winner
+                            if let Some("backup") = *winner.lock().await {
+                                if tx.send(chunk).await.is_err() {
+                                    // downstream went away; note cancel and stop
+                                    let mut cc = client_canceled_flag.lock().await;
+                                    *cc = true;
+                                    break;
+                                }
+                            } else {
                                 break;
                             }
                         }
@@ -397,17 +467,31 @@ pub async fn chat_completions(
         let canonical_req = canonical_req.clone();
         let sched = sched.clone();
         let sched_base = sched_base.clone();
+        let output_primary = output_primary.clone();
+        let output_backup = output_backup.clone();
+        let winner = winner.clone();
+        let primary_started = primary_started.clone();
+        let backup_started = backup_started.clone();
 
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(50)).await;
 
             let ended_at = chrono::Utc::now();
             let latency_ms = started_wall.elapsed().as_millis() as i64;
-            let output_text_s = { output_text.lock().await.clone() };
+            // Winner output and tokens
+            let (winner_side, output_text_s) = {
+                let w = winner.lock().await.clone();
+                if let Some("backup") = w {
+                    ("backup", output_backup.lock().await.clone())
+                } else {
+                    ("primary", output_primary.lock().await.clone())
+                }
+            };
             let output_tokens = count_output_tokens(&model, &output_text_s).unwrap_or(0) as i32;
-
-            let body_vec = output_text_s.into_bytes();
+            let body_vec = output_text_s.as_bytes().to_vec();
             let (price_usd, wu) = price_and_wu(&model, prompt_tokens, output_tokens);
+            let tokens_per_sec = if latency_ms > 0 { (output_tokens as f64) / ((latency_ms as f64) / 1000.0) } else { 0.0 };
+            info!(winner=%winner_side, hedge_used = %matches!(winner_side, "backup"), output_tokens, latency_ms, tokens_per_sec, "stream summary");
 
             // Receipt
             let id = Uuid::new_v4();
@@ -464,7 +548,7 @@ pub async fn chat_completions(
                 Err(e) => error!(error=?e, "no active HMAC key"),
             }
 
-            // Telemetry back to relay
+            // Telemetry back to relay (winner OK=true unless client canceled)
             if let Some(sched_base) = sched_base.as_deref() {
                 let provider_id = {
                     winner_provider
@@ -473,19 +557,58 @@ pub async fn chat_completions(
                         .clone()
                         .unwrap_or(sched.primary.provider_id.clone())
                 };
+                let ok_flag = { let cc = client_canceled.lock().await; !*cc };
                 let _ = relay::decision_finish(
                     &http,
                     sched_base,
                     &sched.decision_id,
                     &relay::DecisionFinish {
                         provider_id: &provider_id,
-                        ok: true,
+                        ok: ok_flag,
                         latency_ms,
                         prompt_tokens,
                         output_tokens,
                     },
                 )
                 .await;
+
+                // Loser telemetry (if that path started)
+                if let Some(backup) = sched.backup.as_ref() {
+                    // Determine loser provider and whether it actually started
+                    let (loser_id, loser_started, loser_output_tokens) = match winner_side {
+                        "primary" => {
+                            let started = { *backup_started.lock().await };
+                            let los_out = if started {
+                                let s = output_backup.lock().await.clone();
+                                count_output_tokens(&model, &s).unwrap_or(0) as i32
+                            } else { 0 };
+                            (backup.provider_id.as_str(), started, los_out)
+                        }
+                        _ => {
+                            let started = { *primary_started.lock().await };
+                            let los_out = if started {
+                                let s = output_primary.lock().await.clone();
+                                count_output_tokens(&model, &s).unwrap_or(0) as i32
+                            } else { 0 };
+                            (sched.primary.provider_id.as_str(), started, los_out)
+                        }
+                    };
+                    if loser_started {
+                        let _ = relay::decision_finish(
+                            &http,
+                            sched_base,
+                            &sched.decision_id,
+                            &relay::DecisionFinish {
+                                provider_id: loser_id,
+                                ok: false,
+                                latency_ms, // time until cancel; approximate with total elapsed
+                                prompt_tokens,
+                                output_tokens: loser_output_tokens,
+                            },
+                        )
+                        .await;
+                    }
+                }
             }
         });
     }
