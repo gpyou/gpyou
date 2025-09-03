@@ -80,7 +80,7 @@ func (s *Scheduler) ScheduleChat(req types.ScheduleChatRequest) (types.ScheduleC
         if base <= 0 {
             base = 800 // conservative default in ms when no telemetry yet
         }
-        ms := time.Duration(minInt(1200, maxInt(200, int(0.8*base)))) * time.Millisecond
+        ms := time.Duration(minInt(1200, max(200, int(0.8*base)))) * time.Millisecond
         hedgeAfter = ms
     }
     out := types.ScheduleChatResponse{
