@@ -43,15 +43,42 @@ services:
       redis:
         condition: service_started
 
-  mock-vllm:
-    build:
-      context: ./dev/mock-vllm
-      dockerfile: Dockerfile
-    image: gpyou/mock-vllm:dev
+  vllm:
+    image: vllm/vllm-openai:latest
+    gpus: all
+    restart: unless-stopped
+    command: [
+      "--host", "0.0.0.0",
+      "--port", "8000",
+      "--model", "${VLLM_MODEL_PATH:-mistralai/Mistral-7B-Instruct-v0.2}",
+      "--dtype", "float16",
+      "--gpu-memory-utilization", "0.8",
+      "--enforce-eager",
+      "--trust-remote-code"
+    ]
     environment:
-      PORT: "3000"
+      HF_HOME: /root/.cache/huggingface
+      HUGGINGFACE_HUB_TOKEN: ${HUGGINGFACE_HUB_TOKEN:-}
+      VLLM_GPU_MEMORY_UTILIZATION: "0.8"
+      PYTORCH_CUDA_ALLOC_CONF: "expandable_segments:True"
+      VLLM_TORCH_COMPILE: "0"
+      VLLM_USE_CUDA_GRAPH: "0"
+    volumes:
+      - hfhome:/root/.cache/huggingface
     ports:
-      - "3001:3000"
+      - "8000:8000"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8000/v1/models || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 60
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
 
   db-migrate:
     image: postgres:16
@@ -73,7 +100,7 @@ services:
       BIND_ADDR: 0.0.0.0:8787
       DATABASE_URL: postgresql://gpyou:gpyou@postgres:5432/gpyou
       REDIS_URL: redis://redis:6379
-      VLLM_BASE_URL: http://mock-vllm:3000/v1
+      VLLM_BASE_URL: http://vllm:8000/v1
       HMAC_ACTIVE_KID: dev-2025-08-27
       DEV_OVERRIDE_API_KEY: sk_dev_ChangeMe
       DEV_OVERRIDE_PROVIDER_KEY: pk_dev_ChangeMe
@@ -89,6 +116,8 @@ services:
         condition: service_healthy
       db-migrate:
         condition: service_completed_successfully
+      vllm:
+        condition: service_healthy
 
   seed-dev:
     image: gpyou/gateway:dev
@@ -114,3 +143,4 @@ services:
 
 volumes:
   pgdata:
+  hfhome:

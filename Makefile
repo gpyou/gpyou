@@ -2,14 +2,12 @@
 SIMNET_ENV ?= .env.simnet
 
 # Decide which LLM to use based on flags:
-# - USE_MOCK_LLM=1 → mock profile (CPU)
-# - USE_GGUF=1     → llama.cpp GGUF profile (GPU if available)
-# - else           → vLLM profile (GPU)
-USE_MOCK_LLM ?= 0
+# - USE_GGUF=1 → llama.cpp GGUF profile (GPU if available)
+# - else       → vLLM profile (GPU)
 USE_GGUF ?= 0
 
-SIMNET_PROFILE := $(if $(filter 1,$(USE_MOCK_LLM)),mock,$(if $(filter 1,$(USE_GGUF)),gguf,gpu))
-LLM_BASE_URL := $(if $(filter 1,$(USE_MOCK_LLM)),http://mock-vllm:8000/v1,$(if $(filter 1,$(USE_GGUF)),http://llama-cpp:8000/v1,http://vllm:8000/v1))
+SIMNET_PROFILE := $(if $(filter 1,$(USE_GGUF)),gguf,gpu)
+LLM_BASE_URL := $(if $(filter 1,$(USE_GGUF)),http://llama-cpp:8000/v1,http://vllm:8000/v1)
 
 # Export so every recipe gets it (ps/logs/up/down). This prevents the "LLM_BASE_URL not set" warnings
 # when you run these targets through make.
@@ -24,7 +22,7 @@ DC_UP_ARGS := --env-file $(SIMNET_ENV) --profile $(SIMNET_PROFILE) -f docker-com
 PROJECT_NAME := gpyou-simnet
 
 .PHONY: simnet-up simnet-down simnet-logs simnet-ps simnet-reup \
-        simnet-up-mock simnet-up-vllm simnet-up-gguf health
+        simnet-up-vllm simnet-up-gguf health
 
 simnet-up:
 	$(DC) $(DC_UP_ARGS) up --build -d
@@ -63,26 +61,22 @@ simnet-ps:
 simnet-reup: simnet-down simnet-up
 
 # Convenience wrappers
-simnet-up-mock:
-	$(MAKE) simnet-up USE_MOCK_LLM=1 USE_GGUF=0
 simnet-up-vllm:
-	@echo "Checking for NVIDIA GPU / runtime..."
-	@# Prefer detecting an actual NVIDIA GPU via nvidia-smi if available. Fall back
-	@# to checking docker info for an 'nvidia' runtime token. If neither check
-	@# succeeds we fall back to the mock vllm so the command is usable on CI and
-	@# developer machines without NVIDIA drivers.
-	@if command -v nvidia-smi >/dev/null 2>&1 && nvidia-smi >/dev/null 2>&1; then \
-		echo "NVIDIA GPU detected (nvidia-smi) — starting GPU vllm profile"; \
-		$(MAKE) simnet-up USE_MOCK_LLM=0 USE_GGUF=0; \
-	elif docker info 2>/dev/null | tr '\\n' ' ' | grep -qi nvidia; then \
-		echo "NVIDIA runtime token found in 'docker info' — starting GPU vllm profile"; \
-		$(MAKE) simnet-up USE_MOCK_LLM=0 USE_GGUF=0; \
-	else \
-		echo "NVIDIA runtime / GPU not found — falling back to mock vllm (CPU)"; \
-		$(MAKE) simnet-up USE_MOCK_LLM=1 USE_GGUF=0; \
-	fi
+        @echo "Checking for NVIDIA GPU / runtime..."
+        @# Prefer detecting an actual NVIDIA GPU via nvidia-smi if available.
+        @# Fall back to checking docker info for an 'nvidia' runtime token.
+        @if command -v nvidia-smi >/dev/null 2>&1 && nvidia-smi >/dev/null 2>&1; then \
+                echo "NVIDIA GPU detected (nvidia-smi) — starting GPU vllm profile"; \
+                $(MAKE) simnet-up USE_GGUF=0; \
+        elif docker info 2>/dev/null | tr '\\n' ' ' | grep -qi nvidia; then \
+                echo "NVIDIA runtime token found in 'docker info' — starting GPU vllm profile"; \
+                $(MAKE) simnet-up USE_GGUF=0; \
+        else \
+                echo "NVIDIA runtime / GPU not found — cannot start vllm profile"; \
+                exit 1; \
+        fi
 simnet-up-gguf:
-	$(MAKE) simnet-up USE_MOCK_LLM=0 USE_GGUF=1
+        $(MAKE) simnet-up USE_GGUF=1
 
 # Quick local health checks
 health:

@@ -29,8 +29,8 @@ fi
 echo "[gpyou] Building containers..."
 $DC build
 
-echo "[gpyou] Starting core services (postgres, redis, relay, mock-vllm)..."
-$DC up -d postgres redis relay mock-vllm
+echo "[gpyou] Starting core services (postgres, redis, relay, vllm)..."
+$DC up -d postgres redis relay vllm
 
 echo "[gpyou] Waiting for postgres to be healthy..."
 $DC run --rm db-migrate
@@ -80,7 +80,7 @@ if [[ "$START_AGENT" == "1" ]]; then
       HEARTBEAT_MS="${HEARTBEAT_MS:-2000}"
       # Studio + proxy wiring
       GATEWAY_BASE="${GATEWAY_BASE:-http://127.0.0.1:8787}"
-      VLLM_BASE_URL="${VLLM_BASE_URL:-http://127.0.0.1:3001/v1}"
+      VLLM_BASE_URL="${VLLM_BASE_URL:-http://127.0.0.1:8000/v1}" 
       RUST_LOG="${RUST_LOG:-info}"
       export RELAY_BASE PROVIDER_ID PROVIDER_URL REGION MODELS GPU_NAME GPU_VRAM_GB PERF_NORM MAX_CONCURRENCY HEARTBEAT_MS GATEWAY_BASE VLLM_BASE_URL RUST_LOG
       set +a
@@ -94,7 +94,7 @@ fi
 echo "[gpyou] Ready. Endpoints:"
 echo "  Gateway:   http://127.0.0.1:8787 (health at /health)"
 echo "  Relay:     http://127.0.0.1:9090"
-echo "  Mock vLLM: http://127.0.0.1:3001/v1/models"
+echo "  vLLM:     http://127.0.0.1:8000/v1/models"
 if [[ "$START_AGENT" == "1" && -s "$root/dev/agent.pid" ]]; then
   echo "  Agent:     ${AGENT_BASE} (models at /models)"
 fi

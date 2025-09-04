@@ -260,17 +260,3 @@ services:
       retries: 60
     networks: [simnet]
 
-  # CPU fallback (profile: mock)
-  mock-vllm:
-    profiles: [mock]
-    build:
-      context: ./services/mock-vllm
-      dockerfile: Dockerfile
-    image: gpyou/mock-vllm:simnet
-    restart: unless-stopped
-    healthcheck:
-      test: ["CMD-SHELL", "curl -fsS http://localhost:8000/v1/models || exit 1"]
-      interval: 5s
-      timeout: 3s
-      retries: 30
-    networks: [simnet]
