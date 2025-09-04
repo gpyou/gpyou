@@ -180,11 +180,23 @@ services:
       # When using a local directory, set VLLM_MODEL_PATH in .env.simnet
       # (e.g., /models/Qwen3-8B) and bind-mount LOCAL_LLM_DIR -> /models below.
       "--model", "${VLLM_MODEL_PATH:-mistralai/Mistral-7B-Instruct-v0.2}",
+      # Use a broadly compatible dtype to avoid BF16 issues on some GPUs
+      "--dtype", "float16",
+      "--gpu-memory-utilization", "0.8",
+      # Force eager to avoid Inductor/torch.compile incompatibilities
+      "--enforce-eager",
       "--trust-remote-code"
     ]
     environment:
       HF_HOME: /root/.cache/huggingface
       HUGGINGFACE_HUB_TOKEN: ${HUGGINGFACE_HUB_TOKEN:-}
+      # Note: we pass --gpu-memory-utilization on the command; this env is informational
+      VLLM_GPU_MEMORY_UTILIZATION: "0.8"
+      # Mitigate PyTorch CUDA fragmentation in some environments.
+      PYTORCH_CUDA_ALLOC_CONF: "expandable_segments:True"
+      # Disable torch.compile and CUDA graph to avoid driver/kernel mismatches
+      VLLM_TORCH_COMPILE: "0"
+      VLLM_USE_CUDA_GRAPH: "0"
     volumes:
       - hfhome:/root/.cache/huggingface
       # Optional: bind mount local model directories for offline/explicit local serving
@@ -193,6 +205,8 @@ services:
     ports:
       - "8000:8000"
     pull_policy: always
+    # Increase shared memory for PyTorch / CUDA graphs stability
+    shm_size: "2gb"
     healthcheck:
       test: ["CMD-SHELL", "curl -fsS http://localhost:8000/v1/models || exit 1"]
       interval: 10s

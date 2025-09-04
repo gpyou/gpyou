@@ -16,22 +16,48 @@ LLM_BASE_URL := $(if $(filter 1,$(USE_MOCK_LLM)),http://mock-vllm:8000/v1,$(if $
 export LLM_BASE_URL
 
 DC      := docker compose
-DC_ARGS := --env-file $(SIMNET_ENV) --profile $(SIMNET_PROFILE) -f docker-compose.simnet.yml
+# Base args (no profile) — used for teardown so we remove networks created
+# by any profile. Use DC_UP_ARGS when bringing services up so the desired
+# profile is applied.
+DC_ARGS := --env-file $(SIMNET_ENV) -f docker-compose.simnet.yml
+DC_UP_ARGS := --env-file $(SIMNET_ENV) --profile $(SIMNET_PROFILE) -f docker-compose.simnet.yml
+PROJECT_NAME := gpyou-simnet
 
 .PHONY: simnet-up simnet-down simnet-logs simnet-ps simnet-reup \
         simnet-up-mock simnet-up-vllm simnet-up-gguf health
 
 simnet-up:
-	$(DC) $(DC_ARGS) up --build -d
+	$(DC) $(DC_UP_ARGS) up --build -d
 
 simnet-down:
-	$(DC) $(DC_ARGS) down -v
+	# Bring down everything across profiles and remove orphans/volumes
+	$(DC) $(DC_ARGS) down -v --remove-orphans || true
+	# Compose sometimes leaves the project network if stray containers are still attached.
+	# Proactively disconnect any stragglers and remove the network.
+	@set -e; \
+	NET_NAME=$(PROJECT_NAME)_simnet; \
+	# Remove any orphan containers still attached to the network
+	ORPHANS=$$(docker ps -aq --filter network=$$NET_NAME); \
+	if [ -n "$$ORPHANS" ]; then \
+	  echo "Removing orphan containers on network $$NET_NAME: $$ORPHANS"; \
+	  docker rm -f $$ORPHANS || true; \
+	fi; \
+	# If the network still exists, force-disconnect any remaining endpoints and remove it
+	if docker network inspect $$NET_NAME >/dev/null 2>&1; then \
+	  CONN=$$(docker network inspect $$NET_NAME -f '{{range $k, $_ := .Containers}}{{$k}} {{end}}'); \
+	  if [ -n "$$CONN" ]; then \
+	    echo "Disconnecting containers from $$NET_NAME: $$CONN"; \
+	    for cid in $$CONN; do docker network disconnect -f $$NET_NAME $$cid || true; done; \
+	  fi; \
+	  echo "Removing network $$NET_NAME"; \
+	  docker network rm $$NET_NAME || true; \
+	fi
 
 simnet-logs:
-	$(DC) $(DC_ARGS) logs -f --tail=200
+	$(DC) $(DC_UP_ARGS) logs -f --tail=200
 
 simnet-ps:
-	$(DC) $(DC_ARGS) ps
+	$(DC) $(DC_UP_ARGS) ps
 
 # Tear down + bring back up with current profile/flags
 simnet-reup: simnet-down simnet-up
@@ -40,7 +66,21 @@ simnet-reup: simnet-down simnet-up
 simnet-up-mock:
 	$(MAKE) simnet-up USE_MOCK_LLM=1 USE_GGUF=0
 simnet-up-vllm:
-	$(MAKE) simnet-up USE_MOCK_LLM=0 USE_GGUF=0
+	@echo "Checking for NVIDIA GPU / runtime..."
+	@# Prefer detecting an actual NVIDIA GPU via nvidia-smi if available. Fall back
+	@# to checking docker info for an 'nvidia' runtime token. If neither check
+	@# succeeds we fall back to the mock vllm so the command is usable on CI and
+	@# developer machines without NVIDIA drivers.
+	@if command -v nvidia-smi >/dev/null 2>&1 && nvidia-smi >/dev/null 2>&1; then \
+		echo "NVIDIA GPU detected (nvidia-smi) — starting GPU vllm profile"; \
+		$(MAKE) simnet-up USE_MOCK_LLM=0 USE_GGUF=0; \
+	elif docker info 2>/dev/null | tr '\\n' ' ' | grep -qi nvidia; then \
+		echo "NVIDIA runtime token found in 'docker info' — starting GPU vllm profile"; \
+		$(MAKE) simnet-up USE_MOCK_LLM=0 USE_GGUF=0; \
+	else \
+		echo "NVIDIA runtime / GPU not found — falling back to mock vllm (CPU)"; \
+		$(MAKE) simnet-up USE_MOCK_LLM=1 USE_GGUF=0; \
+	fi
 simnet-up-gguf:
 	$(MAKE) simnet-up USE_MOCK_LLM=0 USE_GGUF=1
 

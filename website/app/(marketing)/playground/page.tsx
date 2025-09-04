@@ -76,7 +76,7 @@ export default function PlaygroundPage() {
       }
     } catch {}
 
-    // Pick up gateway base
+    // Pick up gateway base (static from env.ts)
     setGatewayBase(GATEWAY_BASE);
     // Pick up API key from Admin page storage or dev override
     try {
@@ -85,7 +85,8 @@ export default function PlaygroundPage() {
       const fromEnv = process.env.NEXT_PUBLIC_DEV_API_KEY || "";
       const key = (parsed || fromEnv || "").toString();
       setApiKey(key);
-      setUsingBackend(!!gatewayBase && !!key);
+      // Determine backend usability using static env base to avoid state timing issues
+      setUsingBackend(!!GATEWAY_BASE && !!key);
     } catch {
       setUsingBackend(false);
     }
@@ -114,7 +115,8 @@ export default function PlaygroundPage() {
           headers: {
             "Content-Type": "application/json",
             Authorization: `Bearer ${apiKey}`,
-            Accept: "text/event-stream",
+            // Prefer streaming, but gracefully handle non-SSE JSON responses
+            Accept: "text/event-stream, application/json",
           },
           body: JSON.stringify({
             model,
@@ -125,11 +127,26 @@ export default function PlaygroundPage() {
             ],
           }),
         });
-        if (!resp.ok || !resp.body) {
+        if (!resp.ok) {
           const txt = await resp.text().catch(() => "");
           throw new Error(`${resp.status} ${resp.statusText}${txt ? ` — ${txt}` : ""}`);
         }
+        const ct = resp.headers.get("content-type") || "";
+        // If not SSE or body missing, treat as JSON once-off completion
+        if (!ct.includes("text/event-stream") || !resp.body) {
+          try {
+            const data = await resp.json();
+            const content = data?.choices?.[0]?.message?.content || "";
+            if (content) setAssistant(content);
+          } catch (e) {
+            const txt = await resp.text().catch(() => "");
+            if (txt) setAssistant(txt);
+          }
+          stopStream();
+          return;
+        }
 
+        // SSE streaming
         const reader = resp.body.getReader();
         const decoder = new TextDecoder("utf-8");
         let buffer = "";
