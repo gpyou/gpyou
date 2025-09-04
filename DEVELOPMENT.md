@@ -7,7 +7,7 @@ This repo contains a Rust API Gateway, a Go Relay/Scheduler, and a Next.js websi
 - Relay (Go): provider heartbeats, scheduling decisions.
 - Postgres 16: primary data store (migrations in `gateway/migrations`).
 - Redis 7: caching and rate limiting.
-- Mock vLLM: minimal `/v1/models` so Admin can list models without a heavy model runtime.
+- vLLM: GPU-backed model runtime exposing OpenAI-compatible `/v1` routes.
 
 ## Quick start
 
@@ -17,7 +17,7 @@ This repo contains a Rust API Gateway, a Go Relay/Scheduler, and a Next.js websi
 
 This:
 - Builds images
-- Starts Postgres, Redis, Relay, Mock vLLM
+- Starts Postgres, Redis, Relay, vLLM
 - Applies DB migrations
 - Seeds a dev project/API key and a provider + provider key
 - Starts the Gateway on `http://127.0.0.1:8787`
@@ -43,7 +43,7 @@ These are enabled only in non-production and are intended for local development.
 ## Services
 - Gateway: `http://127.0.0.1:8787` (health: `/health`)
 - Relay: `http://127.0.0.1:9090`
-- Mock vLLM: `http://127.0.0.1:3001/v1/models`
+- vLLM: `http://127.0.0.1:8000/v1/models`
 - Postgres: `localhost:5432` (user/pass/db: `gpyou`)
 - Redis: `localhost:6379`
 
@@ -63,8 +63,6 @@ These are enabled only in non-production and are intended for local development.
 - Gateway is configured with `SCHEDULER_BASE_URLS=http://relay:9090` to talk to the Relay.
 
 ## What to test in Admin
-- Settings page: Gateway health, list models (proxied to Mock vLLM), daily usage, mint/list API keys.
+- Settings page: Gateway health, list models (proxied to vLLM), daily usage, mint/list API keys.
 - Providers page: send Relay heartbeat (registers provider in Relay), send Gateway heartbeat (updates provider row; requires provider key or DEV override).
-
-If you want to test real model backends, replace `mock-vllm` with your runtime and set `VLLM_BASE_URL` accordingly.
 

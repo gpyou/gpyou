@@ -13,7 +13,7 @@ export default function AdminModelsPage() {
   const [models, setModels] = useState<any>(null);
   const [busy, setBusy] = useState(false);
 
-  const [model, setModel] = useState("qwen2.5:14b");
+  const [model, setModel] = useState("");
   const [prompt, setPrompt] = useState("In one short sentence, what is GPYou Network?");
   const [stream, setStream] = useState(true);
   const [result, setResult] = useState<ChatResp | null>(null);
@@ -29,11 +29,19 @@ export default function AdminModelsPage() {
     setApiKey(getLS("admin.apiKey", ""));
   }, []);
 
+  useEffect(() => {
+    if (gateway) loadModels();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [gateway, apiKey]);
+
   async function loadModels() {
     setBusy(true);
     try {
       const r = await fetch(`${gateway}/v1/models`, { headers });
-      setModels(await r.json());
+      const j = await r.json();
+      setModels(j);
+      const ids = Array.isArray(j?.data) ? j.data.map((m: any) => m.id).filter(Boolean) : [];
+      if (!model && ids.length) setModel(ids[0]);
     } catch (e) { setModels({ error: String(e) }); }
     finally { setBusy(false); }
   }
@@ -83,7 +91,26 @@ export default function AdminModelsPage() {
 
           <div className="mt-6 grid gap-3 rounded-2xl border border-neutral-800 bg-neutral-900/40 p-5">
             <div className="grid gap-3 md:grid-cols-[1fr,140px,120px]">
-              <input value={model} onChange={(e) => setModel(e.target.value)} placeholder="model id (e.g., qwen2.5:14b)" className="rounded-lg border border-neutral-700 bg-neutral-950 px-3 py-2 text-sm" />
+              {Array.isArray(models?.data) && models.data.length ? (
+                <select
+                  value={model}
+                  onChange={(e) => setModel(e.target.value)}
+                  className="rounded-lg border border-neutral-700 bg-neutral-950 px-3 py-2 text-sm"
+                >
+                  {models.data.map((m: any) => (
+                    <option key={m.id} value={m.id} className="bg-neutral-950">
+                      {m.id}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <input
+                  value={model}
+                  onChange={(e) => setModel(e.target.value)}
+                  placeholder="model id (e.g., qwen2.5:14b)"
+                  className="rounded-lg border border-neutral-700 bg-neutral-950 px-3 py-2 text-sm"
+                />
+              )}
               <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={stream} onChange={(e) => setStream(e.target.checked)} /> Stream</label>
               <button disabled={busy} onClick={runChat} className="rounded-lg border border-neutral-700 bg-neutral-100/5 px-3 py-2 text-sm hover:bg-neutral-100/10">Run</button>
             </div>

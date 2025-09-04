@@ -51,12 +51,12 @@ const curlSnippet = (prompt: string) => `curl ${BRAND.apiBase}/v1/chat/completio
   }'`;
 
 export default function PlaygroundPage() {
-  const [model, setModel] = useState<string>("mistralai/Mistral-7B-Instruct-v0.2");
+  const [model, setModel] = useState<string>("");
+  const [models, setModels] = useState<string[]>([]);
   const [userPrompt, setUserPrompt] = useState("Write a friendly welcome message for new users.");
   const [isStreaming, setIsStreaming] = useState(false);
   const [assistant, setAssistant] = useState<string | null>(null);
   const [tab, setTab] = useState<TabKey>("node");
-  const streamRef = useRef<number | null>(null);
   const abortRef = useRef<AbortController | null>(null);
 
   // Resolve Gateway + API key (dev-friendly):
@@ -64,7 +64,7 @@ export default function PlaygroundPage() {
   // - API key from localStorage("admin.apiKey") or NEXT_PUBLIC_DEV_API_KEY
   const [gatewayBase, setGatewayBase] = useState<string>("");
   const [apiKey, setApiKey] = useState<string>("");
-  const [usingBackend, setUsingBackend] = useState<boolean>(false);
+  const [configError, setConfigError] = useState<string>("");
 
   useEffect(() => {
     // Pick up model from URL search params if present
@@ -85,12 +85,28 @@ export default function PlaygroundPage() {
       const fromEnv = process.env.NEXT_PUBLIC_DEV_API_KEY || "";
       const key = (parsed || fromEnv || "").toString();
       setApiKey(key);
-      // Determine backend usability using static env base to avoid state timing issues
-      setUsingBackend(!!GATEWAY_BASE && !!key);
-    } catch {
-      setUsingBackend(false);
-    }
+    } catch {}
   }, [GATEWAY_BASE]);
+
+  useEffect(() => {
+    if (!gatewayBase || !apiKey) {
+      setConfigError("Gateway base URL or API key missing");
+      return;
+    }
+    setConfigError("");
+    (async () => {
+      try {
+        const url = `${gatewayBase.replace(/\/$/, "")}/v1/models`;
+        const r = await fetch(url, { headers: { Authorization: `Bearer ${apiKey}` } });
+        const j = await r.json();
+        const ids = Array.isArray(j?.data) ? j.data.map((m: any) => m.id).filter(Boolean) : [];
+        setModels(ids);
+        if (!model && ids.length) setModel(ids[0]);
+      } catch {
+        setModels([]);
+      }
+    })();
+  }, [gatewayBase, apiKey, model]);
 
   const code = useMemo(() => {
     if (tab === "node") return nodeSnippet(userPrompt);
@@ -99,112 +115,80 @@ export default function PlaygroundPage() {
   }, [tab, userPrompt]);
 
   async function handleGenerate() {
-    if (isStreaming) return;
+    if (isStreaming || !gatewayBase || !apiKey) return;
     setAssistant("");
     setIsStreaming(true);
-
-    // If Gateway + API key available, call real backend; otherwise fall back to mock stream.
-    if (gatewayBase && apiKey) {
-      try {
-        const ctrl = new AbortController();
-        abortRef.current = ctrl;
-        const url = `${gatewayBase.replace(/\/$/, "")}/v1/chat/completions`;
-        const resp = await fetch(url, {
-          method: "POST",
-          signal: ctrl.signal,
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Bearer ${apiKey}`,
-            // Prefer streaming, but gracefully handle non-SSE JSON responses
-            Accept: "text/event-stream, application/json",
-          },
-          body: JSON.stringify({
-            model,
-            stream: true,
-            messages: [
-              { role: "system", content: "You are a helpful assistant." },
-              { role: "user", content: userPrompt || "Hello!" },
-            ],
-          }),
-        });
-        if (!resp.ok) {
+    try {
+      const ctrl = new AbortController();
+      abortRef.current = ctrl;
+      const url = `${gatewayBase.replace(/\/$/, "")}/v1/chat/completions`;
+      const resp = await fetch(url, {
+        method: "POST",
+        signal: ctrl.signal,
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${apiKey}`,
+          Accept: "text/event-stream, application/json",
+        },
+        body: JSON.stringify({
+          model,
+          stream: true,
+          messages: [
+            { role: "system", content: "You are a helpful assistant." },
+            { role: "user", content: userPrompt || "Hello!" },
+          ],
+        }),
+      });
+      if (!resp.ok) {
+        const txt = await resp.text().catch(() => "");
+        throw new Error(`${resp.status} ${resp.statusText}${txt ? ` — ${txt}` : ""}`);
+      }
+      const ct = resp.headers.get("content-type") || "";
+      if (!ct.includes("text/event-stream") || !resp.body) {
+        try {
+          const data = await resp.json();
+          const content = data?.choices?.[0]?.message?.content || "";
+          if (content) setAssistant(content);
+        } catch (e) {
           const txt = await resp.text().catch(() => "");
-          throw new Error(`${resp.status} ${resp.statusText}${txt ? ` — ${txt}` : ""}`);
-        }
-        const ct = resp.headers.get("content-type") || "";
-        // If not SSE or body missing, treat as JSON once-off completion
-        if (!ct.includes("text/event-stream") || !resp.body) {
-          try {
-            const data = await resp.json();
-            const content = data?.choices?.[0]?.message?.content || "";
-            if (content) setAssistant(content);
-          } catch (e) {
-            const txt = await resp.text().catch(() => "");
-            if (txt) setAssistant(txt);
-          }
-          stopStream();
-          return;
-        }
-
-        // SSE streaming
-        const reader = resp.body.getReader();
-        const decoder = new TextDecoder("utf-8");
-        let buffer = "";
-        while (true) {
-          const { value, done } = await reader.read();
-          if (done) break;
-          buffer += decoder.decode(value, { stream: true });
-          const parts = buffer.split("\n\n");
-          buffer = parts.pop() || "";
-          for (const part of parts) {
-            const line = part.trim().split("\n").find((l) => l.startsWith("data:"));
-            if (!line) continue;
-            const payload = line.slice(5).trim();
-            if (!payload || payload === "[DONE]") {
-              stopStream();
-              continue;
-            }
-            try {
-              const j = JSON.parse(payload);
-              const delta = j?.choices?.[0]?.delta?.content || "";
-              if (delta) setAssistant((prev) => (prev ?? "") + delta);
-            } catch {
-              // Non-JSON event chunk; ignore
-            }
-          }
+          if (txt) setAssistant(txt);
         }
         stopStream();
         return;
-      } catch (e: any) {
-        // Fall back to demo stream with an error preface
-        setAssistant(`(backend error: ${e?.message || e})\n\n`);
       }
+      const reader = resp.body.getReader();
+      const decoder = new TextDecoder("utf-8");
+      let buffer = "";
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const parts = buffer.split("\n\n");
+        buffer = parts.pop() || "";
+        for (const part of parts) {
+          const line = part.trim().split("\n").find((l) => l.startsWith("data:"));
+          if (!line) continue;
+          const payload = line.slice(5).trim();
+          if (!payload || payload === "[DONE]") {
+            stopStream();
+            continue;
+          }
+          try {
+            const j = JSON.parse(payload);
+            const delta = j?.choices?.[0]?.delta?.content || "";
+            if (delta) setAssistant((prev) => (prev ?? "") + delta);
+          } catch {}
+        }
+      }
+      stopStream();
+    } catch (e: any) {
+      setAssistant(`(backend error: ${e?.message || e})`);
+      stopStream();
     }
-
-    // Fallback: local-only demo streaming
-    const demo = [
-      "Welcome to GPYou —",
-      " your new, private AI endpoint.",
-      " Plug in like OpenAI,",
-      " save money,",
-      " and keep your data yours.",
-    ];
-    let i = 0;
-    streamRef.current = window.setInterval(() => {
-      setAssistant((prev) => (prev ?? "") + demo[i]);
-      i += 1;
-      if (i >= demo.length) {
-        stopStream();
-      }
-    }, 350);
   }
 
   function stopStream() {
     setIsStreaming(false);
-    if (streamRef.current) {
-      clearInterval(streamRef.current);
-      streamRef.current = null;
-    }
     if (abortRef.current) {
       try { abortRef.current.abort(); } catch {}
       abortRef.current = null;
@@ -246,7 +230,9 @@ export default function PlaygroundPage() {
               <div className="mb-3 flex items-center justify-between text-sm text-neutral-400">
                 <span>Chat Preview</span>
                 <span className="flex items-center gap-2">
-                  <span className="hidden sm:inline text-xs text-neutral-500">{usingBackend ? `via ${new URL(gatewayBase).host}` : "local demo"}</span>
+                  {gatewayBase && apiKey && (
+                    <span className="hidden sm:inline text-xs text-neutral-500">via {new URL(gatewayBase).host}</span>
+                  )}
                   <span>{isStreaming ? "Streaming…" : assistant ? "Done" : "Ready"}</span>
                 </span>
               </div>
@@ -279,16 +265,37 @@ export default function PlaygroundPage() {
                 />
                 <button
                   onClick={isStreaming ? stopStream : handleGenerate}
-                  className="rounded-xl bg-[var(--c-copper)] px-4 py-2 text-sm font-medium text-neutral-900 hover:brightness-95"
+                  disabled={isStreaming || !gatewayBase || !apiKey}
+                  className="rounded-xl bg-[var(--c-copper)] px-4 py-2 text-sm font-medium text-neutral-900 hover:brightness-95 disabled:opacity-50"
                 >
                   {isStreaming ? "Stop" : "Generate"}
                 </button>
               </div>
 
-              {/* Model hint */}
-              <div className="mt-2 text-[11px] text-neutral-500">
-                Model: <code className="rounded bg-neutral-900 px-1 py-0.5">{model}</code>
-              </div>
+              {/* Model selection */}
+              {models.length > 0 ? (
+                <div className="mt-2">
+                  <select
+                    value={model}
+                    onChange={(e) => setModel(e.target.value)}
+                    className="w-full rounded-lg border border-neutral-800 bg-neutral-900 px-2 py-1 text-[11px] text-neutral-300"
+                  >
+                    {models.map((m) => (
+                      <option key={m} value={m} className="bg-neutral-900">
+                        {m}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              ) : (
+                <div className="mt-2 text-[11px] text-neutral-500">
+                  Model: <code className="rounded bg-neutral-900 px-1 py-0.5">{model || ""}</code>
+                </div>
+              )}
+
+              {!!configError && (
+                <div className="mt-2 text-[11px] text-red-400">{configError}</div>
+              )}
 
               {/* Quick stats (friendly wording) */}
               <div className="mt-4 grid grid-cols-3 gap-2 text-xs text-neutral-400">
