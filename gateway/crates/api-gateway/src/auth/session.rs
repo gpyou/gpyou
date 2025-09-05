@@ -8,6 +8,7 @@ use redis::AsyncCommands;
 use sqlx::Row;
 use std::future::Future;
 use uuid::Uuid;
+use chrono::Utc;
 
 #[derive(Clone, Debug)]
 pub struct Session {
@@ -33,20 +34,24 @@ pub async fn verify_session(db: &Db, cache: &RedisPool, token: &str) -> Result<O
         }
     }
 
-    let row = sqlx::query("SELECT user_id FROM sessions WHERE session_token = $1 AND (expires_at IS NULL OR expires_at > now())")
+    let row = sqlx::query("SELECT user_id, expires_at FROM sessions WHERE session_token = $1 AND expires_at > now()")
         .bind(token)
         .fetch_optional(db)
         .await?;
 
     if let Some(row) = row {
         let user_id: Uuid = row.get("user_id");
+        let expires_at: chrono::DateTime<chrono::Utc> = row.get("expires_at");
         let session = Session {
             user_id,
             mfa_passed: false,
         };
         if let Ok(mut conn) = cache.get().await {
             let val = format!("{}:{}", user_id, 0);
-            let _: Result<(), _> = conn.set_ex(&cache_key, val, 300).await;
+            // Cache for the remaining lifetime only
+            let now = Utc::now();
+            let ttl = (expires_at - now).num_seconds().max(1) as u64;
+            let _: Result<(), _> = conn.set_ex(&cache_key, val, ttl).await;
         }
         return Ok(Some(session));
     }

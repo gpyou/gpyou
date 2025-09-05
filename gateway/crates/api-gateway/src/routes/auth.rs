@@ -19,6 +19,7 @@ use super::AppState;
 use crate::{auth::SessionAuth, errors::ApiError};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
+use chrono::{Duration, Utc};
 
 #[derive(Deserialize)]
 pub struct AuthRequest {
@@ -32,14 +33,18 @@ pub struct UserResponse {
     pub email: String,
 }
 
+const SESSION_TTL_SECS: i64 = 60 * 60 * 24 * 7; // 7 days
+
 async fn create_session(state: &AppState, user_id: Uuid, mfa_passed: bool) -> Result<String, ApiError> {
     let mut raw = [0u8; 24];
     OsRng.fill_bytes(&mut raw);
     let token = hex::encode(raw);
+    let expires_at = Utc::now() + Duration::seconds(SESSION_TTL_SECS);
 
-    sqlx::query("INSERT INTO sessions (user_id, session_token) VALUES ($1,$2)")
+    sqlx::query("INSERT INTO sessions (user_id, session_token, expires_at) VALUES ($1,$2,$3)")
         .bind(user_id)
         .bind(&token)
+        .bind(expires_at)
         .execute(&state.db)
         .await
         .map_err(|e| ApiError::Anyhow(e.into()))?;
@@ -47,7 +52,7 @@ async fn create_session(state: &AppState, user_id: Uuid, mfa_passed: bool) -> Re
     if let Ok(mut conn) = state.redis.get().await {
         let key = format!("session:{token}");
         let val = format!("{}:{}", user_id, if mfa_passed { 1 } else { 0 });
-        let _: Result<(), _> = conn.set_ex(key, val, 300).await;
+        let _: Result<(), _> = conn.set_ex(key, val, SESSION_TTL_SECS as u64).await;
     }
 
     Ok(token)
@@ -77,9 +82,12 @@ pub async fn register(
     let mut headers = HeaderMap::new();
     headers.insert(
         header::SET_COOKIE,
-        format!("session={}; HttpOnly; Path=/; SameSite=Lax", token)
-            .parse()
-            .unwrap(),
+        format!(
+            "session={}; Max-Age={}; HttpOnly; Path=/; SameSite=Lax; Secure",
+            token, SESSION_TTL_SECS
+        )
+        .parse()
+        .unwrap(),
     );
     let body = Json(UserResponse { id: user_id, email });
     Ok((headers, body))
@@ -113,9 +121,12 @@ pub async fn login(
     let mut headers = HeaderMap::new();
     headers.insert(
         header::SET_COOKIE,
-        format!("session={}; HttpOnly; Path=/; SameSite=Lax", token)
-            .parse()
-            .unwrap(),
+        format!(
+            "session={}; Max-Age={}; HttpOnly; Path=/; SameSite=Lax; Secure",
+            token, SESSION_TTL_SECS
+        )
+        .parse()
+        .unwrap(),
     );
     let body = Json(UserResponse { id: user_id, email });
     Ok((headers, body))
@@ -148,7 +159,7 @@ pub async fn logout(
     let mut out = HeaderMap::new();
     out.insert(
         header::SET_COOKIE,
-        "session=; Max-Age=0; Path=/; HttpOnly; SameSite=Lax"
+        "session=; Max-Age=0; Path=/; HttpOnly; SameSite=Lax; Secure"
             .parse()
             .unwrap(),
     );
@@ -276,9 +287,12 @@ pub async fn passkey_verify(
     let mut headers = HeaderMap::new();
     headers.insert(
         header::SET_COOKIE,
-        format!("session={}; HttpOnly; Path=/; SameSite=Lax", token)
-            .parse()
-            .unwrap(),
+        format!(
+            "session={}; Max-Age={}; HttpOnly; Path=/; SameSite=Lax; Secure",
+            token, SESSION_TTL_SECS
+        )
+        .parse()
+        .unwrap(),
     );
     let body = Json(UserResponse { id: user_id, email });
     Ok((headers, body))
