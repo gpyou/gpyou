@@ -57,6 +57,18 @@ pub fn routes() -> Router<AppState> {
             "/api/account/security/passkeys/{id}",
             delete(account::delete_passkey),
         )
+        .route(
+            "/api/account/security/totp/setup",
+            post(account::totp_setup),
+        )
+        .route(
+            "/api/account/security/totp/confirm",
+            post(account::totp_confirm),
+        )
+        .route(
+            "/api/account/security/totp/disable",
+            post(account::totp_disable),
+        )
         // Metrics for Prometheus
         .route("/metrics", get(crate::metrics::scrape))
         // OpenAI-compatible

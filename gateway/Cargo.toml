@@ -53,3 +53,5 @@ sha2 = "0.10"
 thiserror = "2"
 redis = { version = "0.32", features = ["aio", "tokio-comp"] }
 deadpool = { version = "0.12", features = ["rt_tokio_1"] }
+data-encoding = "2"
+sha1 = "0.10"

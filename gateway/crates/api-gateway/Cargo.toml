@@ -41,6 +41,8 @@ sha2 = { workspace = true }
 thiserror = { workspace = true }
 redis = { workspace = true }
 deadpool = { workspace = true }
+data-encoding = { workspace = true }
+sha1 = { workspace = true }
 ethers-core = { workspace = true }
 k256 = { workspace = true }
 ethers-signers = { workspace = true }

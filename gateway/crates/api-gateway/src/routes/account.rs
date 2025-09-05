@@ -1,5 +1,6 @@
 use axum::{
     extract::{Path, State},
+    http::{header, HeaderMap},
     Json,
 };
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -9,9 +10,13 @@ use redis::AsyncCommands;
 use serde::{Deserialize, Serialize};
 use sqlx::Row;
 use uuid::Uuid;
+use chrono::Utc;
+use data_encoding::BASE32_NOPAD;
+use hmac::{Hmac, Mac};
+use sha1::Sha1;
 
 use super::AppState;
-use crate::{auth::SessionAuth, errors::ApiError};
+use crate::{auth::{SessionAuth, Mfa}, errors::ApiError};
 
 #[derive(Serialize)]
 pub struct RegisterOptionsResponse {
@@ -110,6 +115,162 @@ pub async fn delete_passkey(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     sqlx::query("DELETE FROM passkeys WHERE id=$1 AND user_id=$2")
         .bind(id)
+        .bind(sess.user_id)
+        .execute(&state.db)
+        .await
+        .map_err(|e| ApiError::Anyhow(e.into()))?;
+    Ok(Json(serde_json::json!({"status": "ok"})))
+}
+
+fn generate_backup_codes() -> Vec<String> {
+    let mut codes = Vec::new();
+    for _ in 0..10 {
+        let mut raw = [0u8; 4];
+        OsRng.fill_bytes(&mut raw);
+        let code = format!("{:08}", u32::from_be_bytes(raw) % 100_000_000);
+        codes.push(code);
+    }
+    codes
+}
+
+fn verify_totp(secret: &str, code: &str) -> bool {
+    let secret_bytes = match BASE32_NOPAD.decode(secret.as_bytes()) {
+        Ok(b) => b,
+        Err(_) => return false,
+    };
+    let now = Utc::now().timestamp();
+    for offset in -1..=1 {
+        let counter = ((now / 30) + offset) as u64;
+        let msg = counter.to_be_bytes();
+        let mut mac =
+            Hmac::<Sha1>::new_from_slice(&secret_bytes).expect("HMAC can take key of any size");
+        mac.update(&msg);
+        let hash = mac.finalize().into_bytes();
+        let off = (hash[19] & 0xf) as usize;
+        let val = ((u32::from(hash[off]) & 0x7f) << 24)
+            | ((u32::from(hash[off + 1]) & 0xff) << 16)
+            | ((u32::from(hash[off + 2]) & 0xff) << 8)
+            | (u32::from(hash[off + 3]) & 0xff);
+        let otp = val % 1_000_000;
+        if format!("{:06}", otp) == code {
+            return true;
+        }
+    }
+    false
+}
+
+async fn mark_session_mfa(state: &AppState, token: &str, user_id: Uuid) {
+    let _ = sqlx::query("UPDATE sessions SET mfa_verified_at=now() WHERE session_token=$1")
+        .bind(token)
+        .execute(&state.db)
+        .await;
+    if let Ok(mut conn) = state.redis.get().await {
+        let key = format!("session:{token}");
+        let val = format!("{}:{}", user_id, 1);
+        if let Ok(ttl) = conn.ttl::<_, i64>(&key).await {
+            if ttl > 0 {
+                let _: Result<(), _> = conn.set_ex(&key, val, ttl as u64).await;
+            } else {
+                let _: Result<(), _> = conn.set(&key, val).await;
+            }
+        } else {
+            let _: Result<(), _> = conn.set(&key, val).await;
+        }
+    }
+}
+
+#[derive(Serialize)]
+pub struct TotpSetupResponse {
+    pub secret: String,
+    pub uri: String,
+}
+
+pub async fn totp_setup(
+    State(state): State<AppState>,
+    SessionAuth(sess): SessionAuth,
+) -> Result<Json<TotpSetupResponse>, ApiError> {
+    let mut raw = [0u8; 20];
+    OsRng.fill_bytes(&mut raw);
+    let secret = BASE32_NOPAD.encode(&raw);
+    let codes = generate_backup_codes();
+
+    sqlx::query(
+        "INSERT INTO totp_secrets (user_id, secret, backup_codes, confirmed_at) VALUES ($1,$2,$3,NULL) ON CONFLICT (user_id) DO UPDATE SET secret=$2, backup_codes=$3, confirmed_at=NULL",
+    )
+    .bind(sess.user_id)
+    .bind(&secret)
+    .bind(&codes)
+    .execute(&state.db)
+    .await
+    .map_err(|e| ApiError::Anyhow(e.into()))?;
+
+    let row = sqlx::query("SELECT email FROM users WHERE id=$1")
+        .bind(sess.user_id)
+        .fetch_one(&state.db)
+        .await
+        .map_err(|e| ApiError::Anyhow(e.into()))?;
+    let email: String = row.get("email");
+    let uri = format!("otpauth://totp/GPYou:{}?secret={}&issuer=GPYou", email, secret);
+
+    Ok(Json(TotpSetupResponse { secret, uri }))
+}
+
+#[derive(Deserialize)]
+pub struct TotpConfirmRequest {
+    pub code: String,
+}
+
+#[derive(Serialize)]
+pub struct TotpConfirmResponse {
+    pub backup_codes: Vec<String>,
+}
+
+pub async fn totp_confirm(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    SessionAuth(sess): SessionAuth,
+    Json(req): Json<TotpConfirmRequest>,
+) -> Result<Json<TotpConfirmResponse>, ApiError> {
+    let row = sqlx::query("SELECT secret, backup_codes FROM totp_secrets WHERE user_id=$1")
+        .bind(sess.user_id)
+        .fetch_one(&state.db)
+        .await
+        .map_err(|e| ApiError::Anyhow(e.into()))?;
+    let secret: String = row.get("secret");
+    if !verify_totp(&secret, &req.code) {
+        return Err(ApiError::Unauthorized);
+    }
+
+    sqlx::query("UPDATE totp_secrets SET confirmed_at=now() WHERE user_id=$1")
+        .bind(sess.user_id)
+        .execute(&state.db)
+        .await
+        .map_err(|e| ApiError::Anyhow(e.into()))?;
+
+    let cookie = headers
+        .get(header::COOKIE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    if let Some(token) = cookie
+        .split(';')
+        .find_map(|s| {
+            let s = s.trim();
+            s.strip_prefix("session=")
+        })
+    {
+        mark_session_mfa(&state, token, sess.user_id).await;
+    }
+
+    let codes: Vec<String> = row.get("backup_codes");
+    Ok(Json(TotpConfirmResponse { backup_codes: codes }))
+}
+
+pub async fn totp_disable(
+    State(state): State<AppState>,
+    _mfa: Mfa,
+    SessionAuth(sess): SessionAuth,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    sqlx::query("DELETE FROM totp_secrets WHERE user_id=$1")
         .bind(sess.user_id)
         .execute(&state.db)
         .await
