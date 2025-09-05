@@ -1,4 +1,9 @@
-use axum::{extract::{Path, State}, Json};
+use axum::{
+    extract::{Path, State},
+    http::StatusCode,
+    Json,
+};
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sqlx::Row;
 use uuid::Uuid;
@@ -15,6 +20,20 @@ pub struct OrgSsoConfig {
     pub scim_secret: Option<String>,
 }
 
+#[derive(Serialize)]
+pub struct OrgSsoDomain {
+    pub id: Uuid,
+    pub domain: String,
+    pub verified: bool,
+    #[serde(rename = "addedAt")]
+    pub added_at: DateTime<Utc>,
+}
+
+#[derive(Deserialize)]
+pub struct OrgSsoDomainPayload {
+    pub domain: String,
+}
+
 #[derive(Deserialize)]
 pub struct OrgSsoConfigPayload {
     pub issuer: String,
@@ -27,14 +46,13 @@ pub struct OrgSsoConfigPayload {
 
 async fn require_org_admin(state: &AppState, org_id: Uuid, user_id: Uuid) -> Result<(), ApiError> {
     // Only allow organization admins/owners to manage SSO settings
-    let role: Option<String> = sqlx::query_scalar(
-        "SELECT role FROM org_memberships WHERE org_id=$1 AND user_id=$2",
-    )
-    .bind(org_id)
-    .bind(user_id)
-    .fetch_optional(&state.db)
-    .await
-    .map_err(|e| ApiError::Anyhow(e.into()))?;
+    let role: Option<String> =
+        sqlx::query_scalar("SELECT role FROM org_memberships WHERE org_id=$1 AND user_id=$2")
+            .bind(org_id)
+            .bind(user_id)
+            .fetch_optional(&state.db)
+            .await
+            .map_err(|e| ApiError::Anyhow(e.into()))?;
 
     match role.as_deref() {
         Some("admin") | Some("owner") => Ok(()),
@@ -88,4 +106,49 @@ pub async fn set_sso_config(
     .map_err(|e| ApiError::Anyhow(e.into()))?;
 
     Ok(Json(serde_json::json!({"status": "ok"})))
+}
+
+pub async fn add_sso_domain(
+    State(state): State<AppState>,
+    SessionAuth(sess): SessionAuth,
+    Path(org_id): Path<Uuid>,
+    Json(payload): Json<OrgSsoDomainPayload>,
+) -> Result<(StatusCode, Json<OrgSsoDomain>), ApiError> {
+    require_org_admin(&state, org_id, sess.user_id).await?;
+
+    let row = sqlx::query(
+        "INSERT INTO org_sso_domains (org_id, domain) VALUES ($1,$2) \
+         RETURNING id, domain, verified, added_at",
+    )
+    .bind(org_id)
+    .bind(&payload.domain)
+    .fetch_one(&state.db)
+    .await
+    .map_err(|e| ApiError::Anyhow(e.into()))?;
+
+    let domain = OrgSsoDomain {
+        id: row.get("id"),
+        domain: row.get("domain"),
+        verified: row.get("verified"),
+        added_at: row.get("added_at"),
+    };
+
+    Ok((StatusCode::CREATED, Json(domain)))
+}
+
+pub async fn delete_sso_domain(
+    State(state): State<AppState>,
+    SessionAuth(sess): SessionAuth,
+    Path((org_id, id)): Path<(Uuid, Uuid)>,
+) -> Result<StatusCode, ApiError> {
+    require_org_admin(&state, org_id, sess.user_id).await?;
+
+    let _ = sqlx::query("DELETE FROM org_sso_domains WHERE org_id=$1 AND id=$2")
+        .bind(org_id)
+        .bind(id)
+        .execute(&state.db)
+        .await
+        .map_err(|e| ApiError::Anyhow(e.into()))?;
+
+    Ok(StatusCode::NO_CONTENT)
 }
