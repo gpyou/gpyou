@@ -1,6 +1,6 @@
 "use client";
 
-import { Suspense, useEffect, useState } from "react";
+import { Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 
 function VerifyInner() {
@@ -9,8 +9,9 @@ function VerifyInner() {
   const [status, setStatus] = useState<"idle" | "verifying" | "verified" | "error">("idle");
   const [message, setMessage] = useState("");
 
+  const token = useMemo(() => sp.get("token"), [sp]);
+  const nextRef = useRef(sp.get("next") ?? "/provider");
   useEffect(() => {
-    const token = sp.get("token");
     if (!token) {
       setStatus("error");
       setMessage("Missing token.");
@@ -22,14 +23,13 @@ function VerifyInner() {
         const res = await fetch(`/api/auth/magic-link/verify?token=${encodeURIComponent(token)}`);
         if (!res.ok) throw new Error(await res.text());
         setStatus("verified");
-        const next = sp.get("next") ?? "/provider";
-        router.replace(next);
+        router.replace(nextRef.current);
       } catch (err) {
         setStatus("error");
         setMessage((err as Error).message || "Invalid or expired magic link.");
       }
     })();
-  }, [router, sp]);
+  }, [router, token]);
 
   return (
     <main className="min-h-screen bg-neutral-950 text-neutral-100">

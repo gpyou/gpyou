@@ -1,6 +1,6 @@
 "use client";
 
-import { FormEvent, Suspense, useEffect, useState } from "react";
+import { FormEvent, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import Toast from "../../../../components/Toast";
 
@@ -16,8 +16,9 @@ function MagicLinkInner() {
   // Two modes:
   // 1) ?token=...  -> verify and sign in
   // 2) request form -> send link
+  const token = useMemo(() => sp.get("token"), [sp]);
+  const nextRef = useRef(sp.get("next") ?? "/provider");
   useEffect(() => {
-    const token = sp.get("token");
     if (token) {
       (async () => {
         setStatus("verifying");
@@ -27,8 +28,7 @@ function MagicLinkInner() {
           // if (!res.ok) throw new Error(await res.text());
           await new Promise((r) => setTimeout(r, 600)); // mock
           setStatus("verified");
-          const next = sp.get("next") ?? "/provider";
-          router.replace(next);
+          router.replace(nextRef.current);
         } catch (err) {
           setStatus("error");
           setToast({
@@ -38,7 +38,7 @@ function MagicLinkInner() {
         }
       })();
     }
-  }, [router, sp]);
+  }, [router, token]);
 
   async function onSubmit(e: FormEvent) {
     e.preventDefault();
@@ -59,7 +59,7 @@ function MagicLinkInner() {
     }
   }
 
-  const tokenPresent = Boolean(sp.get("token"));
+  const tokenPresent = Boolean(token);
 
   return (
     <main className="min-h-screen bg-neutral-950 text-neutral-100">
