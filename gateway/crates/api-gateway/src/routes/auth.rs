@@ -218,6 +218,102 @@ pub async fn magic_link_verify(
     Ok((headers, body))
 }
 
+#[derive(Deserialize)]
+pub struct SsoInitParams {
+    pub org_id: Uuid,
+}
+
+pub async fn sso_initiate(
+    State(state): State<AppState>,
+    Query(params): Query<SsoInitParams>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let row = sqlx::query(
+        "SELECT issuer, client_id FROM org_sso_configs WHERE org_id=$1",
+    )
+    .bind(params.org_id)
+    .fetch_optional(&state.db)
+    .await
+    .map_err(|e| ApiError::Anyhow(e.into()))?;
+
+    if let Some(row) = row {
+        let issuer: String = row.get("issuer");
+        let client_id: String = row.get("client_id");
+        let url = format!(
+            "{issuer}/authorize?client_id={client_id}&response_type=code",
+        );
+        Ok(Json(serde_json::json!({ "url": url })))
+    } else {
+        Ok(Json(serde_json::json!({})))
+    }
+}
+
+#[derive(Deserialize)]
+pub struct SsoCallbackParams {
+    pub provider: String,
+    pub provider_id: String,
+    pub email: String,
+}
+
+pub async fn sso_callback(
+    State(state): State<AppState>,
+    Query(params): Query<SsoCallbackParams>,
+) -> Result<impl IntoResponse, ApiError> {
+    let email = params.email.to_lowercase();
+
+    let user_id = if let Some(row) = sqlx::query(
+        "SELECT user_id FROM user_identities WHERE provider=$1 AND provider_id=$2",
+    )
+    .bind(&params.provider)
+    .bind(&params.provider_id)
+    .fetch_optional(&state.db)
+    .await
+    .map_err(|e| ApiError::Anyhow(e.into()))? {
+        row.get("user_id")
+    } else {
+        let user_id: Uuid = match sqlx::query("SELECT id FROM users WHERE email=$1")
+            .bind(&email)
+            .fetch_optional(&state.db)
+            .await
+            .map_err(|e| ApiError::Anyhow(e.into()))? {
+            Some(row) => row.get("id"),
+            None => {
+                sqlx::query_scalar("INSERT INTO users (email) VALUES ($1) RETURNING id")
+                    .bind(&email)
+                    .fetch_one(&state.db)
+                    .await
+                    .map_err(|e| ApiError::Anyhow(e.into()))?
+            }
+        };
+
+        sqlx::query(
+            "INSERT INTO user_identities (user_id, provider, provider_id) VALUES ($1,$2,$3) ON CONFLICT (provider, provider_id) DO NOTHING",
+        )
+        .bind(user_id)
+        .bind(&params.provider)
+        .bind(&params.provider_id)
+        .execute(&state.db)
+        .await
+        .map_err(|e| ApiError::Anyhow(e.into()))?;
+
+        user_id
+    };
+
+    let token = create_session(&state, user_id, true).await?;
+    let mut headers = HeaderMap::new();
+    let secure_suffix = if state.cfg.cookie_secure { "; Secure" } else { "" };
+    headers.insert(
+        header::SET_COOKIE,
+        format!(
+            "session={}; Max-Age={}; HttpOnly; Path=/; SameSite=Lax{}",
+            token, SESSION_TTL_SECS, secure_suffix
+        )
+        .parse()
+        .unwrap(),
+    );
+    let body = Json(UserResponse { id: user_id, email });
+    Ok((headers, body))
+}
+
 pub async fn login(
     State(state): State<AppState>,
     Json(payload): Json<AuthRequest>,

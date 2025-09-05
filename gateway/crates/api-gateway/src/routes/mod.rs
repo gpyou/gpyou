@@ -21,6 +21,7 @@ pub mod providers;
 pub mod studio;
 pub mod usage;
 pub mod well_known;
+pub mod orgs;
 
 #[derive(Clone)]
 pub struct AppState {
@@ -38,6 +39,8 @@ pub fn routes() -> Router<AppState> {
         .route("/api/auth/login", post(auth::login))
         .route("/api/auth/magic-link", post(auth::magic_link_send))
         .route("/api/auth/magic-link/verify", post(auth::magic_link_verify))
+        .route("/api/auth/sso/initiate", get(auth::sso_initiate))
+        .route("/api/auth/sso/callback", get(auth::sso_callback))
         .route("/api/auth/logout", post(auth::logout))
         .route("/api/auth/me", get(auth::me))
         .route("/api/auth/passkey/challenge", get(auth::passkey_challenge))
@@ -72,6 +75,10 @@ pub fn routes() -> Router<AppState> {
         .route("/v1/billing/estimate/studio", post(studio::estimate_studio))
         // Usage (for dashboard charts)
         .route("/v1/usage/daily", get(usage::daily))
+        .route(
+            "/api/orgs/{id}/sso",
+            get(orgs::get_sso_config).post(orgs::set_sso_config),
+        )
         // Studio
         .route("/v1/studio/jobs", post(studio::create_job))
         .route("/v1/studio/jobs/{id}", get(studio::job_status))
