@@ -8,7 +8,6 @@ use tokio::sync::{mpsc, Mutex};
 use tokio_stream::wrappers::ReceiverStream;
 use tracing::{error, info, instrument, warn};
 use uuid::Uuid;
-use sqlx::Row;
 
 use super::AppState;
 use crate::relay;
@@ -177,11 +176,13 @@ pub async fn chat_completions(
             Ok(r) => r,
             Err(e) => {
                 // Mark FAILED
-                let _ = sqlx::query("UPDATE llm_jobs SET status='FAILED', ended_at=now(), error=$2 WHERE id=$1")
-                    .bind(job_id)
-                    .bind(format!("{e:?}"))
-                    .execute(&state.db)
-                    .await;
+                let _ = sqlx::query(
+                    "UPDATE llm_jobs SET status='FAILED', ended_at=now(), error=$2 WHERE id=$1",
+                )
+                .bind(job_id)
+                .bind(format!("{e:?}"))
+                .execute(&state.db)
+                .await;
                 // Leave lease status to be driven by provider ACK/COMPLETED
                 error!(error=?e, "upstream error");
                 return Err(crate::errors::ApiError::Anyhow(e.into()));
@@ -192,11 +193,13 @@ pub async fn chat_completions(
         let body_vec = match upstream_res.bytes().await {
             Ok(b) => b.to_vec(),
             Err(e) => {
-                let _ = sqlx::query("UPDATE llm_jobs SET status='FAILED', ended_at=now(), error=$2 WHERE id=$1")
-                    .bind(job_id)
-                    .bind(format!("{e:?}"))
-                    .execute(&state.db)
-                    .await;
+                let _ = sqlx::query(
+                    "UPDATE llm_jobs SET status='FAILED', ended_at=now(), error=$2 WHERE id=$1",
+                )
+                .bind(job_id)
+                .bind(format!("{e:?}"))
+                .execute(&state.db)
+                .await;
                 // Leave lease status to be driven by provider ACK/COMPLETED
                 return Err(crate::errors::ApiError::Anyhow(e.into()));
             }
@@ -259,10 +262,12 @@ pub async fn chat_completions(
         // Mark lease COMPLETE if we have a lease id (best-effort)
         if let Some(s) = &schedule {
             if let Ok(lease_id) = Uuid::parse_str(&s.lease_id) {
-                let _ = sqlx::query("UPDATE llm_leases SET status='COMPLETED', completed_at=now() WHERE id=$1")
-                    .bind(lease_id)
-                    .execute(&state.db)
-                    .await;
+                let _ = sqlx::query(
+                    "UPDATE llm_leases SET status='COMPLETED', completed_at=now() WHERE id=$1",
+                )
+                .bind(lease_id)
+                .execute(&state.db)
+                .await;
             }
         }
 
@@ -297,9 +302,15 @@ pub async fn chat_completions(
         }
 
         // EIP-712 header (canonical)
-        if let (Some(kid), Some(ref sk_hex)) = (&state.cfg.gpy_eip712_kid, &state.cfg.gpy_eip712_privkey) {
-            if let Ok(signer) = crate::crypto::eip712::Eip712Signer::from_hex_privkey(*kid, sk_hex) {
-                let body_json_bytes = match serde_json::to_vec(&serde_json::from_slice::<serde_json::Value>(&body_vec).unwrap_or(serde_json::json!({}))) {
+        if let (Some(kid), Some(ref sk_hex)) =
+            (&state.cfg.gpy_eip712_kid, &state.cfg.gpy_eip712_privkey)
+        {
+            if let Ok(signer) = crate::crypto::eip712::Eip712Signer::from_hex_privkey(*kid, sk_hex)
+            {
+                let body_json_bytes = match serde_json::to_vec(
+                    &serde_json::from_slice::<serde_json::Value>(&body_vec)
+                        .unwrap_or(serde_json::json!({})),
+                ) {
                     Ok(v) => v,
                     Err(_) => body_vec.clone(),
                 };
@@ -318,9 +329,10 @@ pub async fn chat_completions(
                     if let Ok(sig65) = signer.sign_digest(digest) {
                         let sig_hex = crate::crypto::eip712::hex_encode_lower(&sig65);
                         let hdr = format!("eip712:{}:{}", kid, sig_hex);
-                        resp_builder = resp_builder
-                            .header("GPY-Signature", hdr)
-                            .header("GPY-Signer", crate::crypto::eip712::hex_encode_lower(&signer.address));
+                        resp_builder = resp_builder.header("GPY-Signature", hdr).header(
+                            "GPY-Signer",
+                            crate::crypto::eip712::hex_encode_lower(&signer.address),
+                        );
                     }
                 }
             }
@@ -400,8 +412,8 @@ pub async fn chat_completions(
                 .await;
             match res {
                 Ok(up) if up.status().is_success() => {
-                        // already marked started above
-                        let mut stream = up.bytes_stream();
+                    // already marked started above
+                    let mut stream = up.bytes_stream();
                     while let Some(chunk) = stream.next().await {
                         // If backup already won, stop streaming and drop upstream to cancel.
                         {
@@ -434,7 +446,7 @@ pub async fn chat_completions(
                                         .with_label_values(&[&pid, &model_label, &region_label])
                                         .observe(ttft_ms as f64);
                                     crate::metrics::HEDGE_WINS_TOTAL
-                                        .with_label_values(&["primary"]) 
+                                        .with_label_values(&["primary"])
                                         .inc();
                                     winner_notify_cl.notify_waiters();
                                 }
@@ -540,7 +552,7 @@ pub async fn chat_completions(
                                             .with_label_values(&[&pid, &model_label, &region_label])
                                             .observe(ttft_ms as f64);
                                         crate::metrics::HEDGE_WINS_TOTAL
-                                            .with_label_values(&["backup"]) 
+                                            .with_label_values(&["backup"])
                                             .inc();
                                         winner_notify_cl.notify_waiters();
                                     }
@@ -579,6 +591,7 @@ pub async fn chat_completions(
         let db = state.db.clone();
         let cfg = state.cfg.clone();
         let http = state.http.clone();
+        let redis = state.redis.clone();
         let model = payload.model.clone();
         let project_id = principal.project_id;
         let api_key_id = principal.api_key_id;
@@ -609,8 +622,13 @@ pub async fn chat_completions(
             };
             let output_tokens = count_output_tokens(&model, &output_text_s).unwrap_or(0) as i32;
             let body_vec = output_text_s.as_bytes().to_vec();
-            let (price_usd, wu) = price_and_wu(&model, prompt_tokens, output_tokens);
-            let tokens_per_sec = if latency_ms > 0 { (output_tokens as f64) / ((latency_ms as f64) / 1000.0) } else { 0.0 };
+            let (price_usd, wu) =
+                price_and_wu(&db, &redis, &model, prompt_tokens, output_tokens).await;
+            let tokens_per_sec = if latency_ms > 0 {
+                (output_tokens as f64) / ((latency_ms as f64) / 1000.0)
+            } else {
+                0.0
+            };
             info!(winner=%winner_side, hedge_used = %matches!(winner_side, "backup"), output_tokens, latency_ms, tokens_per_sec, "stream summary");
             // winner metrics (derive provider from winner_side)
             let winner_provider_id = match winner_side {
@@ -642,9 +660,14 @@ pub async fn chat_completions(
             match load_hmac_key(&db, &cfg.hmac_active_kid).await {
                 Ok(hkey) => {
                     let mut signed = sign_receipt_body(&body, &hkey);
-                    if let (Some(kid), Some(ref sk_hex)) = (&cfg.gpy_eip712_kid, &cfg.gpy_eip712_privkey) {
-                        if let Ok(signer) = crate::crypto::eip712::Eip712Signer::from_hex_privkey(*kid, sk_hex) {
-                            let total_tokens = (prompt_tokens as i64 + output_tokens as i64).max(0) as u64;
+                    if let (Some(kid), Some(ref sk_hex)) =
+                        (&cfg.gpy_eip712_kid, &cfg.gpy_eip712_privkey)
+                    {
+                        if let Ok(signer) =
+                            crate::crypto::eip712::Eip712Signer::from_hex_privkey(*kid, sk_hex)
+                        {
+                            let total_tokens =
+                                (prompt_tokens as i64 + output_tokens as i64).max(0) as u64;
                             let _ = crate::receipts::attach_eip712_signature(
                                 &mut signed,
                                 *kid,
@@ -681,22 +704,28 @@ pub async fn chat_completions(
             }
 
             // Mark COMPLETED (best-effort)
-            let _ = sqlx::query("UPDATE llm_jobs SET status='COMPLETED', ended_at=now() WHERE id=$1")
-                .bind(job_id)
-                .execute(&db)
-                .await;
-            if let Ok(lease_uuid) = Uuid::parse_str(&sched.lease_id) {
-                let _ = sqlx::query("UPDATE llm_leases SET status='COMPLETED', completed_at=now() WHERE id=$1")
-                    .bind(lease_uuid)
+            let _ =
+                sqlx::query("UPDATE llm_jobs SET status='COMPLETED', ended_at=now() WHERE id=$1")
+                    .bind(job_id)
                     .execute(&db)
                     .await;
+            if let Ok(lease_uuid) = Uuid::parse_str(&sched.lease_id) {
+                let _ = sqlx::query(
+                    "UPDATE llm_leases SET status='COMPLETED', completed_at=now() WHERE id=$1",
+                )
+                .bind(lease_uuid)
+                .execute(&db)
+                .await;
             }
 
             // Telemetry back to relay (winner OK=true unless client canceled)
             if let Some(sched_base) = sched_base.as_deref() {
                 // Winner provider id from winner_side
                 let provider_id = winner_provider_id.clone();
-                let ok_flag = { let cc = client_canceled.lock().await; !*cc };
+                let ok_flag = {
+                    let cc = client_canceled.lock().await;
+                    !*cc
+                };
                 let _ = relay::decision_finish(
                     &http,
                     sched_base,
@@ -720,7 +749,9 @@ pub async fn chat_completions(
                             let los_out = if started {
                                 let s = output_backup.lock().await.clone();
                                 count_output_tokens(&model, &s).unwrap_or(0) as i32
-                            } else { 0 };
+                            } else {
+                                0
+                            };
                             (backup.provider_id.as_str(), started, los_out)
                         }
                         _ => {
@@ -728,7 +759,9 @@ pub async fn chat_completions(
                             let los_out = if started {
                                 let s = output_primary.lock().await.clone();
                                 count_output_tokens(&model, &s).unwrap_or(0) as i32
-                            } else { 0 };
+                            } else {
+                                0
+                            };
                             (sched.primary.provider_id.as_str(), started, los_out)
                         }
                     };
@@ -775,6 +808,7 @@ async fn write_receipt_background(
 ) {
     let db = state.db.clone();
     let cfg = state.cfg.clone();
+    let redis = state.redis.clone();
     let model = model.to_string();
     let canonical_req = canonical_req.to_vec();
     let body_vec = body_vec.to_vec();
@@ -784,7 +818,7 @@ async fn write_receipt_background(
         let latency_ms = started_wall.elapsed().as_millis() as i64;
         let id = Uuid::new_v4();
 
-        let (price_usd, wu) = price_and_wu(&model, prompt_tokens, output_tokens);
+        let (price_usd, wu) = price_and_wu(&db, &redis, &model, prompt_tokens, output_tokens).await;
 
         // Hashes of request/response
         let request_sha = {
@@ -816,9 +850,14 @@ async fn write_receipt_background(
         match load_hmac_key(&db, &cfg.hmac_active_kid).await {
             Ok(hkey) => {
                 let mut signed = sign_receipt_body(&body, &hkey);
-                if let (Some(kid), Some(ref sk_hex)) = (&cfg.gpy_eip712_kid, &cfg.gpy_eip712_privkey) {
-                    if let Ok(signer) = crate::crypto::eip712::Eip712Signer::from_hex_privkey(*kid, sk_hex) {
-                        let total_tokens = (prompt_tokens as i64 + output_tokens as i64).max(0) as u64;
+                if let (Some(kid), Some(ref sk_hex)) =
+                    (&cfg.gpy_eip712_kid, &cfg.gpy_eip712_privkey)
+                {
+                    if let Ok(signer) =
+                        crate::crypto::eip712::Eip712Signer::from_hex_privkey(*kid, sk_hex)
+                    {
+                        let total_tokens =
+                            (prompt_tokens as i64 + output_tokens as i64).max(0) as u64;
                         let _ = crate::receipts::attach_eip712_signature(
                             &mut signed,
                             *kid,

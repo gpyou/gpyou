@@ -1,18 +1,23 @@
 // crates/api-gateway/src/routes/embeddings.rs
-use axum::{extract::State, http::{HeaderMap, Response}, response::IntoResponse, Json};
+use axum::{
+    extract::State,
+    http::{HeaderMap, Response},
+    response::IntoResponse,
+    Json,
+};
 use tracing::{error, info};
 use uuid::Uuid;
 
-use crate::routes::AppState;
-use crate::{auth::ApiAuth, errors::ApiError};
-use crate::receipts::{
-    UsageReceiptBody, load_hmac_key, sign_receipt_body,
-    insert_signed_receipt_billed, ReceiptExtras, BillingFields
-};
-use crate::tokenization::count_prompt_tokens;
-use crate::types::openai::EmbeddingsRequest;
 use crate::idempotency::{compute_dedup_sha, get as idem_get, put as idem_put};
 use crate::pricing::price_and_wu;
+use crate::receipts::{
+    insert_signed_receipt_billed, load_hmac_key, sign_receipt_body, BillingFields, ReceiptExtras,
+    UsageReceiptBody,
+};
+use crate::routes::AppState;
+use crate::tokenization::count_prompt_tokens;
+use crate::types::openai::EmbeddingsRequest;
+use crate::{auth::ApiAuth, errors::ApiError};
 
 #[tracing::instrument(skip_all, fields(model = %payload.model))]
 pub async fn embeddings(
@@ -29,14 +34,19 @@ pub async fn embeddings(
 
     let upstream = serde_json::to_value(&payload).unwrap_or_default();
     let canonical_req = serde_json::to_vec(&upstream).unwrap_or_default();
-    let dedup_sha = compute_dedup_sha("POST", "/v1/embeddings", principal.project_id, &canonical_req);
+    let dedup_sha = compute_dedup_sha(
+        "POST",
+        "/v1/embeddings",
+        principal.project_id,
+        &canonical_req,
+    );
 
     if let Some(k) = idem_key.as_deref() {
         if let Ok(Some(cached)) = idem_get(&state.db, principal.project_id, k, &dedup_sha).await {
             let bytes = serde_json::to_vec(&cached).unwrap_or_else(|_| b"{}".to_vec());
             let resp = Response::builder()
                 .status(200)
-                .header("content-type","application/json")
+                .header("content-type", "application/json")
                 .body(axum::body::Body::from(bytes))
                 .map_err(|e| ApiError::Anyhow(e.into()))?;
             return Ok(resp);
@@ -47,8 +57,12 @@ pub async fn embeddings(
     let started_at = chrono::Utc::now();
 
     // Forward to vLLM
-    let url = format!("{}/embeddings", state.cfg.vllm_base_url.trim_end_matches('/'));
-    let upstream_res = state.http
+    let url = format!(
+        "{}/embeddings",
+        state.cfg.vllm_base_url.trim_end_matches('/')
+    );
+    let upstream_res = state
+        .http
         .post(&url)
         .header("Content-Type", "application/json")
         .body(canonical_req.clone())
@@ -57,7 +71,10 @@ pub async fn embeddings(
         .map_err(|e| ApiError::Anyhow(e.into()))?;
 
     let status = upstream_res.status();
-    let bytes = upstream_res.bytes().await.map_err(|e| ApiError::Anyhow(e.into()))?;
+    let bytes = upstream_res
+        .bytes()
+        .await
+        .map_err(|e| ApiError::Anyhow(e.into()))?;
     let body_vec = bytes.to_vec();
 
     // Try to pull usage.prompt_tokens; if missing/zero, estimate from `input`
@@ -101,13 +118,14 @@ pub async fn embeddings(
     // idempotency cache (only for 2xx)
     if status.is_success() {
         if let Some(k) = idem_key.as_deref() {
-            let response_json: serde_json::Value = serde_json::from_slice(&body_vec).unwrap_or(serde_json::json!({}));
+            let response_json: serde_json::Value =
+                serde_json::from_slice(&body_vec).unwrap_or(serde_json::json!({}));
             let _ = idem_put(&state.db, project_id, k, &dedup_sha, &response_json).await;
         }
     }
 
     let output_bytes = body_vec.len() as i32;
-    let (price_usd, wu) = price_and_wu(&model, prompt_tokens, 0);
+    let (price_usd, wu) = price_and_wu(&state.db, &state.redis, &model, prompt_tokens, 0).await;
 
     tokio::spawn(async move {
         let ended_at = chrono::Utc::now();
@@ -140,7 +158,9 @@ pub async fn embeddings(
                     response_sha256: response_sha,
                 };
                 let bill = BillingFields { price_usd, wu };
-                if let Err(e) = insert_signed_receipt_billed(&db, &signed, &body, &extras, &bill).await {
+                if let Err(e) =
+                    insert_signed_receipt_billed(&db, &signed, &body, &extras, &bill).await
+                {
                     error!(error=?e, "failed to insert receipt");
                 } else {
                     info!(prompt_tokens, latency_ms, price_usd=?price_usd, wu=?wu, "embeddings receipt stored");
@@ -177,9 +197,14 @@ pub async fn embeddings(
         let mac_header = format!("hmac-sha256:{}:{}", signed.sig_kid, signed.sig_mac_b64);
         resp_builder = resp_builder.header("GPY-MAC", mac_header);
     }
-    if let (Some(kid), Some(ref sk_hex)) = (&state.cfg.gpy_eip712_kid, &state.cfg.gpy_eip712_privkey) {
+    if let (Some(kid), Some(ref sk_hex)) =
+        (&state.cfg.gpy_eip712_kid, &state.cfg.gpy_eip712_privkey)
+    {
         if let Ok(signer) = crate::crypto::eip712::Eip712Signer::from_hex_privkey(*kid, sk_hex) {
-            let body_json_bytes = match serde_json::to_vec(&serde_json::from_slice::<serde_json::Value>(&body_vec).unwrap_or(serde_json::json!({}))) {
+            let body_json_bytes = match serde_json::to_vec(
+                &serde_json::from_slice::<serde_json::Value>(&body_vec)
+                    .unwrap_or(serde_json::json!({})),
+            ) {
                 Ok(v) => v,
                 Err(_) => body_vec.clone(),
             };
@@ -198,9 +223,10 @@ pub async fn embeddings(
                 if let Ok(sig65) = signer.sign_digest(digest) {
                     let sig_hex = crate::crypto::eip712::hex_encode_lower(&sig65);
                     let hdr = format!("eip712:{}:{}", kid, sig_hex);
-                    resp_builder = resp_builder
-                        .header("GPY-Signature", hdr)
-                        .header("GPY-Signer", crate::crypto::eip712::hex_encode_lower(&signer.address));
+                    resp_builder = resp_builder.header("GPY-Signature", hdr).header(
+                        "GPY-Signer",
+                        crate::crypto::eip712::hex_encode_lower(&signer.address),
+                    );
                 }
             }
         }

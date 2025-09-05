@@ -1,7 +1,7 @@
 use once_cell::sync::Lazy;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Copy, Debug, Deserialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 pub struct ModelPricing {
     pub usd_per_1k_prompt: f64,
     pub usd_per_1k_output: f64,
@@ -35,8 +35,7 @@ pub fn for_model(model: &str) -> ModelPricing {
             return entry.pricing;
         }
     }
-    SPEC
-        .models
+    SPEC.models
         .iter()
         .find(|e| e.patterns.is_empty())
         .map(|e| e.pricing)
