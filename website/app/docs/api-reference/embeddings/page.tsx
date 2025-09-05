@@ -1,5 +1,11 @@
 // app/docs/api-reference/embeddings/page.tsx
+import { forModel } from "@/lib/pricing";
+
 export default function EmbeddingsPage() {
+  const nano = forModel("nano");
+  const unitPrices = {
+    Cin: nano.usd_per_1k_prompt * 1000,
+  };
   const hero = {
     title: "Embeddings",
     kicker: "API Reference • OpenAI-compatible",
@@ -201,7 +207,7 @@ print(len(res.data[0].embedding))`}</pre>
   "project_id": "acct_123",
   "model_id": "${base.model}",
   "prompt_tokens": 24,
-  "unit_prices": { "Cin": 0.15 },
+  "unit_prices": { "Cin": ${unitPrices.Cin.toFixed(2)} },
   "ts_start": 1724551001,
   "ts_end": 1724551001,
   "status": "ok",

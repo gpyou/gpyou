@@ -1,4 +1,11 @@
+import { forModel } from "@/lib/pricing";
+
 export default function MerklePayoutsPage() {
+  const nano = forModel("nano");
+  const unitPrices = {
+    Cin: nano.usd_per_1k_prompt * 1000,
+    Cout: nano.usd_per_1k_output * 1000,
+  };
   const hero = {
     title: "Merkle Payouts — Weekly Roots & Claim Proofs",
     kicker: "On-chain module • Arbitrum",
@@ -108,7 +115,7 @@ leaf = keccak256(abi.encodePacked(
   "model_tier": "Nano|Small|Large",
   "prompt_tokens": 412,
   "output_tokens": 1024,
-  "unit_prices": { "Cin": 0.15, "Cout": 1.20 },
+  "unit_prices": { "Cin": ${unitPrices.Cin.toFixed(2)}, "Cout": ${unitPrices.Cout.toFixed(2)} },
   "ts_start": 1724551001, "ts_end": 1724551002,
   "status": "ok",
   "gateway_sig": "0x…", "provider_sig": "0x…"
