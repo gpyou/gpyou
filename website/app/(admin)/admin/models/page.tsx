@@ -37,7 +37,7 @@ export default function AdminModelsPage() {
   async function loadModels() {
     setBusy(true);
     try {
-      const r = await fetch(`${gateway}/v1/models`, { headers });
+      const r = await fetch(`${gateway}/v1/models`, { headers, credentials: "include" });
       const j = await r.json();
       setModels(j);
       const ids = Array.isArray(j?.data) ? j.data.map((m: any) => m.id).filter(Boolean) : [];
@@ -57,7 +57,7 @@ export default function AdminModelsPage() {
     };
     if (stream) {
       // Stream Server-Sent Events or chunked; just accumulate text chunks
-      const resp = await fetch(`${gateway}/v1/chat/completions`, { method: "POST", headers, body: JSON.stringify(body) });
+      const resp = await fetch(`${gateway}/v1/chat/completions`, { method: "POST", headers, body: JSON.stringify(body), credentials: "include" });
       const reader = resp.body?.getReader();
       const dec = new TextDecoder();
       let text = "";
@@ -69,7 +69,7 @@ export default function AdminModelsPage() {
         setResult(text);
       }
     } else {
-      const r = await fetch(`${gateway}/v1/chat/completions`, { method: "POST", headers, body: JSON.stringify(body) });
+      const r = await fetch(`${gateway}/v1/chat/completions`, { method: "POST", headers, body: JSON.stringify(body), credentials: "include" });
       setResult(await r.json());
     }
   }

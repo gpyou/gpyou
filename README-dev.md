@@ -18,6 +18,10 @@ CORS
 
 Ensure Gateway and Relay allow CORS from `http://localhost:3000` for dev.
 
+Admin requests rely on session cookies; API keys alone are insufficient. The website fetches include
+`credentials: "include"` so the browser sends cookies. Configure your development stack to allow
+credentials in CORS responses (`Access-Control-Allow-Credentials: true`).
+
 Run local stack
 
 - Website (Next.js dev): http://localhost:3000

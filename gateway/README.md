@@ -17,6 +17,9 @@ Dynamic pricing overrides are stored in the `pricing_models` table. Columns:
 
 `POST /v1/admin/pricing`
 
+Admin endpoints require an authenticated session; API keys alone are rejected. The browser must
+include session cookies (e.g. `credentials: "include"`).
+
 Upserts a pricing row and clears its cache. Example payload:
 
 ```json
