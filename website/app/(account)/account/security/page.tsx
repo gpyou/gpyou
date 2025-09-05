@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import Breadcrumbs from "@/app/components/Breadcrumbs";
+import { fetchJson } from "@/lib/http";
 
 type Session = { id: string; device: string; ip: string; lastSeen: string; current: boolean };
 type Passkey = { id: string; label: string; addedAt: string };
@@ -57,54 +58,66 @@ export default function AccountSecurityPage() {
   };
 
   async function addPasskey() {
-    // TODO: GET options: /api/account/security/passkeys/register/options
-    // Type this object so `type` is the literal "public-key"
-    const options: {
+    const { ok, data } = await fetchJson<{
       challenge: string;
-      rp: { name: string; id: string };
-      user: { id: string; name: string; displayName: string };
-      pubKeyCredParams: PublicKeyCredentialParameters[];
-      timeout?: number;
-    } = {
-      challenge: "MockChallenge",
-      rp: { name: "GPYou", id: window.location.hostname },
-      user: { id: "USER_ID_B64URL", name: "alex@example.com", displayName: "Alex" },
-      pubKeyCredParams: [
-        { type: "public-key", alg: -7 },   // ES256
-        { type: "public-key", alg: -257 }, // RS256 (optional, but common)
-      ],
-      timeout: 60000,
-    };
+      rp: { name: string };
+      user: { id: string; name: string };
+    }>("/api/account/security/passkeys/register/options");
+    if (!ok || !data) {
+      alert("Failed to get registration options");
+      return;
+    }
 
     const publicKey: PublicKeyCredentialCreationOptions = {
-      challenge: b64urlToArrayBuffer(options.challenge),
-      rp: { name: options.rp.name, id: options.rp.id },
+      challenge: b64urlToArrayBuffer(data.challenge),
+      rp: { name: data.rp.name, id: window.location.hostname },
       user: {
-        id: b64urlToArrayBuffer(options.user.id),
-        name: options.user.name,
-        displayName: options.user.displayName,
+        id: b64urlToArrayBuffer(data.user.id),
+        name: data.user.name,
+        displayName: data.user.name,
       },
-      // Ensure it's a mutable array (in case server returns readonly)
-      pubKeyCredParams: options.pubKeyCredParams.map((p) => ({ ...p })),
-      timeout: options.timeout,
+      pubKeyCredParams: [
+        { type: "public-key", alg: -7 },
+        { type: "public-key", alg: -257 },
+      ],
+      timeout: 60000,
       attestation: "none",
     };
 
     const cred = (await navigator.credentials.create({ publicKey })) as PublicKeyCredential | null;
     if (!cred) return;
 
-    // TODO: POST result to /api/account/security/passkeys/register/verify
-    void arrayBufferToB64url(cred.rawId);
+    const attestation = cred.response as any;
+    const rawId = arrayBufferToB64url(cred.rawId);
+    const public_key = arrayBufferToB64url(attestation.getPublicKey());
+    const authData = new DataView(attestation.getAuthenticatorData());
+    const sign_count = authData.getUint32(33, false);
 
+    const verify = await fetchJson("/api/account/security/passkeys/register/verify", {
+      method: "POST",
+      body: {
+        credential_id: rawId,
+        public_key,
+        challenge: data.challenge,
+        sign_count,
+      },
+    });
+    if (!verify.ok) {
+      alert("Failed to register passkey");
+      return;
+    }
+
+    const label = window.prompt("Label this passkey", "My device")?.trim() || "New passkey";
     setPasskeys((p) => [
-      { id: `pk_${Math.random().toString(36).slice(2, 8)}`, label: "New passkey", addedAt: new Date().toISOString() },
+      { id: rawId, label, addedAt: new Date().toISOString() },
       ...p,
     ]);
   }
 
   function removePasskey(id: string) {
-    // TODO: DELETE /api/account/security/passkeys/:id
-    setPasskeys((p) => p.filter((x) => x.id !== id));
+    fetchJson(`/api/account/security/passkeys/${id}`, { method: "DELETE" }).then(() => {
+      setPasskeys((p) => p.filter((x) => x.id !== id));
+    });
   }
 
   function revokeSession(id: string) {
