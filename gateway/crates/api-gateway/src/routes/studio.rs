@@ -27,7 +27,8 @@ pub async fn estimate_studio(
     Json(spec): Json<StudioJobSpec>,
 ) -> Result<Json<StudioEstimate>, ApiError> {
     let wu = estimate_wu(&spec);
-    Ok(Json(StudioEstimate { wu_estimate: wu, price_usd: None }))
+    let price = wu * crate::pricing::usd_per_wu();
+    Ok(Json(StudioEstimate { wu_estimate: wu, price_usd: Some(price) }))
 }
 
 pub async fn create_job(
@@ -45,13 +46,14 @@ pub async fn create_job(
         if let Ok(Some(cached)) = idem_get(&state.db, principal.project_id, k, &dedup_sha).await {
             let v: CreateStudioJobResp = serde_json::from_value(cached).unwrap_or_else(|_| CreateStudioJobResp {
                 job_id: Uuid::nil(), status: "unknown".into(),
-                estimate: StudioEstimate { wu_estimate: 0.0, price_usd: None }
+                estimate: StudioEstimate { wu_estimate: 0.0, price_usd: Some(0.0) }
             });
             return Ok(Json(v));
         }
     }
 
     let wu = estimate_wu(&spec);
+    let price = wu * crate::pricing::usd_per_wu();
     let job_id = Uuid::now_v7();
 
     // Insert job row (queued)
@@ -152,7 +154,7 @@ pub async fn create_job(
                             request_sha256: request_sha,
                             response_sha256: response_sha,
                         };
-                        let bill = BillingFields { price_usd: None, wu: Some(wu) };
+                        let bill = BillingFields { price_usd: Some(price), wu: Some(wu) };
 
                         if let Err(e) = insert_signed_receipt_billed(&db, &signed, &body, &extras, &bill).await {
                             error!(error=?e, "studio receipt insert failed");
@@ -170,7 +172,7 @@ pub async fn create_job(
     let resp = CreateStudioJobResp {
         job_id,
         status: "PENDING".into(),
-        estimate: StudioEstimate { wu_estimate: wu, price_usd: None },
+        estimate: StudioEstimate { wu_estimate: wu, price_usd: Some(price) },
     };
 
     // Notify connected providers over WebSocket (hybrid push/pull)

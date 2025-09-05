@@ -1,14 +1,24 @@
 // app/studio/faq/page.tsx
 import Breadcrumbs from "@/app/components/Breadcrumbs";
+import { usdPerWu } from "@/lib/pricing";
+import type { ReactNode } from "react";
 
-const FAQ: Array<{ q: string; a: string }> = [
+const USD_PER_WU = usdPerWu();
+
+const FAQ: Array<{ q: string; a: ReactNode }> = [
   {
     q: "Do I need an account to try Studio?",
-    a: "Not yet. This is a public preview; rendering is disabled until backend is wired. The UI here shows how it will work.",
+    a: "Not yet. This is a public preview; you can see cost estimates without signing in.",
   },
   {
     q: "How are credits calculated?",
-    a: "Each preset has a rough credit estimate based on resolution and steps. Live pricing and per-region factors connect later.",
+    a: (
+      <>
+        Each request returns a <code>wu_estimate</code> and
+        <code>price_usd</code>. The latter is computed as
+        <code>wu_estimate × {USD_PER_WU.toFixed(4)}</code> USD.
+      </>
+    ),
   },
   {
     q: "Which file types are supported?",

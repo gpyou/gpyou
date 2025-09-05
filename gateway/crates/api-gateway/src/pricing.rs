@@ -17,6 +17,10 @@ pub fn wu_rate() -> f64 {
     pricing_spec::wu_rate()
 }
 
+pub fn usd_per_wu() -> f64 {
+    pricing_spec::usd_per_wu()
+}
+
 async fn cached_pricing_for_model(db: &Db, cache: &RedisPool, model: &str) -> Option<ModelPricing> {
     let key = format!("pricing_model:{}", model.to_lowercase());
 

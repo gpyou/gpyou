@@ -45,3 +45,8 @@ pub fn for_model(model: &str) -> ModelPricing {
 pub fn wu_rate() -> f64 {
     SPEC.wu_rate
 }
+
+/// USD cost of one work unit (WU)
+pub fn usd_per_wu() -> f64 {
+    SPEC.wu_rate
+}
