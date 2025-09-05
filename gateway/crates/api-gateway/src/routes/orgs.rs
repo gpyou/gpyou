@@ -4,7 +4,7 @@ use sqlx::Row;
 use uuid::Uuid;
 
 use super::AppState;
-use crate::errors::ApiError;
+use crate::{auth::SessionAuth, errors::ApiError};
 
 #[derive(Serialize)]
 pub struct OrgSsoConfig {
@@ -25,10 +25,29 @@ pub struct OrgSsoConfigPayload {
     pub scim_secret: Option<String>,
 }
 
+async fn require_org_admin(state: &AppState, org_id: Uuid, user_id: Uuid) -> Result<(), ApiError> {
+    // Only allow organization admins/owners to manage SSO settings
+    let role: Option<String> = sqlx::query_scalar(
+        "SELECT role FROM org_memberships WHERE org_id=$1 AND user_id=$2",
+    )
+    .bind(org_id)
+    .bind(user_id)
+    .fetch_optional(&state.db)
+    .await
+    .map_err(|e| ApiError::Anyhow(e.into()))?;
+
+    match role.as_deref() {
+        Some("admin") | Some("owner") => Ok(()),
+        _ => Err(ApiError::Forbidden),
+    }
+}
+
 pub async fn get_sso_config(
     State(state): State<AppState>,
+    SessionAuth(sess): SessionAuth,
     Path(id): Path<Uuid>,
 ) -> Result<Json<Option<OrgSsoConfig>>, ApiError> {
+    require_org_admin(&state, id, sess.user_id).await?;
     let row = sqlx::query(
         "SELECT issuer, client_id, domain, scim_url, scim_secret FROM org_sso_configs WHERE org_id=$1",
     )
@@ -49,9 +68,11 @@ pub async fn get_sso_config(
 
 pub async fn set_sso_config(
     State(state): State<AppState>,
+    SessionAuth(sess): SessionAuth,
     Path(id): Path<Uuid>,
     Json(payload): Json<OrgSsoConfigPayload>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    require_org_admin(&state, id, sess.user_id).await?;
     sqlx::query(
         "INSERT INTO org_sso_configs (org_id, issuer, client_id, client_secret, domain, scim_url, scim_secret) VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT (org_id) DO UPDATE SET issuer=EXCLUDED.issuer, client_id=EXCLUDED.client_id, client_secret=EXCLUDED.client_secret, domain=EXCLUDED.domain, scim_url=EXCLUDED.scim_url, scim_secret=EXCLUDED.scim_secret",
     )
