@@ -12,6 +12,9 @@ pub struct Config {
     pub hmac_active_kid: String,
     pub comfy_direct_url: Option<String>,
     pub dev_override_provider_key: Option<String>,
+    // Whether to mark session cookies as Secure (HTTPS only)
+    #[serde(default = "default_cookie_secure")]
+    pub cookie_secure: bool,
     // Optional list of Relay/Scheduler base URLs (http://host:9090)
     #[serde(default, deserialize_with = "deserialize_urls")]
     pub scheduler_base_urls: Vec<String>,
@@ -53,6 +56,7 @@ impl Config {
 fn default_rate_limit_namespace() -> String { "rl".to_string() }
 fn default_rate_limit_refill() -> u64 { 1 }
 fn default_rate_limit_burst() -> u64 { 60 }
+fn default_cookie_secure() -> bool { true }
 
 fn deserialize_urls<'de, D>(deserializer: D) -> Result<Vec<String>, D::Error>
 where

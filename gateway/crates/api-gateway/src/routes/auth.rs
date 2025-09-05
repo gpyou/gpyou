@@ -80,11 +80,12 @@ pub async fn register(
     // Registration does not imply MFA; start with mfa_passed = false
     let token = create_session(&state, user_id, false).await?;
     let mut headers = HeaderMap::new();
+    let secure_suffix = if state.cfg.cookie_secure { "; Secure" } else { "" };
     headers.insert(
         header::SET_COOKIE,
         format!(
-            "session={}; Max-Age={}; HttpOnly; Path=/; SameSite=Lax; Secure",
-            token, SESSION_TTL_SECS
+            "session={}; Max-Age={}; HttpOnly; Path=/; SameSite=Lax{}",
+            token, SESSION_TTL_SECS, secure_suffix
         )
         .parse()
         .unwrap(),
@@ -119,11 +120,12 @@ pub async fn login(
     // Password login alone does not satisfy MFA
     let token = create_session(&state, user_id, false).await?;
     let mut headers = HeaderMap::new();
+    let secure_suffix = if state.cfg.cookie_secure { "; Secure" } else { "" };
     headers.insert(
         header::SET_COOKIE,
         format!(
-            "session={}; Max-Age={}; HttpOnly; Path=/; SameSite=Lax; Secure",
-            token, SESSION_TTL_SECS
+            "session={}; Max-Age={}; HttpOnly; Path=/; SameSite=Lax{}",
+            token, SESSION_TTL_SECS, secure_suffix
         )
         .parse()
         .unwrap(),
@@ -157,9 +159,10 @@ pub async fn logout(
     }
 
     let mut out = HeaderMap::new();
+    let secure_suffix = if state.cfg.cookie_secure { "; Secure" } else { "" };
     out.insert(
         header::SET_COOKIE,
-        "session=; Max-Age=0; Path=/; HttpOnly; SameSite=Lax; Secure"
+        format!("session=; Max-Age=0; Path=/; HttpOnly; SameSite=Lax{}", secure_suffix)
             .parse()
             .unwrap(),
     );
@@ -285,11 +288,12 @@ pub async fn passkey_verify(
     // Passkey verification is a strong factor; mark session as MFA-passed
     let token = create_session(&state, user_id, true).await?;
     let mut headers = HeaderMap::new();
+    let secure_suffix = if state.cfg.cookie_secure { "; Secure" } else { "" };
     headers.insert(
         header::SET_COOKIE,
         format!(
-            "session={}; Max-Age={}; HttpOnly; Path=/; SameSite=Lax; Secure",
-            token, SESSION_TTL_SECS
+            "session={}; Max-Age={}; HttpOnly; Path=/; SameSite=Lax{}",
+            token, SESSION_TTL_SECS, secure_suffix
         )
         .parse()
         .unwrap(),
