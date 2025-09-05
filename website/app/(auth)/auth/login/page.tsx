@@ -9,6 +9,7 @@ import {
   useEffect,
   useMemo,
   useState,
+  useRef,
 } from "react";
 import Toast from "../../../components/Toast";
 
@@ -94,7 +95,7 @@ function LoginInner() {
     return base64;
   };
 
-  const signInWithPasskey = useCallback(async () => {
+  const signInWithPasskey = useCallback(async (conditional = false) => {
     try {
       setToast("");
       setState("loading");
@@ -123,7 +124,9 @@ function LoginInner() {
         })),
       };
 
-      const cred = (await navigator.credentials.get({ publicKey })) as PublicKeyCredential;
+      const cred = (await navigator.credentials.get(
+        conditional ? { publicKey, mediation: "conditional" as any } : { publicKey }
+      )) as PublicKeyCredential;
 
       // mock server verification
       await new Promise((r) => setTimeout(r, 600));
@@ -135,16 +138,20 @@ function LoginInner() {
     }
   }, [next]);
 
+  const autoSignInTried = useRef(false);
   useEffect(() => {
-    if (method !== "passkey") return;
+    if (method !== "passkey" || autoSignInTried.current) return;
     if (
       typeof window !== "undefined" &&
       window.PublicKeyCredential &&
-      PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable
+      "isConditionalMediationAvailable" in PublicKeyCredential
     ) {
-      PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable()
+      PublicKeyCredential.isConditionalMediationAvailable()
         .then((available) => {
-          if (available) signInWithPasskey();
+          if (available) {
+            autoSignInTried.current = true;
+            signInWithPasskey(true);
+          }
         })
         .catch(() => {
           /* ignore */
@@ -199,7 +206,7 @@ function LoginInner() {
             <div className="mt-4 space-y-4">
               {method === "passkey" && (
                 <button
-                  onClick={signInWithPasskey}
+                  onClick={() => signInWithPasskey()}
                   className="w-full rounded-lg border border-neutral-800 bg-neutral-950 px-3 py-2 text-sm hover:border-neutral-700"
                 >
                   Use passkey
