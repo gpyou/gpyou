@@ -1,20 +1,23 @@
 // crates/api-gateway/src/routes/mod.rs
-use axum::{routing::{get, post}, Router};
+use axum::{
+    routing::{get, post},
+    Router,
+};
 
-use crate::{config::Config, db::Db, redis::RedisPool};
 use crate::ws::ProviderHub;
+use crate::{config::Config, db::Db, redis::RedisPool};
 
+pub mod admin;
+pub mod billing;
 pub mod chat;
 pub mod embeddings;
-pub mod models;
 pub mod health;
-pub mod billing;
-pub mod usage;
-pub mod admin;
-pub mod studio;
-pub mod providers;
-pub mod well_known;
 pub mod llm;
+pub mod models;
+pub mod providers;
+pub mod studio;
+pub mod usage;
+pub mod well_known;
 
 #[derive(Clone)]
 pub struct AppState {
@@ -37,7 +40,10 @@ pub fn routes() -> Router<AppState> {
         .route("/health", get(health::healthz))
         // Billing / Estimates
         .route("/v1/billing/estimate/chat", post(billing::estimate_chat))
-        .route("/v1/billing/estimate/embeddings", post(billing::estimate_embeddings))
+        .route(
+            "/v1/billing/estimate/embeddings",
+            post(billing::estimate_embeddings),
+        )
         .route("/v1/billing/estimate/studio", post(studio::estimate_studio))
         // Usage (for dashboard charts)
         .route("/v1/usage/daily", get(usage::daily))
@@ -48,13 +54,26 @@ pub fn routes() -> Router<AppState> {
         .route("/v1/llm/jobs/{id}", get(llm::job_status))
         .route("/v1/llm/jobs/{id}/events", get(llm::job_events))
         .route("/v1/llm/jobs/{id}/start", post(providers::llm_job_start))
-        // Admin (key management)
-        .route("/v1/api-keys", get(admin::list_api_keys).post(admin::create_api_key))
+        // Admin (key management + pricing)
+        .route(
+            "/v1/api-keys",
+            get(admin::list_api_keys).post(admin::create_api_key),
+        )
+        .route("/v1/admin/pricing", post(admin::upsert_pricing_model))
         // Providers (heartbeat + lease lifecycle)
         .route("/v1/providers/heartbeat", post(providers::heartbeat))
         .route("/v1/providers/ws", get(providers::ws_upgrade))
-        .route("/v1/studio/leases/{lease_id}/progress", post(providers::lease_progress))
-        .route("/v1/studio/leases/{lease_id}/complete", post(providers::lease_complete))
+        .route(
+            "/v1/studio/leases/{lease_id}/progress",
+            post(providers::lease_progress),
+        )
+        .route(
+            "/v1/studio/leases/{lease_id}/complete",
+            post(providers::lease_complete),
+        )
         // Well-known signer registry
-        .route("/.well-known/gpy-signers.json", get(well_known::gpy_signers))
+        .route(
+            "/.well-known/gpy-signers.json",
+            get(well_known::gpy_signers),
+        )
 }

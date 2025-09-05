@@ -3,8 +3,10 @@ use axum::{extract::State, Json};
 use serde::Serialize;
 
 use super::AppState;
-use crate::{auth::ApiAuth, errors::ApiError, pricing::price_and_wu, tokenization::count_prompt_tokens};
 use crate::types::openai::{ChatCompletionRequest, EmbeddingsRequest};
+use crate::{
+    auth::ApiAuth, errors::ApiError, pricing::price_and_wu, tokenization::count_prompt_tokens,
+};
 
 #[derive(Serialize)]
 pub struct EstimateResp {
@@ -17,7 +19,7 @@ pub struct EstimateResp {
 }
 
 pub async fn estimate_chat(
-    State(_state): State<AppState>,
+    State(state): State<AppState>,
     ApiAuth(_p): ApiAuth,
     Json(payload): Json<ChatCompletionRequest>,
 ) -> Result<Json<EstimateResp>, ApiError> {
@@ -29,7 +31,7 @@ pub async fn estimate_chat(
         .join("\n");
     let pt = count_prompt_tokens(&payload.model, &prompt_text).unwrap_or(0) as i32;
     // output unknown → price/WU based solely on prompt for preview
-    let (price_usd, wu) = price_and_wu(&payload.model, pt, 0);
+    let (price_usd, wu) = price_and_wu(&state.db, &state.redis, &payload.model, pt, 0).await;
     Ok(Json(EstimateResp {
         model: payload.model,
         prompt_tokens: pt,
@@ -40,7 +42,7 @@ pub async fn estimate_chat(
 }
 
 pub async fn estimate_embeddings(
-    State(_state): State<AppState>,
+    State(state): State<AppState>,
     ApiAuth(_p): ApiAuth,
     Json(payload): Json<EmbeddingsRequest>,
 ) -> Result<Json<EstimateResp>, ApiError> {
@@ -48,8 +50,9 @@ pub async fn estimate_embeddings(
         serde_json::Value::String(s) => s.clone(),
         _ => payload.input.to_string(),
     };
-    let pt = crate::tokenization::count_prompt_tokens(&payload.model, &input_str).unwrap_or(0) as i32;
-    let (price_usd, wu) = price_and_wu(&payload.model, pt, 0);
+    let pt =
+        crate::tokenization::count_prompt_tokens(&payload.model, &input_str).unwrap_or(0) as i32;
+    let (price_usd, wu) = price_and_wu(&state.db, &state.redis, &payload.model, pt, 0).await;
     Ok(Json(EstimateResp {
         model: payload.model,
         prompt_tokens: pt,
@@ -58,5 +61,3 @@ pub async fn estimate_embeddings(
         wu,
     }))
 }
-
-
