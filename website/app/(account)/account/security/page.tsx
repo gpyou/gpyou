@@ -16,15 +16,33 @@ export default function AccountSecurityPage() {
   const [sessions, setSessions] = useState<Session[]>([]);
 
   useEffect(() => {
-    // TODO: GET /api/account/security
-    setPasskeys([
-      { id: "pk1", label: "Laptop Chrome", addedAt: "2025-07-10" },
-      { id: "pk2", label: "Phone", addedAt: "2025-08-03" },
-    ]);
-    setSessions([
-      { id: "s1", device: "Linux Chrome", ip: "203.0.113.10", lastSeen: new Date().toISOString(), current: true },
-      { id: "s2", device: "Android", ip: "203.0.113.42", lastSeen: new Date(Date.now() - 86400000).toISOString(), current: false },
-    ]);
+    type ApiPasskey = { id: string; label: string; added_at: string };
+    type ApiSession = {
+      id: string;
+      device: string;
+      ip: string;
+      last_seen: string;
+      current: boolean;
+    };
+
+    fetchJson<{ totp_enabled: boolean; passkeys: ApiPasskey[]; sessions: ApiSession[] }>(
+      "/api/account/security"
+    ).then(({ ok, data }) => {
+      if (!ok || !data) return;
+      setTotpEnabled(data.totp_enabled);
+      setPasskeys(
+        data.passkeys.map((p) => ({ id: p.id, label: p.label, addedAt: p.added_at }))
+      );
+      setSessions(
+        data.sessions.map((s) => ({
+          id: s.id,
+          device: s.device,
+          ip: s.ip,
+          lastSeen: s.last_seen,
+          current: s.current,
+        }))
+      );
+    });
   }, []);
 
   async function enableTotp() {
@@ -153,13 +171,15 @@ export default function AccountSecurityPage() {
   }
 
   function revokeSession(id: string) {
-    // TODO: POST /api/account/security/sessions/:id/revoke
-    setSessions((s) => s.filter((x) => x.id !== id));
+    fetchJson(`/api/account/security/sessions/${id}/revoke`, { method: "POST" }).then((res) => {
+      if (res.ok) setSessions((s) => s.filter((x) => x.id !== id));
+    });
   }
 
   function revokeOthers() {
-    // TODO: POST /api/account/security/sessions/revoke-others
-    setSessions((s) => s.filter((x) => x.current));
+    fetchJson("/api/account/security/sessions/revoke-others", { method: "POST" }).then((res) => {
+      if (res.ok) setSessions((s) => s.filter((x) => x.current));
+    });
   }
 
   return (
