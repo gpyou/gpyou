@@ -5,18 +5,21 @@ use axum::{
 };
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
+use chrono::{DateTime, Utc};
+use data_encoding::BASE32_NOPAD;
+use hmac::{Hmac, Mac};
 use password_hash::rand_core::{OsRng, RngCore};
 use redis::AsyncCommands;
 use serde::{Deserialize, Serialize};
+use sha1::Sha1;
 use sqlx::Row;
 use uuid::Uuid;
-use chrono::Utc;
-use data_encoding::BASE32_NOPAD;
-use hmac::{Hmac, Mac};
-use sha1::Sha1;
 
 use super::AppState;
-use crate::{auth::{SessionAuth, Mfa}, errors::ApiError};
+use crate::{
+    auth::{session::hash_session_token, Mfa, SessionAuth},
+    errors::ApiError,
+};
 
 #[derive(Serialize)]
 pub struct RegisterOptionsResponse {
@@ -159,14 +162,15 @@ fn verify_totp(secret: &str, code: &str) -> bool {
     false
 }
 
-async fn mark_session_mfa(state: &AppState, token: &str, user_id: Uuid) {
+async fn mark_session_mfa(state: &AppState, token: &str, user_id: Uuid, session_id: Uuid) {
+    let token_hash = hash_session_token(token);
     let _ = sqlx::query("UPDATE sessions SET mfa_verified_at=now() WHERE session_token=$1")
-        .bind(token)
+        .bind(&token_hash)
         .execute(&state.db)
         .await;
     if let Ok(mut conn) = state.redis.get().await {
-        let key = format!("session:{token}");
-        let val = format!("{}:{}", user_id, 1);
+        let key = format!("session:{token_hash}");
+        let val = format!("{}:{}:{}", user_id, 1, session_id);
         if let Ok(ttl) = conn.ttl::<_, i64>(&key).await {
             if ttl > 0 {
                 let _: Result<(), _> = conn.set_ex(&key, val, ttl as u64).await;
@@ -210,7 +214,10 @@ pub async fn totp_setup(
         .await
         .map_err(|e| ApiError::Anyhow(e.into()))?;
     let email: String = row.get("email");
-    let uri = format!("otpauth://totp/GPYou:{}?secret={}&issuer=GPYou", email, secret);
+    let uri = format!(
+        "otpauth://totp/GPYou:{}?secret={}&issuer=GPYou",
+        email, secret
+    );
 
     Ok(Json(TotpSetupResponse { secret, uri }))
 }
@@ -251,18 +258,17 @@ pub async fn totp_confirm(
         .get(header::COOKIE)
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
-    if let Some(token) = cookie
-        .split(';')
-        .find_map(|s| {
-            let s = s.trim();
-            s.strip_prefix("session=")
-        })
-    {
-        mark_session_mfa(&state, token, sess.user_id).await;
+    if let Some(token) = cookie.split(';').find_map(|s| {
+        let s = s.trim();
+        s.strip_prefix("session=")
+    }) {
+        mark_session_mfa(&state, token, sess.user_id, sess.id).await;
     }
 
     let codes: Vec<String> = row.get("backup_codes");
-    Ok(Json(TotpConfirmResponse { backup_codes: codes }))
+    Ok(Json(TotpConfirmResponse {
+        backup_codes: codes,
+    }))
 }
 
 pub async fn totp_disable(
@@ -275,5 +281,87 @@ pub async fn totp_disable(
         .execute(&state.db)
         .await
         .map_err(|e| ApiError::Anyhow(e.into()))?;
+    Ok(Json(serde_json::json!({"status": "ok"})))
+}
+
+#[derive(Serialize)]
+pub struct SessionInfo {
+    pub id: Uuid,
+    pub created_at: DateTime<Utc>,
+    pub expires_at: DateTime<Utc>,
+    pub current: bool,
+    pub mfa_verified_at: Option<DateTime<Utc>>,
+}
+
+pub async fn list_sessions(
+    State(state): State<AppState>,
+    SessionAuth(sess): SessionAuth,
+) -> Result<Json<Vec<SessionInfo>>, ApiError> {
+    let rows = sqlx::query(
+        "SELECT id, created_at, expires_at, mfa_verified_at FROM sessions WHERE user_id=$1 ORDER BY created_at DESC",
+    )
+    .bind(sess.user_id)
+    .fetch_all(&state.db)
+    .await
+    .map_err(|e| ApiError::Anyhow(e.into()))?;
+    let sessions = rows
+        .into_iter()
+        .map(|row| {
+            let id: Uuid = row.get("id");
+            let created_at: DateTime<Utc> = row.get("created_at");
+            let expires_at: DateTime<Utc> = row.get("expires_at");
+            let mfa_verified_at: Option<DateTime<Utc>> = row.get("mfa_verified_at");
+            SessionInfo {
+                id,
+                created_at,
+                expires_at,
+                current: id == sess.id,
+                mfa_verified_at,
+            }
+        })
+        .collect();
+    Ok(Json(sessions))
+}
+
+pub async fn revoke_session(
+    State(state): State<AppState>,
+    SessionAuth(sess): SessionAuth,
+    Path(id): Path<Uuid>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let row =
+        sqlx::query("DELETE FROM sessions WHERE id=$1 AND user_id=$2 RETURNING session_token")
+            .bind(id)
+            .bind(sess.user_id)
+            .fetch_optional(&state.db)
+            .await
+            .map_err(|e| ApiError::Anyhow(e.into()))?;
+    if let Some(row) = row {
+        let token_hash: String = row.get("session_token");
+        if let Ok(mut conn) = state.redis.get().await {
+            let key = format!("session:{token_hash}");
+            let _: Result<(), _> = conn.del(&key).await;
+        }
+    }
+    Ok(Json(serde_json::json!({"status": "ok"})))
+}
+
+pub async fn revoke_other_sessions(
+    State(state): State<AppState>,
+    SessionAuth(sess): SessionAuth,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let rows =
+        sqlx::query("DELETE FROM sessions WHERE user_id=$1 AND id<>$2 RETURNING session_token")
+            .bind(sess.user_id)
+            .bind(sess.id)
+            .fetch_all(&state.db)
+            .await
+            .map_err(|e| ApiError::Anyhow(e.into()))?;
+    if let Ok(mut conn) = state.redis.get().await {
+        for row in rows {
+            let token_hash: String = row.get("session_token");
+            let key = format!("session:{token_hash}");
+            let _: Result<(), _> = conn.del(&key).await;
+        }
+    }
     Ok(Json(serde_json::json!({"status": "ok"})))
 }
