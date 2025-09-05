@@ -69,17 +69,47 @@ pub async fn price_and_wu(
     model: &str,
     prompt_tokens: i32,
     output_tokens: i32,
-) -> (Option<f64>, Option<f64>) {
+    region: Option<&str>,
+    queue_depth: Option<i32>,
+) -> (Option<f64>, Option<f64>, f64) {
     let p = cached_pricing_for_model(db, cache, model)
         .await
         .unwrap_or_else(|| for_model(model));
     let pt = prompt_tokens.max(0) as f64 / 1000.0;
     let ot = output_tokens.max(0) as f64 / 1000.0;
 
-    let price = pt * p.usd_per_1k_prompt + ot * p.usd_per_1k_output;
+    let base_price = pt * p.usd_per_1k_prompt + ot * p.usd_per_1k_output;
     let wu = pt * p.wu_per_1k_prompt + ot * p.wu_per_1k_output;
+
+    let mut multiplier = 1.0;
+    if let Some(r) = region {
+        if let Ok(Some(m)) = sqlx::query_scalar::<_, f64>(
+            "SELECT multiplier FROM pricing_adjustments WHERE region = $1 AND expires_at > now() ORDER BY expires_at DESC LIMIT 1"
+        )
+        .bind(r)
+        .fetch_optional(db)
+        .await
+        {
+            multiplier = m;
+        }
+    }
+    if (multiplier - 1.0_f64).abs() < f64::EPSILON {
+        if let Some(qd) = queue_depth {
+            if let Ok(Some(m)) = sqlx::query_scalar::<_, f64>(
+                "SELECT multiplier FROM pricing_adjustments WHERE queue_depth <= $1 AND expires_at > now() ORDER BY queue_depth DESC LIMIT 1"
+            )
+            .bind(qd)
+            .fetch_optional(db)
+            .await
+            {
+                multiplier = m;
+            }
+        }
+    }
+
+    let price = base_price * multiplier;
 
     // round to micro-dollars / micro-WU
     let r = |x: f64| (x * 1_000_000.0).round() / 1_000_000.0;
-    (Some(r(price)), Some(r(wu)))
+    (Some(r(price)), Some(r(wu)), multiplier)
 }

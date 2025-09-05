@@ -43,6 +43,7 @@ pub struct ReceiptExtras<'a> {
 pub struct BillingFields {
     pub price_usd: Option<f64>,
     pub wu: Option<f64>,
+    pub multiplier: f64,
 }
 
 /// Decode URL-safe base64 (no padding), returning a recoverable error on failure.
@@ -156,7 +157,7 @@ pub async fn insert_signed_receipt(
     body: &UsageReceiptBody<'_>,
     extras: &ReceiptExtras<'_>,
 ) -> Result<()> {
-    insert_signed_receipt_billed(db, signed, body, extras, &BillingFields { price_usd: None, wu: None }).await
+    insert_signed_receipt_billed(db, signed, body, extras, &BillingFields { price_usd: None, wu: None, multiplier: 1.0 }).await
 }
 
 /// Insert a signed receipt with optional price_usd and wu filled.
@@ -175,9 +176,9 @@ pub async fn insert_signed_receipt_billed(
             body_keccak256, eip712_kid, eip712_sig, eip712_signer,
             endpoint, request_id, input_bytes, output_bytes, status_code,
             request_sha256, response_sha256,
-            price_usd, wu
+            price_usd, wu, multiplier
         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,
-                  $14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26)
+                  $14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27)
         "#,
     )
     .bind(body.id)
@@ -206,6 +207,7 @@ pub async fn insert_signed_receipt_billed(
     .bind(&extras.response_sha256)
     .bind(bill.price_usd)
     .bind(bill.wu)
+    .bind(bill.multiplier)
     .execute(db)
     .await?;
     Ok(())

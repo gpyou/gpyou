@@ -154,7 +154,7 @@ pub async fn create_job(
                             request_sha256: request_sha,
                             response_sha256: response_sha,
                         };
-                        let bill = BillingFields { price_usd: Some(price), wu: Some(wu) };
+                        let bill = BillingFields { price_usd: Some(price), wu: Some(wu), multiplier: 1.0 };
 
                         if let Err(e) = insert_signed_receipt_billed(&db, &signed, &body, &extras, &bill).await {
                             error!(error=?e, "studio receipt insert failed");

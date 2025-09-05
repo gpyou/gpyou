@@ -20,6 +20,7 @@ pub struct Heartbeat {
     pub comfy_base_url: Option<String>,
     pub capacity: Capacity,
     pub supports: Supports,
+    pub min_multiplier: Option<f64>,
 }
 
 #[derive(Deserialize)]
@@ -54,8 +55,8 @@ pub async fn heartbeat(
     // upsert providers row
     sqlx::query(
         r#"
-        INSERT INTO providers (id, name, comfy_base_url, capabilities, last_seen_at, max_parallel, in_use)
-        VALUES ($1, $2, $3, $4, now(), $5, $6)
+        INSERT INTO providers (id, name, comfy_base_url, capabilities, last_seen_at, max_parallel, in_use, min_multiplier)
+        VALUES ($1, $2, $3, $4, now(), $5, $6, $7)
         ON CONFLICT (id)
         DO UPDATE SET
           name = COALESCE($2, providers.name),
@@ -63,7 +64,8 @@ pub async fn heartbeat(
           capabilities = $4,
           last_seen_at = now(),
           max_parallel = $5,
-          in_use = $6
+          in_use = $6,
+          min_multiplier = COALESCE($7, providers.min_multiplier)
         "#,
     )
     .bind(p.provider_id)
@@ -72,6 +74,7 @@ pub async fn heartbeat(
     .bind(serde_json::json!({"version": hb.version, "supports": hb.supports}))
     .bind(hb.capacity.max_parallel.max(0))
     .bind(hb.capacity.in_use.max(0))
+    .bind(hb.min_multiplier)
     .execute(&state.db)
     .await
     .map_err(|e| ApiError::Anyhow(e.into()))?;
@@ -291,7 +294,7 @@ pub async fn lease_complete(
                 request_sha256: request_sha,
                 response_sha256: response_sha,
             };
-            let bill = crate::receipts::BillingFields { price_usd: None, wu: Some(wu_final) };
+            let bill = crate::receipts::BillingFields { price_usd: None, wu: Some(wu_final), multiplier: 1.0 };
 
             if let Err(e) = crate::receipts::insert_signed_receipt_billed(&state.db, &signed, &body, &extras, &bill).await {
                 error!(error=?e, "studio receipt insert failed");
