@@ -16,8 +16,6 @@ function LoginInner() {
   const [state, setState] = useState<LoginState>("idle");
   const [error, setError] = useState<string>("");
 
-  const [showOtherOptions, setShowOtherOptions] = useState<boolean>(false);
-
   const next = useMemo(() => sp.get("next") ?? "/provider", [sp]);
 
   useEffect(() => {
@@ -32,10 +30,12 @@ function LoginInner() {
     setError("");
     setState("loading");
     try {
-      // TODO: wire to your auth endpoint
-      // const res = await fetch("/api/auth/login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ email, password }) });
-      // if (!res.ok) throw new Error(await res.text());
-      await new Promise((r) => setTimeout(r, 600)); // mock
+      const res = await fetch("/api/auth/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email, password }),
+      });
+      if (!res.ok) throw new Error(await res.text());
       router.replace(next);
     } catch (err) {
       setError((err as Error).message || "Sign in failed.");
@@ -122,8 +122,29 @@ function LoginInner() {
     }
   }, [next]);
 
+  useEffect(() => {
+    if (
+      typeof window !== "undefined" &&
+      window.PublicKeyCredential &&
+      PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable
+    ) {
+      PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable()
+        .then((available) => {
+          if (available) signInWithPasskey();
+        })
+        .catch(() => {
+          /* ignore */
+        });
+    }
+  }, [signInWithPasskey]);
+
   // ---- Magic link ----
-  const goMagic = () => router.push(`/auth/magic-link?email=${encodeURIComponent(email)}`);
+  const goMagic = () =>
+    router.push(
+      `/auth/magic-link?next=${encodeURIComponent(next)}${
+        email ? `&email=${encodeURIComponent(email)}` : ""
+      }`
+    );
 
   // ---- SSO ----
   const sso = (provider: SsoProvider) => {
@@ -140,6 +161,43 @@ function LoginInner() {
             <p className="mt-1 text-sm text-neutral-400">
               Welcome back. Choose your preferred method — email & password is the default.
             </p>
+
+            <div className="mt-6 space-y-3">
+              <button
+                onClick={signInWithPasskey}
+                className="w-full rounded-lg border border-neutral-800 bg-neutral-950 px-3 py-2 text-sm hover:border-neutral-700"
+              >
+                Use passkey
+              </button>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <button
+                  onClick={() => sso("google")}
+                  className="rounded-lg border border-neutral-800 bg-neutral-950 px-3 py-2 text-sm hover:border-neutral-700"
+                >
+                  Google
+                </button>
+                <button
+                  onClick={() => sso("github")}
+                  className="rounded-lg border border-neutral-800 bg-neutral-950 px-3 py-2 text-sm hover:border-neutral-700"
+                >
+                  GitHub
+                </button>
+                <button
+                  onClick={() => sso("microsoft")}
+                  className="rounded-lg border border-neutral-800 bg-neutral-950 px-3 py-2 text-sm hover:border-neutral-700"
+                >
+                  Microsoft
+                </button>
+              </div>
+
+              <button
+                onClick={goMagic}
+                className="w-full rounded-lg border border-neutral-800 bg-neutral-950 px-3 py-2 text-sm hover:border-neutral-700"
+              >
+                Send magic link
+              </button>
+            </div>
 
             <form className="mt-6 space-y-4" onSubmit={onSubmit}>
               <div>
@@ -176,40 +234,12 @@ function LoginInner() {
                 {state === "loading" ? "Signing in…" : "Sign in"}
               </button>
 
-              <div className="flex items-center justify-between text-xs text-neutral-400">
-                <button type="button" onClick={goMagic} className="hover:text-neutral-200">Use magic link</button>
-                <Link className="hover:text-neutral-200" href="/auth/register">Create account</Link>
+              <div className="flex items-center justify-end text-xs text-neutral-400">
+                <Link className="hover:text-neutral-200" href="/auth/register">
+                  Create account
+                </Link>
               </div>
             </form>
-
-            {/* Other sign-in options */}
-            <div className="mt-6">
-              <button
-                onClick={() => setShowOtherOptions((s) => !s)}
-                className="w-full rounded-lg border border-neutral-800 bg-neutral-950 px-3 py-2 text-sm text-neutral-300 hover:border-neutral-700"
-                aria-expanded={showOtherOptions}
-                aria-controls="other-options"
-              >
-                {showOtherOptions ? "Hide other options" : "Other sign-in options"}
-              </button>
-
-              {showOtherOptions && (
-                <div id="other-options" className="mt-4 space-y-3">
-                  <button
-                    onClick={signInWithPasskey}
-                    className="w-full rounded-lg border border-neutral-800 bg-neutral-950 px-3 py-2 text-sm hover:border-neutral-700"
-                  >
-                    Use passkey
-                  </button>
-
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                    <button onClick={() => sso("google")} className="rounded-lg border border-neutral-800 bg-neutral-950 px-3 py-2 text-sm hover:border-neutral-700">Google</button>
-                    <button onClick={() => sso("github")} className="rounded-lg border border-neutral-800 bg-neutral-950 px-3 py-2 text-sm hover:border-neutral-700">GitHub</button>
-                    <button onClick={() => sso("microsoft")} className="rounded-lg border border-neutral-800 bg-neutral-950 px-3 py-2 text-sm hover:border-neutral-700">Microsoft</button>
-                  </div>
-                </div>
-              )}
-            </div>
 
             <p className="mt-6 text-center text-xs text-neutral-500">
               Protected by passkeys, WebAuthn, TOTP MFA & SSO.
