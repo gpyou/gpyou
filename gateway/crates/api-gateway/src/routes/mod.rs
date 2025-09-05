@@ -36,6 +36,8 @@ pub fn routes() -> Router<AppState> {
         // User authentication
         .route("/api/auth/register", post(auth::register))
         .route("/api/auth/login", post(auth::login))
+        .route("/api/auth/magic-link", post(auth::magic_link_send))
+        .route("/api/auth/magic-link/verify", post(auth::magic_link_verify))
         .route("/api/auth/logout", post(auth::logout))
         .route("/api/auth/me", get(auth::me))
         .route("/api/auth/passkey/challenge", get(auth::passkey_challenge))
