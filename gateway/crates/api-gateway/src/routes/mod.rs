@@ -104,6 +104,11 @@ pub fn routes() -> Router<AppState> {
             "/api/orgs/{id}/sso",
             get(orgs::get_sso_config).post(orgs::set_sso_config),
         )
+        .route("/api/orgs/{id}/sso/domains", post(orgs::add_sso_domain))
+        .route(
+            "/api/orgs/{org_id}/sso/domains/{id}",
+            delete(orgs::delete_sso_domain),
+        )
         // Studio
         .route("/v1/studio/jobs", post(studio::create_job))
         .route("/v1/studio/jobs/{id}", get(studio::job_status))
