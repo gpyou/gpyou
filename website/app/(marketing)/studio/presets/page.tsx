@@ -4,7 +4,7 @@
 import { useMemo, useState } from "react";
 import Breadcrumbs from "@/app/components/Breadcrumbs";
 import { STUDIO_PRESETS as PRESETS } from "../../studio/_presets";
-import { usdPerWu } from "@/lib/pricing";
+import { usePricingClient } from "@/lib/pricing.client";
 
 type Workload = "image" | "video";
 type Category =
@@ -23,6 +23,7 @@ const CATEGORIES: Category[] = [
 ];
 
 export default function StudioPresetsPage() {
+  const { usdPerWu, loading } = usePricingClient();
   const [activeCategory, setActiveCategory] = useState<Category | "All">("All");
   const [workload, setWorkload] = useState<Workload | "All">("All");
   const filtered = useMemo(() => {
@@ -78,7 +79,7 @@ export default function StudioPresetsPage() {
             ))}
           </div>
 
-          <p className="mt-4 text-xs text-neutral-500">Costs reflect {usdPerWu().toFixed(4)} USD per work unit.</p>
+          <p className="mt-4 text-xs text-neutral-500">Costs reflect {loading ? "…" : usdPerWu().toFixed(4)} USD per work unit.</p>
         </div>
       </section>
     </main>

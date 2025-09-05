@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { forModel } from "@/lib/pricing";
+import { usePricingClient } from "@/lib/pricing.client";
 
 type TierKey = "Nano" | "Small" | "Large";
 
@@ -13,16 +13,7 @@ const BRAND = {
 };
 
 // Launch pricing — pay-as-you-go, no subscriptions
-function tierRates(name: TierKey) {
-  const p = forModel(name.toLowerCase());
-  return { inUSDper1M: p.usd_per_1k_prompt * 1000, outUSDper1M: p.usd_per_1k_output * 1000 };
-}
-
-const PRICE: Record<TierKey, { inUSDper1M: number; outUSDper1M: number; tagline: string; badge?: string }> = {
-  Nano:  { ...tierRates("Nano"),  tagline: "Great quality for everyday chat & code", badge: "Best for most" },
-  Small: { ...tierRates("Small"), tagline: "More headroom for bigger tasks",          badge: "Most popular" },
-  Large: { ...tierRates("Large"), tagline: "High-quality answers for demanding teams" },
-};
+type TierRates = { inUSDper1M: number; outUSDper1M: number; tagline: string; badge?: string };
 
 // Friendly presets for reply length → approximate output tokens per message
 const LENGTHS = [
@@ -41,6 +32,7 @@ function normalizeTier(v: string | null): TierKey | null {
 }
 
 export default function PricingPage() {
+  const { loading, forModel } = usePricingClient();
   const [tier, setTier] = useState<TierKey>("Nano");
   const [messages, setMessages] = useState<number>(1000);
   const [lengthKey, setLengthKey] = useState<typeof LENGTHS[number]["key"]>("medium");
@@ -63,6 +55,24 @@ export default function PricingPage() {
   }, [tier]);
 
   const length = LENGTHS.find((l) => l.key === lengthKey)!;
+
+  const PRICE: Record<TierKey, TierRates> = useMemo(() => {
+    const mk = (name: TierKey): TierRates => {
+      const p = forModel(name.toLowerCase());
+      return {
+        inUSDper1M: p.usd_per_1k_prompt * 1000,
+        outUSDper1M: p.usd_per_1k_output * 1000,
+        tagline:
+          name === "Nano"
+            ? "Great quality for everyday chat & code"
+            : name === "Small"
+            ? "More headroom for bigger tasks"
+            : "High-quality answers for demanding teams",
+        badge: name === "Nano" ? "Best for most" : name === "Small" ? "Most popular" : undefined,
+      };
+    };
+    return { Nano: mk("Nano"), Small: mk("Small"), Large: mk("Large") } as const;
+  }, [forModel]);
 
   // Marketing-friendly estimator (no jargon)
   // Assume replies are ~75% of tokens (typical chat), so input ≈ output / 3.
@@ -122,7 +132,7 @@ export default function PricingPage() {
       {/* Tier cards */}
       <section className="px-6">
         <div className="mx-auto grid max-w-6xl gap-6 md:grid-cols-3">
-          {(
+          {!loading && (
             [
               ["Nano", PRICE.Nano.tagline] as const,
               ["Small", PRICE.Small.tagline] as const,

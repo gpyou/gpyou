@@ -3,9 +3,7 @@ import Breadcrumbs from "@/app/components/Breadcrumbs";
 import { usdPerWu } from "@/lib/pricing";
 import type { ReactNode } from "react";
 
-const USD_PER_WU = usdPerWu();
-
-const FAQ: Array<{ q: string; a: ReactNode }> = [
+const FAQ = (usdPerWu: number): Array<{ q: string; a: ReactNode }> => [
   {
     q: "Do I need an account to try Studio?",
     a: "Not yet. This is a public preview; you can see cost estimates without signing in.",
@@ -16,7 +14,7 @@ const FAQ: Array<{ q: string; a: ReactNode }> = [
       <>
         Each request returns a <code>wu_estimate</code> and
         <code>price_usd</code>. The latter is computed as
-        <code>wu_estimate × {USD_PER_WU.toFixed(4)}</code> USD.
+        <code>wu_estimate × {usdPerWu.toFixed(4)}</code> USD.
       </>
     ),
   },
@@ -34,7 +32,8 @@ const FAQ: Array<{ q: string; a: ReactNode }> = [
   },
 ];
 
-export default function StudioFAQPage() {
+export default async function StudioFAQPage() {
+  const USD_PER_WU = await usdPerWu();
   return (
     <main className="min-h-screen bg-neutral-950 text-neutral-100">
       <section className="px-6 py-12 md:py-16">
@@ -43,7 +42,7 @@ export default function StudioFAQPage() {
           <h1 className="mt-4 text-3xl font-semibold tracking-tight md:text-4xl">Studio FAQ</h1>
 
           <div className="mt-6 space-y-4">
-            {FAQ.map((item) => (
+            {FAQ(USD_PER_WU).map((item) => (
               <details key={item.q} className="rounded-2xl border border-neutral-800 bg-neutral-900/40 p-5">
                 <summary className="cursor-pointer text-base font-medium text-neutral-200">
                   {item.q}

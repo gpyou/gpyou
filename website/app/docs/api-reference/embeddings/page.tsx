@@ -1,8 +1,8 @@
 // app/docs/api-reference/embeddings/page.tsx
 import { forModel } from "@/lib/pricing";
 
-export default function EmbeddingsPage() {
-  const nano = forModel("nano");
+export default async function EmbeddingsPage() {
+  const nano = await forModel("nano");
   const unitPrices = {
     Cin: nano.usd_per_1k_prompt * 1000,
   };

@@ -1,7 +1,7 @@
 import { forModel } from "@/lib/pricing";
 
-export default function WebhooksPage() {
-  const small = forModel("small");
+export default async function WebhooksPage() {
+  const small = await forModel("small");
   const unitPrices = {
     Cin: small.usd_per_1k_prompt * 1000,
     Cout: small.usd_per_1k_output * 1000,

@@ -107,7 +107,7 @@ export default function PresetDetailPage({ params }: { params: Params }) {
                 </div>
               </div>
               <p className="mt-2 text-xs text-neutral-500">
-                Estimates use the API's <code>price_usd</code> field; regional pricing may adjust later.
+                Estimates use the API&apos;s <code>price_usd</code> field; regional pricing may adjust later.
               </p>
             </div>
 

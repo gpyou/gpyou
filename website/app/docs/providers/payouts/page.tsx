@@ -3,8 +3,8 @@
 import Link from "next/link";
 import { forModel } from "@/lib/pricing";
 
-export default function ProvidersPayoutsPage() {
-  const nano = forModel("nano");
+export default async function ProvidersPayoutsPage() {
+  const nano = await forModel("nano");
   const unitPrices = {
     Cin: nano.usd_per_1k_prompt * 1000,
     Cout: nano.usd_per_1k_output * 1000,

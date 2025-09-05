@@ -47,8 +47,8 @@ function Callout({
   );
 }
 
-export default function DocsGpyTokenPage() {
-  const nano = forModel("nano");
+export default async function DocsGpyTokenPage() {
+  const nano = await forModel("nano");
   const unitPrices = {
     Cin: nano.usd_per_1k_prompt * 1000,
     Cout: nano.usd_per_1k_output * 1000,

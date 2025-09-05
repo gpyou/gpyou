@@ -1,8 +1,8 @@
 // website/lib/pricing.ts
-// Load shared pricing specification for build-time usage.
+// Fetch shared pricing specification from the Gateway API at runtime
+// to keep a single source of truth.
 
-import fs from "fs";
-import path from "path";
+import { GATEWAY_BASE } from "@/lib/env";
 
 export interface ModelPricing {
   usd_per_1k_prompt: number;
@@ -20,11 +20,27 @@ interface PricingSpec {
   models: ModelEntry[];
 }
 
-const pricingPath = path.join(__dirname, "..", "..", "pricing", "pricing.json");
-const raw = fs.readFileSync(pricingPath, "utf8");
-const spec: PricingSpec = JSON.parse(raw);
+let cachedSpec: PricingSpec | null = null;
 
-export function forModel(model: string): ModelPricing {
+async function fetchSpec(): Promise<PricingSpec> {
+  if (cachedSpec) return cachedSpec;
+  const url = `${GATEWAY_BASE}/v1/pricing`;
+  try {
+    const res = await fetch(url, { cache: "force-cache", next: { revalidate: 300 } as any });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = (await res.json()) as PricingSpec;
+    cachedSpec = data;
+    return data;
+  } catch (_e) {
+    // Fallback for build/prerender when the gateway isn't reachable.
+    const data = (await import("./pricing.fallback.json")) as unknown as PricingSpec;
+    cachedSpec = data as unknown as PricingSpec;
+    return cachedSpec;
+  }
+}
+
+export async function forModel(model: string): Promise<ModelPricing> {
+  const spec = await fetchSpec();
   const m = model.toLowerCase();
   const entry =
     spec.models.find((me) => me.match.some((p) => m.includes(p))) ||
@@ -33,10 +49,32 @@ export function forModel(model: string): ModelPricing {
   return { usd_per_1k_prompt, usd_per_1k_output, wu_per_1k_prompt, wu_per_1k_output };
 }
 
-export function wuRate(): number {
+export async function wuRate(): Promise<number> {
+  const spec = await fetchSpec();
   return spec.wu_rate;
 }
 
-export function usdPerWu(): number {
+export async function usdPerWu(): Promise<number> {
+  const spec = await fetchSpec();
   return spec.wu_rate;
+}
+
+// Client hook for convenience in client components
+// (kept here to avoid an extra file and keep API discoverable)
+export function usePricingClient() {
+  // This hook is a no-op on the server.
+  // It lazy-loads the spec on the client and exposes helpers.
+  if (typeof window === "undefined") {
+    return {
+      loading: true,
+      error: null as Error | null,
+      spec: null as unknown as PricingSpec | null,
+      forModel: (_m: string) => null as unknown as ModelPricing,
+      usdPerWu: () => 0,
+    };
+  }
+  // Dynamically import the client hook implementation to avoid bundling React on the server.
+  throw new Error(
+    "usePricingClient() can only be used in client components. Add 'use client' and import from '@/lib/pricing.client'."
+  );
 }

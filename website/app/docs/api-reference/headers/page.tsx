@@ -1,7 +1,7 @@
 import { forModel } from "@/lib/pricing";
 
-export default function VramHeadersPage() {
-  const nano = forModel("nano");
+export default async function VramHeadersPage() {
+  const nano = await forModel("nano");
   const unitPrices = {
     Cin: nano.usd_per_1k_prompt * 1000,
     Cout: nano.usd_per_1k_output * 1000,
