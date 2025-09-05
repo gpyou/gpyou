@@ -13,43 +13,58 @@ LLM_BASE_URL := $(if $(filter 1,$(USE_GGUF)),http://llama-cpp:8000/v1,http://vll
 # when you run these targets through make.
 export LLM_BASE_URL
 
+PROJECT_NAME := gpyou-simnet
 DC      := docker compose
 # Base args (no profile) — used for teardown so we remove networks created
 # by any profile. Use DC_UP_ARGS when bringing services up so the desired
 # profile is applied.
-DC_ARGS := --env-file $(SIMNET_ENV) -f docker-compose.simnet.yml
-DC_UP_ARGS := --env-file $(SIMNET_ENV) --profile $(SIMNET_PROFILE) -f docker-compose.simnet.yml
-PROJECT_NAME := gpyou-simnet
+DC_ARGS := --env-file $(SIMNET_ENV) -f docker-compose.simnet.yml -p $(PROJECT_NAME)
+DC_UP_ARGS := --env-file $(SIMNET_ENV) --profile $(SIMNET_PROFILE) -f docker-compose.simnet.yml -p $(PROJECT_NAME)
 
 .PHONY: simnet-up simnet-down simnet-logs simnet-ps simnet-reup \
         simnet-up-vllm simnet-up-gguf health
+
+# Keep simnet-down output clean; suppress command echos
+.SILENT: simnet-down
 
 simnet-up:
 	$(DC) $(DC_UP_ARGS) up --build -d
 
 simnet-down:
-	# Bring down everything across profiles and remove orphans/volumes
-	$(DC) $(DC_ARGS) down -v --remove-orphans || true
-	# Compose sometimes leaves the project network if stray containers are still attached.
-	# Proactively disconnect any stragglers and remove the network.
 	@set -e; \
 	NET_NAME=$(PROJECT_NAME)_simnet; \
-	# Remove any orphan containers still attached to the network
-	ORPHANS=$$(docker ps -aq --filter network=$$NET_NAME); \
-	if [ -n "$$ORPHANS" ]; then \
-	  echo "Removing orphan containers on network $$NET_NAME: $$ORPHANS"; \
-	  docker rm -f $$ORPHANS || true; \
-	fi; \
-	# If the network still exists, force-disconnect any remaining endpoints and remove it
-	if docker network inspect $$NET_NAME >/dev/null 2>&1; then \
-	  CONN=$$(docker network inspect $$NET_NAME -f '{{range $k, $_ := .Containers}}{{$k}} {{end}}'); \
-	  if [ -n "$$CONN" ]; then \
-	    echo "Disconnecting containers from $$NET_NAME: $$CONN"; \
-	    for cid in $$CONN; do docker network disconnect -f $$NET_NAME $$cid || true; done; \
-	  fi; \
-	  echo "Removing network $$NET_NAME"; \
-	  docker network rm $$NET_NAME || true; \
+	PROJ=$(PROJECT_NAME); \
+	ORPH=$$(docker ps -aq --filter network=$$NET_NAME); \
+	KILL=""; \
+	for cid in $$ORPH; do \
+	  lbl=$$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project"}}' $$cid 2>/dev/null || true); \
+	  if [ "$$lbl" != "$$PROJ" ] && [ -n "$$cid" ]; then KILL="$$KILL $$cid"; fi; \
+	done; \
+	if [ -n "$$KILL" ]; then \
+	  CNT=$$(echo $$KILL | wc -w | tr -d ' '); \
+	  echo "Preflight: removing $$CNT non-compose container(s) from $$NET_NAME"; \
+	  docker rm -f $$KILL >/dev/null 2>&1 || true; \
 	fi
+	@$(DC) $(DC_ARGS) down -v --remove-orphans || true
+	@set -e; \
+	NET_NAME=$(PROJECT_NAME)_simnet; \
+	for i in 1 2 3 4 5 6 7 8; do \
+	  if docker network inspect $$NET_NAME >/dev/null 2>&1; then \
+	    CONN=$$(docker network inspect $$NET_NAME -f '{{range $$id, $$c := .Containers}}{{$$id}} {{end}}'); \
+	    if [ -n "$$CONN" ]; then \
+	      CCNT=$$(echo $$CONN | wc -w | tr -d ' '); \
+	      echo "Disconnecting $$CCNT container(s) from $$NET_NAME"; \
+	      for cid in $$CONN; do docker network disconnect -f $$NET_NAME $$cid || true; done; \
+	    fi; \
+	    if docker network rm $$NET_NAME >/dev/null 2>&1; then \
+	      echo "Network $$NET_NAME removed"; break; \
+	    else \
+	      sleep 1; \
+	    fi; \
+	  else \
+	    break; \
+	  fi; \
+	done
 
 simnet-logs:
 	$(DC) $(DC_UP_ARGS) logs -f --tail=200
