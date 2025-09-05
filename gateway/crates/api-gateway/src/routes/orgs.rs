@@ -4,6 +4,7 @@ use axum::{
     Json,
 };
 use chrono::{DateTime, Utc};
+use password_hash::rand_core::{OsRng, RngCore};
 use serde::{Deserialize, Serialize};
 use sqlx::Row;
 use uuid::Uuid;
@@ -17,6 +18,7 @@ pub struct OrgSsoConfig {
     pub client_id: String,
     pub domain: Option<String>,
     pub scim_url: Option<String>,
+    #[serde(rename = "scimToken")]
     pub scim_secret: Option<String>,
 }
 
@@ -106,6 +108,30 @@ pub async fn set_sso_config(
     .map_err(|e| ApiError::Anyhow(e.into()))?;
 
     Ok(Json(serde_json::json!({"status": "ok"})))
+}
+
+pub async fn rotate_scim_token(
+    State(state): State<AppState>,
+    SessionAuth(sess): SessionAuth,
+    Path(id): Path<Uuid>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    require_org_admin(&state, id, sess.user_id).await?;
+
+    let mut raw = [0u8; 24];
+    OsRng.fill_bytes(&mut raw);
+    let token = format!("sk_scim_{}", hex::encode(raw));
+
+    sqlx::query(
+        "INSERT INTO org_sso_configs (org_id, scim_secret) VALUES ($1, $2) \
+         ON CONFLICT (org_id) DO UPDATE SET scim_secret=EXCLUDED.scim_secret",
+    )
+    .bind(id)
+    .bind(&token)
+    .execute(&state.db)
+    .await
+    .map_err(|e| ApiError::Anyhow(e.into()))?;
+
+    Ok(Json(serde_json::json!({ "token": token })))
 }
 
 pub async fn add_sso_domain(

@@ -104,6 +104,10 @@ pub fn routes() -> Router<AppState> {
             "/api/orgs/{id}/sso",
             get(orgs::get_sso_config).post(orgs::set_sso_config),
         )
+        .route(
+            "/api/orgs/{id}/sso/scim/rotate",
+            post(orgs::rotate_scim_token),
+        )
         .route("/api/orgs/{id}/sso/domains", post(orgs::add_sso_domain))
         .route(
             "/api/orgs/{org_id}/sso/domains/{id}",
