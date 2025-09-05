@@ -36,7 +36,7 @@ interface JobStatusResp {
 interface ProviderHeartbeatReq {
   region?: string | null;
   capacity?: { max_parallel: number; in_use?: number };
-  gpu?: { name?: string; vram_gb?: number; perf_norm?: number };
+  gpus?: { name?: string; vram_gb?: number; perf_norm?: number }[];
   supports?: {
     // kind is optional; if omitted, assume supports Studio image/video
     kinds?: StudioKind[];
@@ -274,7 +274,7 @@ export default function AdminStudioPage() {
     const body: ProviderHeartbeatReq = {
       region: settings.defaultRegion || undefined,
       capacity: { max_parallel: provMaxParallel, in_use: 0 },
-      gpu: { name: provGpuName || undefined, vram_gb: provVram, perf_norm: provPerfNorm },
+      gpus: [{ name: provGpuName || undefined, vram_gb: provVram, perf_norm: provPerfNorm }],
       supports: {
         kinds: provKinds,
         models: provModels.split(",").map(s => s.trim().toLowerCase()).filter(Boolean),

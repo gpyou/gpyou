@@ -9,19 +9,29 @@ use tracing::{debug, info, warn};
 use uuid::Uuid;
 
 #[derive(Serialize)]
-struct Capacity { max_parallel: i32, in_use: i32 }
+struct Capacity {
+    max_parallel: i32,
+    in_use: i32,
+}
 
 #[derive(Serialize)]
-struct GPUBrief { name: Option<String>, vram_gb: Option<i32>, perf_norm: Option<f32> }
+struct GPUBrief {
+    name: Option<String>,
+    vram_gb: Option<i32>,
+    perf_norm: Option<f32>,
+}
 
 #[derive(Serialize)]
-struct Supports { kinds: Vec<String>, models: Vec<String> }
+struct Supports {
+    kinds: Vec<String>,
+    models: Vec<String>,
+}
 
 #[derive(Serialize)]
 struct ProviderHeartbeatReq<'a> {
     region: Option<&'a str>,
     capacity: Capacity,
-    gpu: GPUBrief,
+    gpus: Vec<GPUBrief>,
     supports: Supports,
     cached: Option<serde_json::Value>,
 }
@@ -34,7 +44,9 @@ pub struct Assignment {
 }
 
 #[derive(Deserialize)]
-struct ProviderHeartbeatResp { assigned: Vec<Assignment> }
+struct ProviderHeartbeatResp {
+    assigned: Vec<Assignment>,
+}
 
 /// Drives the Provider heartbeat to Gateway and spawns Studio jobs as leases arrive.
 pub async fn run_provider_heartbeat(
@@ -50,7 +62,6 @@ pub async fn run_provider_heartbeat(
         return Ok(());
     }
     let base = cfg.gateway_base.clone().unwrap();
-    let gpu = cfg.gpus.get(0).cloned().unwrap_or_else(|| ("GPU".into(), 0));
     let kinds = vec![
         "image.generate".to_string(),
         "image.upscale".to_string(),
@@ -60,27 +71,52 @@ pub async fn run_provider_heartbeat(
     let models_cfg = cfg.models.clone();
     let models_src = {
         let m = state::get_models();
-        if m.is_empty() { models_cfg.clone() } else { m }
+        if m.is_empty() {
+            models_cfg.clone()
+        } else {
+            m
+        }
     };
-    let models = models_src.iter().map(|s| s.to_lowercase()).collect::<Vec<_>>();
+    let models = models_src
+        .iter()
+        .map(|s| s.to_lowercase())
+        .collect::<Vec<_>>();
 
     let mut t = tokio::time::interval(interval);
     loop {
         t.tick().await;
 
         let in_use = *running_count.lock();
+        let gpus = cfg
+            .gpus
+            .iter()
+            .map(|(name, vram)| GPUBrief {
+                name: Some(name.clone()),
+                vram_gb: Some(*vram),
+                perf_norm: Some(cfg.perf_norm),
+            })
+            .collect();
         let body = ProviderHeartbeatReq {
             region: Some(&cfg.region),
-            capacity: Capacity { max_parallel: cfg.max_concurrency, in_use },
-            gpu: GPUBrief { name: Some(gpu.0.clone()), vram_gb: Some(gpu.1), perf_norm: Some(cfg.perf_norm) },
-            supports: Supports { kinds: kinds.clone(), models: models.clone() },
+            capacity: Capacity {
+                max_parallel: cfg.max_concurrency,
+                in_use,
+            },
+            gpus,
+            supports: Supports {
+                kinds: kinds.clone(),
+                models: models.clone(),
+            },
             cached: Some(serde_json::json!({ "models": models_src })),
         };
 
         let url = format!("{}/v1/providers/heartbeat", base.trim_end_matches('/'));
         let res = http
             .post(&url)
-            .header("X-Provider-Key", std::env::var("PROVIDER_KEY").unwrap_or_default())
+            .header(
+                "X-Provider-Key",
+                std::env::var("PROVIDER_KEY").unwrap_or_default(),
+            )
             .json(&body)
             .send()
             .await;
@@ -89,7 +125,9 @@ pub async fn run_provider_heartbeat(
             warn!(status = %res.status(), "provider heartbeat failed");
             continue;
         }
-        let Ok(resp) = res.json::<ProviderHeartbeatResp>().await else { continue };
+        let Ok(resp) = res.json::<ProviderHeartbeatResp>().await else {
+            continue;
+        };
         if resp.assigned.is_empty() {
             continue;
         }
@@ -99,9 +137,13 @@ pub async fn run_provider_heartbeat(
                 Ok(p) => p,
                 Err(_) => {
                     let currently = *running_count.lock();
-                    info!(running = currently, max = cfg.max_concurrency, "concurrency limit reached; deferring leases");
-                    break
-                },
+                    info!(
+                        running = currently,
+                        max = cfg.max_concurrency,
+                        "concurrency limit reached; deferring leases"
+                    );
+                    break;
+                }
             };
             {
                 let mut n = running_count.lock();
@@ -118,7 +160,10 @@ pub async fn run_provider_heartbeat(
                 let job_id = a.job_id;
                 let spec = a.spec;
 
-                if let Err(e) = runner.run_lease(&cfg_c, &http_c, lease_id, job_id, spec).await {
+                if let Err(e) = runner
+                    .run_lease(&cfg_c, &http_c, lease_id, job_id, spec)
+                    .await
+                {
                     warn!(?e, ?lease_id, "lease execution failed");
                 }
                 drop(permit);

@@ -8,7 +8,8 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 async fn heartbeat_sends_expected_payload() {
     let server = MockServer::start().await;
 
-    Mock::given(method("POST")).and(path("/v1/provider/heartbeat"))
+    Mock::given(method("POST"))
+        .and(path("/v1/provider/heartbeat"))
         .respond_with(ResponseTemplate::new(200))
         .expect(1)
         .mount(&server)
@@ -24,6 +25,12 @@ async fn heartbeat_sends_expected_payload() {
         perf_norm: 1.0,
         max_concurrency: 2,
         heartbeat_every: Duration::from_millis(1000),
+        gateway_base: None,
+        comfy_direct_url: None,
+        vllm_base_url: None,
+        progress_interval: Duration::from_millis(1000),
+        preview_target_url: None,
+        per_job_vram_gb: 8.0,
     };
 
     std::env::set_var("PROVIDER_KEY", "secret");
