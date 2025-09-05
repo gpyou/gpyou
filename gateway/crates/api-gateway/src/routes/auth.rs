@@ -16,11 +16,11 @@ use sqlx::Row;
 use uuid::Uuid;
 
 use super::AppState;
-use crate::{auth::SessionAuth, errors::ApiError};
+use crate::{auth::SessionAuth, errors::ApiError, receipts::load_hmac_key};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use chrono::{Duration, Utc};
-use ring::signature;
+use ring::{hmac, signature};
 use sha2::{Digest, Sha256};
 
 #[derive(Deserialize)]
@@ -92,6 +92,128 @@ pub async fn register(
         .parse()
         .unwrap(),
     );
+    let body = Json(UserResponse { id: user_id, email });
+    Ok((headers, body))
+}
+
+#[derive(Deserialize)]
+pub struct MagicLinkRequest {
+    pub email: String,
+}
+
+pub async fn magic_link_send(
+    State(state): State<AppState>,
+    Json(req): Json<MagicLinkRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let email = req.email.to_lowercase();
+
+    let user_id: Uuid = match sqlx::query("SELECT id FROM users WHERE email=$1")
+        .bind(&email)
+        .fetch_optional(&state.db)
+        .await
+        .map_err(|e| ApiError::Anyhow(e.into()))? {
+        Some(row) => row.get("id"),
+        None => {
+            sqlx::query_scalar("INSERT INTO users (email) VALUES ($1) RETURNING id")
+                .bind(&email)
+                .fetch_one(&state.db)
+                .await
+                .map_err(|e| ApiError::Anyhow(e.into()))?
+        }
+    };
+
+    // generate token payload
+    let mut raw = [0u8; 32];
+    OsRng.fill_bytes(&mut raw);
+    let payload = URL_SAFE_NO_PAD.encode(raw);
+
+    // sign token
+    let hkey = load_hmac_key(&state.db, &state.cfg.hmac_active_kid)
+        .await
+        .map_err(|e| ApiError::Anyhow(e.into()))?;
+    let sig = URL_SAFE_NO_PAD.encode(hmac::sign(&hkey.key, payload.as_bytes()).as_ref());
+    let token = format!("{payload}.{sig}");
+
+    let expires_at = Utc::now() + Duration::minutes(15);
+
+    sqlx::query(
+        "INSERT INTO email_tokens (user_id, token, purpose, expires_at) VALUES ($1,$2,$3,$4)",
+    )
+    .bind(user_id)
+    .bind(&sig)
+    .bind("magic_link")
+    .bind(expires_at)
+    .execute(&state.db)
+    .await
+    .map_err(|e| ApiError::Anyhow(e.into()))?;
+
+    tracing::info!(%email, %token, "magic link token generated");
+
+    let body = if cfg!(debug_assertions)
+        || std::env::var("ENV").map(|v| v != "production").unwrap_or(true)
+    {
+        serde_json::json!({"status": "sent", "token": token})
+    } else {
+        serde_json::json!({"status": "sent"})
+    };
+    Ok(Json(body))
+}
+
+#[derive(Deserialize)]
+pub struct MagicLinkParams {
+    pub token: String,
+}
+
+pub async fn magic_link_verify(
+    State(state): State<AppState>,
+    Query(params): Query<MagicLinkParams>,
+) -> Result<impl IntoResponse, ApiError> {
+    let parts: Vec<&str> = params.token.split('.').collect();
+    if parts.len() != 2 {
+        return Err(ApiError::Unauthorized);
+    }
+    let payload = parts[0];
+    let sig = parts[1];
+
+    let hkey = load_hmac_key(&state.db, &state.cfg.hmac_active_kid)
+        .await
+        .map_err(|e| ApiError::Anyhow(e.into()))?;
+    let expected = URL_SAFE_NO_PAD.encode(hmac::sign(&hkey.key, payload.as_bytes()).as_ref());
+    if sig != expected {
+        return Err(ApiError::Unauthorized);
+    }
+
+    // Mark token as used and fetch user
+    let row = sqlx::query(
+        "UPDATE email_tokens SET used_at=now() WHERE token=$1 AND purpose=$2 AND expires_at > now() AND used_at IS NULL RETURNING user_id",
+    )
+    .bind(&sig)
+    .bind("magic_link")
+    .fetch_optional(&state.db)
+    .await
+    .map_err(|e| ApiError::Anyhow(e.into()))?;
+    let row = row.ok_or(ApiError::Unauthorized)?;
+    let user_id: Uuid = row.get("user_id");
+
+    let token = create_session(&state, user_id, false).await?;
+    let mut headers = HeaderMap::new();
+    let secure_suffix = if state.cfg.cookie_secure { "; Secure" } else { "" };
+    headers.insert(
+        header::SET_COOKIE,
+        format!(
+            "session={}; Max-Age={}; HttpOnly; Path=/; SameSite=Lax{}",
+            token, SESSION_TTL_SECS, secure_suffix
+        )
+        .parse()
+        .unwrap(),
+    );
+
+    let row = sqlx::query("SELECT email FROM users WHERE id=$1")
+        .bind(user_id)
+        .fetch_one(&state.db)
+        .await
+        .map_err(|e| ApiError::Anyhow(e.into()))?;
+    let email: String = row.get("email");
     let body = Json(UserResponse { id: user_id, email });
     Ok((headers, body))
 }
