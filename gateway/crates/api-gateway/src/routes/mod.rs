@@ -16,12 +16,12 @@ pub mod embeddings;
 pub mod health;
 pub mod llm;
 pub mod models;
+pub mod orgs;
 pub mod pricing;
 pub mod providers;
 pub mod studio;
 pub mod usage;
 pub mod well_known;
-pub mod orgs;
 
 #[derive(Clone)]
 pub struct AppState {
@@ -68,6 +68,18 @@ pub fn routes() -> Router<AppState> {
         .route(
             "/api/account/security/totp/disable",
             post(account::totp_disable),
+        )
+        .route(
+            "/api/account/security/sessions",
+            get(account::list_sessions),
+        )
+        .route(
+            "/api/account/security/sessions/{id}/revoke",
+            post(account::revoke_session),
+        )
+        .route(
+            "/api/account/security/sessions/revoke-others",
+            post(account::revoke_other_sessions),
         )
         // Metrics for Prometheus
         .route("/metrics", get(crate::metrics::scrape))

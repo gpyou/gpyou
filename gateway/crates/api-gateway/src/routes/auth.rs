@@ -16,13 +16,17 @@ use sqlx::Row;
 use uuid::Uuid;
 
 use super::AppState;
-use crate::{auth::SessionAuth, errors::ApiError, receipts::load_hmac_key};
+use crate::{
+    auth::{session::hash_session_token, SessionAuth},
+    errors::ApiError,
+    receipts::load_hmac_key,
+};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use chrono::{Duration, Utc};
+use jsonwebtoken::{decode, decode_header, Algorithm, DecodingKey, Validation};
 use ring::{hmac, signature};
 use sha2::{Digest, Sha256};
-use jsonwebtoken::{decode, decode_header, Algorithm, DecodingKey, Validation};
 
 #[derive(Deserialize)]
 pub struct AuthRequest {
@@ -38,26 +42,36 @@ pub struct UserResponse {
 
 const SESSION_TTL_SECS: i64 = 60 * 60 * 24 * 7; // 7 days
 
-async fn create_session(state: &AppState, user_id: Uuid, mfa_passed: bool) -> Result<String, ApiError> {
+async fn create_session(
+    state: &AppState,
+    user_id: Uuid,
+    mfa_passed: bool,
+) -> Result<String, ApiError> {
     let mut raw = [0u8; 24];
     OsRng.fill_bytes(&mut raw);
     let token = hex::encode(raw);
+    let token_hash = hash_session_token(&token);
     let expires_at = Utc::now() + Duration::seconds(SESSION_TTL_SECS);
 
-    sqlx::query(
-        "INSERT INTO sessions (user_id, session_token, expires_at, mfa_verified_at) VALUES ($1,$2,$3,$4)",
+    let session_id: Uuid = sqlx::query_scalar(
+        "INSERT INTO sessions (user_id, session_token, expires_at, mfa_verified_at) VALUES ($1,$2,$3,$4) RETURNING id",
     )
     .bind(user_id)
-    .bind(&token)
+    .bind(&token_hash)
     .bind(expires_at)
     .bind(if mfa_passed { Some(Utc::now()) } else { None })
-    .execute(&state.db)
+    .fetch_one(&state.db)
     .await
     .map_err(|e| ApiError::Anyhow(e.into()))?;
 
     if let Ok(mut conn) = state.redis.get().await {
-        let key = format!("session:{token}");
-        let val = format!("{}:{}", user_id, if mfa_passed { 1 } else { 0 });
+        let key = format!("session:{token_hash}");
+        let val = format!(
+            "{}:{}:{}",
+            user_id,
+            if mfa_passed { 1 } else { 0 },
+            session_id
+        );
         let _: Result<(), _> = conn.set_ex(key, val, SESSION_TTL_SECS as u64).await;
     }
 
@@ -86,7 +100,11 @@ pub async fn register(
     // Registration does not imply MFA; start with mfa_passed = false
     let token = create_session(&state, user_id, false).await?;
     let mut headers = HeaderMap::new();
-    let secure_suffix = if state.cfg.cookie_secure { "; Secure" } else { "" };
+    let secure_suffix = if state.cfg.cookie_secure {
+        "; Secure"
+    } else {
+        ""
+    };
     headers.insert(
         header::SET_COOKIE,
         format!(
@@ -115,15 +133,14 @@ pub async fn magic_link_send(
         .bind(&email)
         .fetch_optional(&state.db)
         .await
-        .map_err(|e| ApiError::Anyhow(e.into()))? {
+        .map_err(|e| ApiError::Anyhow(e.into()))?
+    {
         Some(row) => row.get("id"),
-        None => {
-            sqlx::query_scalar("INSERT INTO users (email) VALUES ($1) RETURNING id")
-                .bind(&email)
-                .fetch_one(&state.db)
-                .await
-                .map_err(|e| ApiError::Anyhow(e.into()))?
-        }
+        None => sqlx::query_scalar("INSERT INTO users (email) VALUES ($1) RETURNING id")
+            .bind(&email)
+            .fetch_one(&state.db)
+            .await
+            .map_err(|e| ApiError::Anyhow(e.into()))?,
     };
 
     // generate token payload
@@ -156,7 +173,9 @@ pub async fn magic_link_send(
     tracing::info!(%email, token_sha256=%token_hash, "magic link token generated");
 
     let body = if cfg!(debug_assertions)
-        || std::env::var("ENV").map(|v| v != "production").unwrap_or(true)
+        || std::env::var("ENV")
+            .map(|v| v != "production")
+            .unwrap_or(true)
     {
         serde_json::json!({"status": "sent", "token": token})
     } else {
@@ -203,7 +222,11 @@ pub async fn magic_link_verify(
 
     let token = create_session(&state, user_id, false).await?;
     let mut headers = HeaderMap::new();
-    let secure_suffix = if state.cfg.cookie_secure { "; Secure" } else { "" };
+    let secure_suffix = if state.cfg.cookie_secure {
+        "; Secure"
+    } else {
+        ""
+    };
     headers.insert(
         header::SET_COOKIE,
         format!(
@@ -239,13 +262,12 @@ pub async fn sso_initiate(
     Query(params): Query<SsoInitParams>,
 ) -> Result<impl IntoResponse, ApiError> {
     // Look up OIDC config for org
-    let row = sqlx::query(
-        "SELECT issuer, client_id, client_secret FROM org_sso_configs WHERE org_id=$1",
-    )
-    .bind(params.org_id)
-    .fetch_optional(&state.db)
-    .await
-    .map_err(|e| ApiError::Anyhow(e.into()))?;
+    let row =
+        sqlx::query("SELECT issuer, client_id, client_secret FROM org_sso_configs WHERE org_id=$1")
+            .bind(params.org_id)
+            .fetch_optional(&state.db)
+            .await
+            .map_err(|e| ApiError::Anyhow(e.into()))?;
 
     let Some(row) = row else {
         return Ok((StatusCode::BAD_REQUEST, "SSO not configured for org").into_response());
@@ -256,7 +278,10 @@ pub async fn sso_initiate(
     let client_secret: String = row.get("client_secret");
 
     // Discover provider endpoints
-    let well_known = format!("{}/.well-known/openid-configuration", issuer.trim_end_matches('/'));
+    let well_known = format!(
+        "{}/.well-known/openid-configuration",
+        issuer.trim_end_matches('/')
+    );
     let cfg_resp = state
         .http
         .get(&well_known)
@@ -299,7 +324,11 @@ pub async fn sso_initiate(
     let scheme = headers
         .get("X-Forwarded-Proto")
         .and_then(|v| v.to_str().ok())
-        .unwrap_or(if state.cfg.cookie_secure { "https" } else { "http" });
+        .unwrap_or(if state.cfg.cookie_secure {
+            "https"
+        } else {
+            "http"
+        });
     let redirect_uri = format!("{}://{}/api/auth/sso/callback", scheme, host);
 
     // Create state, PKCE data, OIDC nonce, and cache ephemeral context in Redis
@@ -376,16 +405,44 @@ pub async fn sso_callback(
         None
     };
     let ctx_str = ctx_opt.ok_or(ApiError::Unauthorized)?;
-    let ctx: serde_json::Value = serde_json::from_str(&ctx_str).map_err(|_| ApiError::Unauthorized)?;
-    let issuer = ctx.get("issuer").and_then(|v| v.as_str()).ok_or(ApiError::Unauthorized)?;
-    let client_id = ctx.get("client_id").and_then(|v| v.as_str()).ok_or(ApiError::Unauthorized)?;
-    let client_secret = ctx.get("client_secret").and_then(|v| v.as_str()).ok_or(ApiError::Unauthorized)?;
-    let token_endpoint = ctx.get("token_endpoint").and_then(|v| v.as_str()).ok_or(ApiError::Unauthorized)?;
-    let userinfo_endpoint = ctx.get("userinfo_endpoint").and_then(|v| v.as_str()).unwrap_or("");
-    let redirect_uri = ctx.get("redirect_uri").and_then(|v| v.as_str()).ok_or(ApiError::Unauthorized)?;
-    let jwks_uri = ctx.get("jwks_uri").and_then(|v| v.as_str()).ok_or(ApiError::Unauthorized)?;
-    let code_verifier = ctx.get("code_verifier").and_then(|v| v.as_str()).ok_or(ApiError::Unauthorized)?;
-    let nonce_expected = ctx.get("nonce").and_then(|v| v.as_str()).ok_or(ApiError::Unauthorized)?;
+    let ctx: serde_json::Value =
+        serde_json::from_str(&ctx_str).map_err(|_| ApiError::Unauthorized)?;
+    let issuer = ctx
+        .get("issuer")
+        .and_then(|v| v.as_str())
+        .ok_or(ApiError::Unauthorized)?;
+    let client_id = ctx
+        .get("client_id")
+        .and_then(|v| v.as_str())
+        .ok_or(ApiError::Unauthorized)?;
+    let client_secret = ctx
+        .get("client_secret")
+        .and_then(|v| v.as_str())
+        .ok_or(ApiError::Unauthorized)?;
+    let token_endpoint = ctx
+        .get("token_endpoint")
+        .and_then(|v| v.as_str())
+        .ok_or(ApiError::Unauthorized)?;
+    let userinfo_endpoint = ctx
+        .get("userinfo_endpoint")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let redirect_uri = ctx
+        .get("redirect_uri")
+        .and_then(|v| v.as_str())
+        .ok_or(ApiError::Unauthorized)?;
+    let jwks_uri = ctx
+        .get("jwks_uri")
+        .and_then(|v| v.as_str())
+        .ok_or(ApiError::Unauthorized)?;
+    let code_verifier = ctx
+        .get("code_verifier")
+        .and_then(|v| v.as_str())
+        .ok_or(ApiError::Unauthorized)?;
+    let nonce_expected = ctx
+        .get("nonce")
+        .and_then(|v| v.as_str())
+        .ok_or(ApiError::Unauthorized)?;
 
     // Exchange code for tokens
     let form = [
@@ -413,18 +470,45 @@ pub async fn sso_callback(
     // Fetch user info (prefer userinfo endpoint via access token)
     // Require a signed ID token and verify it with the issuer's JWKS
     let idt = id_token.ok_or(ApiError::Unauthorized)?;
-    let claims = verify_id_token_with_jwks(&state, idt, jwks_uri, issuer, client_id, Some(nonce_expected)).await?;
+    let claims = verify_id_token_with_jwks(
+        &state,
+        idt,
+        jwks_uri,
+        issuer,
+        client_id,
+        Some(nonce_expected),
+    )
+    .await?;
 
-    let sub = claims.get("sub").and_then(|v| v.as_str()).ok_or(ApiError::Unauthorized)?;
+    let sub = claims
+        .get("sub")
+        .and_then(|v| v.as_str())
+        .ok_or(ApiError::Unauthorized)?;
     // Prefer email in ID token, else fall back to userinfo if available
     let email = if let Some(e) = claims.get("email").and_then(|v| v.as_str()) {
         e.to_lowercase()
     } else if let Some(at) = access_token {
-        if userinfo_endpoint.is_empty() { return Err(ApiError::Unauthorized); }
-        let ui_resp = state.http.get(userinfo_endpoint).bearer_auth(at).send().await.map_err(|e| ApiError::Anyhow(e.into()))?;
-        if !ui_resp.status().is_success() { return Err(ApiError::Unauthorized); }
-        let ui: serde_json::Value = ui_resp.json().await.map_err(|e| ApiError::Anyhow(e.into()))?;
-        ui.get("email").and_then(|v| v.as_str()).ok_or(ApiError::Unauthorized)?.to_lowercase()
+        if userinfo_endpoint.is_empty() {
+            return Err(ApiError::Unauthorized);
+        }
+        let ui_resp = state
+            .http
+            .get(userinfo_endpoint)
+            .bearer_auth(at)
+            .send()
+            .await
+            .map_err(|e| ApiError::Anyhow(e.into()))?;
+        if !ui_resp.status().is_success() {
+            return Err(ApiError::Unauthorized);
+        }
+        let ui: serde_json::Value = ui_resp
+            .json()
+            .await
+            .map_err(|e| ApiError::Anyhow(e.into()))?;
+        ui.get("email")
+            .and_then(|v| v.as_str())
+            .ok_or(ApiError::Unauthorized)?
+            .to_lowercase()
     } else {
         return Err(ApiError::Unauthorized);
     };
@@ -433,29 +517,28 @@ pub async fn sso_callback(
     let provider_id = sub.to_string();
 
     // Link or create the user and identity mapping
-    let user_id = if let Some(row) = sqlx::query(
-        "SELECT user_id FROM user_identities WHERE provider=$1 AND provider_id=$2",
-    )
-    .bind(&provider)
-    .bind(&provider_id)
-    .fetch_optional(&state.db)
-    .await
-    .map_err(|e| ApiError::Anyhow(e.into()))? {
+    let user_id = if let Some(row) =
+        sqlx::query("SELECT user_id FROM user_identities WHERE provider=$1 AND provider_id=$2")
+            .bind(&provider)
+            .bind(&provider_id)
+            .fetch_optional(&state.db)
+            .await
+            .map_err(|e| ApiError::Anyhow(e.into()))?
+    {
         row.get("user_id")
     } else {
         let user_id: Uuid = match sqlx::query("SELECT id FROM users WHERE email=$1")
             .bind(&email)
             .fetch_optional(&state.db)
             .await
-            .map_err(|e| ApiError::Anyhow(e.into()))? {
+            .map_err(|e| ApiError::Anyhow(e.into()))?
+        {
             Some(row) => row.get("id"),
-            None => {
-                sqlx::query_scalar("INSERT INTO users (email) VALUES ($1) RETURNING id")
-                    .bind(&email)
-                    .fetch_one(&state.db)
-                    .await
-                    .map_err(|e| ApiError::Anyhow(e.into()))?
-            }
+            None => sqlx::query_scalar("INSERT INTO users (email) VALUES ($1) RETURNING id")
+                .bind(&email)
+                .fetch_one(&state.db)
+                .await
+                .map_err(|e| ApiError::Anyhow(e.into()))?,
         };
 
         sqlx::query(
@@ -474,7 +557,11 @@ pub async fn sso_callback(
     // Create a session marked as MFA-passed (SSO)
     let token = create_session(&state, user_id, true).await?;
     let mut headers = HeaderMap::new();
-    let secure_suffix = if state.cfg.cookie_secure { "; Secure" } else { "" };
+    let secure_suffix = if state.cfg.cookie_secure {
+        "; Secure"
+    } else {
+        ""
+    };
     headers.insert(
         header::SET_COOKIE,
         format!(
@@ -520,7 +607,11 @@ pub async fn login(
     // Password login alone does not satisfy MFA
     let token = create_session(&state, user_id, false).await?;
     let mut headers = HeaderMap::new();
-    let secure_suffix = if state.cfg.cookie_secure { "; Secure" } else { "" };
+    let secure_suffix = if state.cfg.cookie_secure {
+        "; Secure"
+    } else {
+        ""
+    };
     headers.insert(
         header::SET_COOKIE,
         format!(
@@ -548,23 +639,31 @@ pub async fn logout(
         let s = s.trim();
         s.strip_prefix("session=")
     }) {
+        let token_hash = hash_session_token(token);
         let _ = sqlx::query("DELETE FROM sessions WHERE session_token = $1")
-            .bind(token)
+            .bind(&token_hash)
             .execute(&state.db)
             .await;
         if let Ok(mut conn) = state.redis.get().await {
-            let key = format!("session:{token}");
+            let key = format!("session:{token_hash}");
             let _: Result<(), _> = conn.del(key).await;
         }
     }
 
     let mut out = HeaderMap::new();
-    let secure_suffix = if state.cfg.cookie_secure { "; Secure" } else { "" };
+    let secure_suffix = if state.cfg.cookie_secure {
+        "; Secure"
+    } else {
+        ""
+    };
     out.insert(
         header::SET_COOKIE,
-        format!("session=; Max-Age=0; Path=/; HttpOnly; SameSite=Lax{}", secure_suffix)
-            .parse()
-            .unwrap(),
+        format!(
+            "session=; Max-Age=0; Path=/; HttpOnly; SameSite=Lax{}",
+            secure_suffix
+        )
+        .parse()
+        .unwrap(),
     );
     Ok((out, Json(serde_json::json!({"status": "ok"}))))
 }
@@ -670,15 +769,14 @@ pub async fn passkey_verify(
         return Err(ApiError::Unauthorized);
     }
 
-    let row =
-        sqlx::query(
-            "SELECT id, public_key, sign_counter FROM passkeys WHERE user_id=$1 AND credential_id=$2",
-        )
-            .bind(user_id)
-            .bind(&req.credential_id)
-            .fetch_optional(&state.db)
-            .await
-            .map_err(|e| ApiError::Anyhow(e.into()))?;
+    let row = sqlx::query(
+        "SELECT id, public_key, sign_counter FROM passkeys WHERE user_id=$1 AND credential_id=$2",
+    )
+    .bind(user_id)
+    .bind(&req.credential_id)
+    .fetch_optional(&state.db)
+    .await
+    .map_err(|e| ApiError::Anyhow(e.into()))?;
     let row = row.ok_or(ApiError::Unauthorized)?;
     let passkey_id: Uuid = row.get("id");
     let stored_public_key: String = row.get("public_key");
@@ -703,8 +801,8 @@ pub async fn passkey_verify(
         challenge: String,
         origin: Option<String>,
     }
-    let client_data_json: ClientData = serde_json::from_slice(&client_data)
-        .map_err(|_| ApiError::Unauthorized)?;
+    let client_data_json: ClientData =
+        serde_json::from_slice(&client_data).map_err(|_| ApiError::Unauthorized)?;
     if client_data_json.typ != "webauthn.get" {
         return Err(ApiError::Unauthorized);
     }
@@ -727,7 +825,12 @@ pub async fn passkey_verify(
     let rp_id_hash = &authenticator_data[0..32];
     let flags = authenticator_data[32];
     let sig_count_bytes = &authenticator_data[33..37];
-    let new_count = u32::from_be_bytes([sig_count_bytes[0], sig_count_bytes[1], sig_count_bytes[2], sig_count_bytes[3]]) as i64;
+    let new_count = u32::from_be_bytes([
+        sig_count_bytes[0],
+        sig_count_bytes[1],
+        sig_count_bytes[2],
+        sig_count_bytes[3],
+    ]) as i64;
 
     // UP (User Present) must be set
     if flags & 0x01 == 0 {
@@ -740,7 +843,13 @@ pub async fn passkey_verify(
         .origin
         .as_ref()
         .and_then(|o| extract_host_from_origin(o))
-        .or_else(|| headers.get(header::HOST).and_then(|v| v.to_str().ok()).map(|s| s.to_string()).and_then(|h| Some(strip_port(&h))));
+        .or_else(|| {
+            headers
+                .get(header::HOST)
+                .and_then(|v| v.to_str().ok())
+                .map(|s| s.to_string())
+                .and_then(|h| Some(strip_port(&h)))
+        });
     if let Some(rp_id) = rp_id_opt {
         let mut hasher = Sha256::new();
         hasher.update(rp_id.as_bytes());
@@ -785,7 +894,11 @@ pub async fn passkey_verify(
     // Passkey verification is a strong factor; mark session as MFA-passed
     let token = create_session(&state, user_id, true).await?;
     let mut headers = HeaderMap::new();
-    let secure_suffix = if state.cfg.cookie_secure { "; Secure" } else { "" };
+    let secure_suffix = if state.cfg.cookie_secure {
+        "; Secure"
+    } else {
+        ""
+    };
     headers.insert(
         header::SET_COOKIE,
         format!(
@@ -810,7 +923,11 @@ fn extract_host_from_origin(origin: &str) -> Option<String> {
     let parts: Vec<&str> = s.split("//").collect();
     let after = if parts.len() == 2 { parts[1] } else { parts[0] };
     let host = after.split('/').next().unwrap_or("");
-    if host.is_empty() { None } else { Some(strip_port(host)) }
+    if host.is_empty() {
+        None
+    } else {
+        Some(strip_port(host))
+    }
 }
 
 fn to_spki_der(stored: &str) -> Result<Vec<u8>, ()> {
@@ -822,12 +939,21 @@ fn to_spki_der(stored: &str) -> Result<Vec<u8>, ()> {
     // Try JWK
     if stored.trim_start().starts_with('{') {
         #[derive(Deserialize)]
-        struct Jwk { kty: String, crv: String, x: String, y: String }
+        struct Jwk {
+            kty: String,
+            crv: String,
+            x: String,
+            y: String,
+        }
         let jwk: Jwk = serde_json::from_str(stored).map_err(|_| ())?;
-        if jwk.kty != "EC" || jwk.crv != "P-256" { return Err(()); }
+        if jwk.kty != "EC" || jwk.crv != "P-256" {
+            return Err(());
+        }
         let x = URL_SAFE_NO_PAD.decode(jwk.x.as_bytes()).map_err(|_| ())?;
         let y = URL_SAFE_NO_PAD.decode(jwk.y.as_bytes()).map_err(|_| ())?;
-        if x.len() != 32 || y.len() != 32 { return Err(()); }
+        if x.len() != 32 || y.len() != 32 {
+            return Err(());
+        }
         let mut raw = Vec::with_capacity(65);
         raw.push(0x04);
         raw.extend_from_slice(&x);
@@ -851,7 +977,9 @@ fn decode_maybe_spki_or_point(bytes: Vec<u8>) -> Result<Vec<u8>, ()> {
         return Ok(ec_point_to_spki(&bytes));
     }
     // Heuristic: DER SEQUENCE starts with 0x30
-    if !bytes.is_empty() && bytes[0] == 0x30 { return Ok(bytes); }
+    if !bytes.is_empty() && bytes[0] == 0x30 {
+        return Ok(bytes);
+    }
     Err(())
 }
 
@@ -873,7 +1001,11 @@ fn ec_point_to_spki(uncompressed: &[u8]) -> Vec<u8> {
     let mut spki = Vec::with_capacity(2 + ALG_ID.len() + 2 + bit_str_len);
     let total_len = ALG_ID.len() + 2 + bit_str_len_enc.len() + bit_str_len;
     spki.push(0x30);
-    if total_len < 128 { spki.push(total_len as u8); } else { spki.extend_from_slice(&[0x81, total_len as u8]); }
+    if total_len < 128 {
+        spki.push(total_len as u8);
+    } else {
+        spki.extend_from_slice(&[0x81, total_len as u8]);
+    }
     spki.extend_from_slice(ALG_ID);
     spki.push(0x03);
     spki.extend_from_slice(&bit_str_len_enc);
@@ -906,19 +1038,36 @@ async fn verify_id_token_with_jwks(
         if let Ok(Some(s)) = conn.get::<_, Option<String>>(&cache_key).await {
             serde_json::from_str(&s).map_err(|_| ApiError::Unauthorized)?
         } else {
-            let resp = state.http.get(jwks_uri).send().await.map_err(|e| ApiError::Anyhow(e.into()))?;
-            if !resp.status().is_success() { return Err(ApiError::Unauthorized); }
+            let resp = state
+                .http
+                .get(jwks_uri)
+                .send()
+                .await
+                .map_err(|e| ApiError::Anyhow(e.into()))?;
+            if !resp.status().is_success() {
+                return Err(ApiError::Unauthorized);
+            }
             let v: serde_json::Value = resp.json().await.map_err(|e| ApiError::Anyhow(e.into()))?;
             let _: Result<(), _> = conn.set_ex(&cache_key, v.to_string(), 300).await;
             v
         }
     } else {
-        let resp = state.http.get(jwks_uri).send().await.map_err(|e| ApiError::Anyhow(e.into()))?;
-        if !resp.status().is_success() { return Err(ApiError::Unauthorized); }
+        let resp = state
+            .http
+            .get(jwks_uri)
+            .send()
+            .await
+            .map_err(|e| ApiError::Anyhow(e.into()))?;
+        if !resp.status().is_success() {
+            return Err(ApiError::Unauthorized);
+        }
         resp.json().await.map_err(|e| ApiError::Anyhow(e.into()))?
     };
 
-    let keys = jwks_value.get("keys").and_then(|k| k.as_array()).ok_or(ApiError::Unauthorized)?;
+    let keys = jwks_value
+        .get("keys")
+        .and_then(|k| k.as_array())
+        .ok_or(ApiError::Unauthorized)?;
     let mut decoding_key: Option<DecodingKey> = None;
 
     for k in keys {
@@ -926,12 +1075,22 @@ async fn verify_id_token_with_jwks(
         let this_kid = k.get("kid").and_then(|v| v.as_str());
         let this_alg = k.get("alg").and_then(|v| v.as_str());
         if kty == "RSA" && alg == Algorithm::RS256 {
-            if let (Some(n), Some(e)) = (k.get("n").and_then(|v| v.as_str()), k.get("e").and_then(|v| v.as_str())) {
+            if let (Some(n), Some(e)) = (
+                k.get("n").and_then(|v| v.as_str()),
+                k.get("e").and_then(|v| v.as_str()),
+            ) {
                 // Match by kid when present; otherwise, accept first matching alg
-                let kid_ok = match (&kid, this_kid) { (Some(want), Some(have)) => want == have, (None, _) => true, _ => false };
+                let kid_ok = match (&kid, this_kid) {
+                    (Some(want), Some(have)) => want == have,
+                    (None, _) => true,
+                    _ => false,
+                };
                 let alg_ok = this_alg.map(|a| a == "RS256").unwrap_or(true);
                 if kid_ok && alg_ok {
-                    decoding_key = Some(DecodingKey::from_rsa_components(n, e).map_err(|_| ApiError::Unauthorized)?);
+                    decoding_key = Some(
+                        DecodingKey::from_rsa_components(n, e)
+                            .map_err(|_| ApiError::Unauthorized)?,
+                    );
                     break;
                 }
             }
@@ -941,13 +1100,29 @@ async fn verify_id_token_with_jwks(
                 k.get("x").and_then(|v| v.as_str()),
                 k.get("y").and_then(|v| v.as_str()),
             ) {
-                if crv != "P-256" { continue; }
-                let kid_ok = match (&kid, this_kid) { (Some(want), Some(have)) => want == have, (None, _) => true, _ => false };
+                if crv != "P-256" {
+                    continue;
+                }
+                let kid_ok = match (&kid, this_kid) {
+                    (Some(want), Some(have)) => want == have,
+                    (None, _) => true,
+                    _ => false,
+                };
                 let alg_ok = this_alg.map(|a| a == "ES256").unwrap_or(true);
-                if !kid_ok || !alg_ok { continue; }
-                let x = URL_SAFE_NO_PAD.decode(x.as_bytes()).or_else(|_| base64::engine::general_purpose::STANDARD.decode(x.as_bytes())).map_err(|_| ApiError::Unauthorized)?;
-                let y = URL_SAFE_NO_PAD.decode(y.as_bytes()).or_else(|_| base64::engine::general_purpose::STANDARD.decode(y.as_bytes())).map_err(|_| ApiError::Unauthorized)?;
-                if x.len() != 32 || y.len() != 32 { continue; }
+                if !kid_ok || !alg_ok {
+                    continue;
+                }
+                let x = URL_SAFE_NO_PAD
+                    .decode(x.as_bytes())
+                    .or_else(|_| base64::engine::general_purpose::STANDARD.decode(x.as_bytes()))
+                    .map_err(|_| ApiError::Unauthorized)?;
+                let y = URL_SAFE_NO_PAD
+                    .decode(y.as_bytes())
+                    .or_else(|_| base64::engine::general_purpose::STANDARD.decode(y.as_bytes()))
+                    .map_err(|_| ApiError::Unauthorized)?;
+                if x.len() != 32 || y.len() != 32 {
+                    continue;
+                }
                 let mut uncompressed = Vec::with_capacity(65);
                 uncompressed.push(0x04);
                 uncompressed.extend_from_slice(&x);
@@ -964,12 +1139,18 @@ async fn verify_id_token_with_jwks(
     // Verify signature, then validate claims manually (iss, aud, nonce, exp)
     let mut validation = Validation::new(alg);
     validation.validate_exp = false; // we'll check exp manually to avoid strict claim typing
-    let data = decode::<serde_json::Value>(id_token, &decoding_key, &validation).map_err(|_| ApiError::Unauthorized)?;
+    let data = decode::<serde_json::Value>(id_token, &decoding_key, &validation)
+        .map_err(|_| ApiError::Unauthorized)?;
     let claims = data.claims;
 
     // iss
-    let iss = claims.get("iss").and_then(|v| v.as_str()).ok_or(ApiError::Unauthorized)?;
-    if iss != expected_iss { return Err(ApiError::Unauthorized); }
+    let iss = claims
+        .get("iss")
+        .and_then(|v| v.as_str())
+        .ok_or(ApiError::Unauthorized)?;
+    if iss != expected_iss {
+        return Err(ApiError::Unauthorized);
+    }
 
     // aud: string or array
     let aud_ok = match claims.get("aud") {
@@ -977,25 +1158,38 @@ async fn verify_id_token_with_jwks(
         Some(serde_json::Value::Array(arr)) => arr.iter().any(|v| v.as_str() == Some(expected_aud)),
         _ => false,
     };
-    if !aud_ok { return Err(ApiError::Unauthorized); }
+    if !aud_ok {
+        return Err(ApiError::Unauthorized);
+    }
 
     // nonce
     if let Some(want) = expected_nonce {
-        let got = claims.get("nonce").and_then(|v| v.as_str()).ok_or(ApiError::Unauthorized)?;
-        if got != want { return Err(ApiError::Unauthorized); }
+        let got = claims
+            .get("nonce")
+            .and_then(|v| v.as_str())
+            .ok_or(ApiError::Unauthorized)?;
+        if got != want {
+            return Err(ApiError::Unauthorized);
+        }
     }
 
     // Time validation with leeway
     const SSO_SKEW_SECS: i64 = 300; // 5 minutes
     let now = Utc::now().timestamp();
     if let Some(exp) = claims.get("exp").and_then(|v| v.as_i64()) {
-        if exp + SSO_SKEW_SECS <= now { return Err(ApiError::Unauthorized); }
+        if exp + SSO_SKEW_SECS <= now {
+            return Err(ApiError::Unauthorized);
+        }
     }
     if let Some(nbf) = claims.get("nbf").and_then(|v| v.as_i64()) {
-        if nbf - SSO_SKEW_SECS > now { return Err(ApiError::Unauthorized); }
+        if nbf - SSO_SKEW_SECS > now {
+            return Err(ApiError::Unauthorized);
+        }
     }
     if let Some(iat) = claims.get("iat").and_then(|v| v.as_i64()) {
-        if iat - SSO_SKEW_SECS > now { return Err(ApiError::Unauthorized); }
+        if iat - SSO_SKEW_SECS > now {
+            return Err(ApiError::Unauthorized);
+        }
     }
 
     Ok(claims)
