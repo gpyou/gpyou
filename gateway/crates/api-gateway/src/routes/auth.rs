@@ -22,6 +22,7 @@ use base64::Engine;
 use chrono::{Duration, Utc};
 use ring::{hmac, signature};
 use sha2::{Digest, Sha256};
+use jsonwebtoken::{decode, decode_header, Algorithm, DecodingKey, Validation};
 
 #[derive(Deserialize)]
 pub struct AuthRequest {
@@ -281,6 +282,11 @@ pub async fn sso_initiate(
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .to_string();
+    let jwks_uri = cfg_json
+        .get("jwks_uri")
+        .and_then(|v| v.as_str())
+        .ok_or(ApiError::Unauthorized)?
+        .to_string();
 
     // Compute redirect_uri based on request headers
     let host = headers
@@ -293,10 +299,23 @@ pub async fn sso_initiate(
         .unwrap_or(if state.cfg.cookie_secure { "https" } else { "http" });
     let redirect_uri = format!("{}://{}/api/auth/sso/callback", scheme, host);
 
-    // Create state and cache ephemeral context in Redis
+    // Create state, PKCE data, OIDC nonce, and cache ephemeral context in Redis
     let mut raw = [0u8; 16];
     OsRng.fill_bytes(&mut raw);
     let state_str = URL_SAFE_NO_PAD.encode(raw);
+
+    // PKCE code_verifier and S256 code_challenge
+    let mut ver_raw = [0u8; 32];
+    OsRng.fill_bytes(&mut ver_raw);
+    let code_verifier = URL_SAFE_NO_PAD.encode(ver_raw);
+    let mut hasher = Sha256::new();
+    hasher.update(&code_verifier.as_bytes());
+    let challenge = URL_SAFE_NO_PAD.encode(hasher.finalize());
+
+    // OIDC nonce
+    let mut nonce_raw = [0u8; 16];
+    OsRng.fill_bytes(&mut nonce_raw);
+    let nonce = URL_SAFE_NO_PAD.encode(nonce_raw);
     let ctx = serde_json::json!({
         "org_id": params.org_id,
         "issuer": issuer,
@@ -305,6 +324,9 @@ pub async fn sso_initiate(
         "token_endpoint": token_endpoint,
         "userinfo_endpoint": userinfo_endpoint,
         "redirect_uri": redirect_uri,
+        "jwks_uri": jwks_uri,
+        "code_verifier": code_verifier,
+        "nonce": nonce,
         "next": params.next,
     })
     .to_string();
@@ -322,6 +344,9 @@ pub async fn sso_initiate(
         qp.append_pair("redirect_uri", &redirect_uri);
         qp.append_pair("scope", "openid email profile");
         qp.append_pair("state", &state_str);
+        qp.append_pair("code_challenge", &challenge);
+        qp.append_pair("code_challenge_method", "S256");
+        qp.append_pair("nonce", &nonce);
     }
 
     Ok(Redirect::to(url.as_str()).into_response())
@@ -355,6 +380,9 @@ pub async fn sso_callback(
     let token_endpoint = ctx.get("token_endpoint").and_then(|v| v.as_str()).ok_or(ApiError::Unauthorized)?;
     let userinfo_endpoint = ctx.get("userinfo_endpoint").and_then(|v| v.as_str()).unwrap_or("");
     let redirect_uri = ctx.get("redirect_uri").and_then(|v| v.as_str()).ok_or(ApiError::Unauthorized)?;
+    let jwks_uri = ctx.get("jwks_uri").and_then(|v| v.as_str()).ok_or(ApiError::Unauthorized)?;
+    let code_verifier = ctx.get("code_verifier").and_then(|v| v.as_str()).ok_or(ApiError::Unauthorized)?;
+    let nonce_expected = ctx.get("nonce").and_then(|v| v.as_str()).ok_or(ApiError::Unauthorized)?;
 
     // Exchange code for tokens
     let form = [
@@ -363,6 +391,7 @@ pub async fn sso_callback(
         ("redirect_uri", redirect_uri),
         ("client_id", client_id),
         ("client_secret", client_secret),
+        ("code_verifier", code_verifier),
     ];
     let resp = state
         .http
@@ -379,50 +408,26 @@ pub async fn sso_callback(
     let id_token = token_set.get("id_token").and_then(|v| v.as_str());
 
     // Fetch user info (prefer userinfo endpoint via access token)
-    let (provider, provider_id, email) = if let Some(at) = access_token {
-        if userinfo_endpoint.is_empty() {
-            return Err(ApiError::Unauthorized);
-        }
-        let ui_resp = state
-            .http
-            .get(userinfo_endpoint)
-            .bearer_auth(at)
-            .send()
-            .await
-            .map_err(|e| ApiError::Anyhow(e.into()))?;
-        if !ui_resp.status().is_success() {
-            return Err(ApiError::Unauthorized);
-        }
+    // Require a signed ID token and verify it with the issuer's JWKS
+    let idt = id_token.ok_or(ApiError::Unauthorized)?;
+    let claims = verify_id_token_with_jwks(&state, idt, jwks_uri, issuer, client_id, Some(nonce_expected)).await?;
+
+    let sub = claims.get("sub").and_then(|v| v.as_str()).ok_or(ApiError::Unauthorized)?;
+    // Prefer email in ID token, else fall back to userinfo if available
+    let email = if let Some(e) = claims.get("email").and_then(|v| v.as_str()) {
+        e.to_lowercase()
+    } else if let Some(at) = access_token {
+        if userinfo_endpoint.is_empty() { return Err(ApiError::Unauthorized); }
+        let ui_resp = state.http.get(userinfo_endpoint).bearer_auth(at).send().await.map_err(|e| ApiError::Anyhow(e.into()))?;
+        if !ui_resp.status().is_success() { return Err(ApiError::Unauthorized); }
         let ui: serde_json::Value = ui_resp.json().await.map_err(|e| ApiError::Anyhow(e.into()))?;
-        let sub = ui.get("sub").and_then(|v| v.as_str()).ok_or(ApiError::Unauthorized)?;
-        let email = ui.get("email").and_then(|v| v.as_str()).ok_or(ApiError::Unauthorized)?;
-        (issuer.to_string(), sub.to_string(), email.to_lowercase())
-    } else if let Some(idt) = id_token {
-        // As a fallback, parse ID token claims without signature verification.
-        // This is acceptable only because the token was obtained via a successful
-        // code exchange against the configured provider with our client creds.
-        let parts: Vec<&str> = idt.split('.').collect();
-        if parts.len() < 2 { return Err(ApiError::Unauthorized); }
-        let claims_b64 = parts[1];
-        let claims_bytes = URL_SAFE_NO_PAD
-            .decode(claims_b64.as_bytes())
-            .or_else(|_| base64::engine::general_purpose::STANDARD.decode(claims_b64.as_bytes()))
-            .map_err(|_| ApiError::Unauthorized)?;
-        let claims: serde_json::Value = serde_json::from_slice(&claims_bytes).map_err(|_| ApiError::Unauthorized)?;
-        // Basic issuer/audience checks based on discovered context
-        if let Some(iss) = claims.get("iss").and_then(|v| v.as_str()) {
-            if iss != issuer { return Err(ApiError::Unauthorized); }
-        }
-        if let Some(aud) = claims.get("aud") {
-            let ok = if let Some(s) = aud.as_str() { s == client_id } else if let Some(arr) = aud.as_array() { arr.iter().any(|v| v.as_str() == Some(client_id)) } else { false };
-            if !ok { return Err(ApiError::Unauthorized); }
-        }
-        let sub = claims.get("sub").and_then(|v| v.as_str()).ok_or(ApiError::Unauthorized)?;
-        let email = claims.get("email").and_then(|v| v.as_str()).ok_or(ApiError::Unauthorized)?;
-        (issuer.to_string(), sub.to_string(), email.to_lowercase())
+        ui.get("email").and_then(|v| v.as_str()).ok_or(ApiError::Unauthorized)?.to_lowercase()
     } else {
         return Err(ApiError::Unauthorized);
     };
+
+    let provider = issuer.to_string();
+    let provider_id = sub.to_string();
 
     // Link or create the user and identity mapping
     let user_id = if let Some(row) = sqlx::query(
@@ -866,4 +871,94 @@ fn ec_point_to_spki(uncompressed: &[u8]) -> Vec<u8> {
     spki.push(0x00); // unused bits
     spki.extend_from_slice(uncompressed);
     spki
+}
+
+// Verify an ID token using the issuer's JWKS and return its claims on success.
+async fn verify_id_token_with_jwks(
+    state: &AppState,
+    id_token: &str,
+    jwks_uri: &str,
+    expected_iss: &str,
+    expected_aud: &str,
+    expected_nonce: Option<&str>,
+) -> Result<serde_json::Value, ApiError> {
+    // Parse JOSE header to determine algorithm and key id
+    let header = decode_header(id_token).map_err(|_| ApiError::Unauthorized)?;
+    let alg = match header.alg {
+        Algorithm::RS256 => Algorithm::RS256,
+        _ => return Err(ApiError::Unauthorized),
+    };
+    let kid = header.kid;
+
+    // Fetch JWKS, with a short cache in Redis
+    let jwks_value: serde_json::Value = if let Ok(mut conn) = state.redis.get().await {
+        let cache_key = format!("jwks:{}", jwks_uri);
+        if let Ok(Some(s)) = conn.get::<_, Option<String>>(&cache_key).await {
+            serde_json::from_str(&s).map_err(|_| ApiError::Unauthorized)?
+        } else {
+            let resp = state.http.get(jwks_uri).send().await.map_err(|e| ApiError::Anyhow(e.into()))?;
+            if !resp.status().is_success() { return Err(ApiError::Unauthorized); }
+            let v: serde_json::Value = resp.json().await.map_err(|e| ApiError::Anyhow(e.into()))?;
+            let _: Result<(), _> = conn.set_ex(&cache_key, v.to_string(), 300).await;
+            v
+        }
+    } else {
+        let resp = state.http.get(jwks_uri).send().await.map_err(|e| ApiError::Anyhow(e.into()))?;
+        if !resp.status().is_success() { return Err(ApiError::Unauthorized); }
+        resp.json().await.map_err(|e| ApiError::Anyhow(e.into()))?
+    };
+
+    let keys = jwks_value.get("keys").and_then(|k| k.as_array()).ok_or(ApiError::Unauthorized)?;
+    let mut decoding_key: Option<DecodingKey> = None;
+
+    for k in keys {
+        let kty = k.get("kty").and_then(|v| v.as_str()).unwrap_or("");
+        let this_kid = k.get("kid").and_then(|v| v.as_str());
+        let this_alg = k.get("alg").and_then(|v| v.as_str());
+        if kty == "RSA" {
+            if let (Some(n), Some(e)) = (k.get("n").and_then(|v| v.as_str()), k.get("e").and_then(|v| v.as_str())) {
+                // Match by kid when present; otherwise, accept first matching alg
+                let kid_ok = match (&kid, this_kid) { (Some(want), Some(have)) => want == have, (None, _) => true, _ => false };
+                let alg_ok = this_alg.map(|a| a == "RS256").unwrap_or(true);
+                if kid_ok && alg_ok {
+                    decoding_key = Some(DecodingKey::from_rsa_components(n, e).map_err(|_| ApiError::Unauthorized)?);
+                    break;
+                }
+            }
+        }
+    }
+
+    let decoding_key = decoding_key.ok_or(ApiError::Unauthorized)?;
+
+    // Verify signature, then validate claims manually (iss, aud, nonce, exp)
+    let mut validation = Validation::new(alg);
+    validation.validate_exp = false; // we'll check exp manually to avoid strict claim typing
+    let data = decode::<serde_json::Value>(id_token, &decoding_key, &validation).map_err(|_| ApiError::Unauthorized)?;
+    let claims = data.claims;
+
+    // iss
+    let iss = claims.get("iss").and_then(|v| v.as_str()).ok_or(ApiError::Unauthorized)?;
+    if iss != expected_iss { return Err(ApiError::Unauthorized); }
+
+    // aud: string or array
+    let aud_ok = match claims.get("aud") {
+        Some(serde_json::Value::String(s)) => s == expected_aud,
+        Some(serde_json::Value::Array(arr)) => arr.iter().any(|v| v.as_str() == Some(expected_aud)),
+        _ => false,
+    };
+    if !aud_ok { return Err(ApiError::Unauthorized); }
+
+    // nonce
+    if let Some(want) = expected_nonce {
+        let got = claims.get("nonce").and_then(|v| v.as_str()).ok_or(ApiError::Unauthorized)?;
+        if got != want { return Err(ApiError::Unauthorized); }
+    }
+
+    // exp
+    if let Some(exp) = claims.get("exp").and_then(|v| v.as_i64()) {
+        let now = Utc::now().timestamp();
+        if exp <= now { return Err(ApiError::Unauthorized); }
+    }
+
+    Ok(claims)
 }
