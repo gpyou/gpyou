@@ -147,7 +147,9 @@ pub async fn magic_link_send(
     .await
     .map_err(|e| ApiError::Anyhow(e.into()))?;
 
-    tracing::info!(%email, %token, "magic link token generated");
+    // Avoid logging raw magic-link tokens. Log a hash for correlation instead.
+    let token_hash = hex::encode(Sha256::digest(sig.as_bytes()));
+    tracing::info!(%email, token_sha256=%token_hash, "magic link token generated");
 
     let body = if cfg!(debug_assertions)
         || std::env::var("ENV").map(|v| v != "production").unwrap_or(true)
