@@ -257,6 +257,45 @@ pub async fn magic_link_verify(
 }
 
 #[derive(Deserialize)]
+pub struct VerifyEmailParams {
+    pub token: String,
+}
+
+pub async fn verify_email(
+    State(state): State<AppState>,
+    Query(params): Query<VerifyEmailParams>,
+) -> Result<impl IntoResponse, ApiError> {
+    let parts: Vec<&str> = params.token.split('.').collect();
+    if parts.len() != 2 {
+        return Err(ApiError::Unauthorized);
+    }
+    let payload = parts[0];
+    let sig = parts[1];
+
+    let hkey = load_hmac_key(&state.db, &state.cfg.hmac_active_kid)
+        .await
+        .map_err(|e| ApiError::Anyhow(e.into()))?;
+    let expected = URL_SAFE_NO_PAD.encode(hmac::sign(&hkey.key, payload.as_bytes()).as_ref());
+    if sig != expected {
+        return Err(ApiError::Unauthorized);
+    }
+
+    // Mark token as used
+    let row = sqlx::query(
+        "UPDATE email_tokens SET used_at=now() WHERE token=$1 AND purpose=$2 AND expires_at > now() AND used_at IS NULL RETURNING user_id",
+    )
+    .bind(&sig)
+    .bind("verify_email")
+    .fetch_optional(&state.db)
+    .await
+    .map_err(|e| ApiError::Anyhow(e.into()))?;
+
+    let _ = row.ok_or(ApiError::Unauthorized)?;
+
+    Ok(Json(serde_json::json!({"status": "ok"})))
+}
+
+#[derive(Deserialize)]
 pub struct SsoInitParams {
     // Either an organization-scoped SSO (preferred for enterprise) or a
     // simple provider name for generic login. For now we use org_id to

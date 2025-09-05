@@ -14,10 +14,10 @@ function VerifyEmailInner() {
       try {
         const token = sp.get("token");
         if (!token) throw new Error("Missing token.");
-        // TODO: GET /api/auth/verify-email?token=...
-        // const res = await fetch(`/api/auth/verify-email?token=${encodeURIComponent(token)}`);
-        // if (!res.ok) throw new Error(await res.text());
-        await new Promise((r) => setTimeout(r, 600)); // mock
+        const res = await fetch(
+          `/api/auth/verify-email?token=${encodeURIComponent(token)}`,
+        );
+        if (!res.ok) throw new Error(await res.text());
         setStatus("ok");
         router.replace("/auth/login?verified=1");
       } catch (err) {
