@@ -63,6 +63,7 @@ export default function AdminProvidersPage() {
           max_parallel: hb.max_concurrency,
           in_use: hb.running_jobs,
         },
+        gpus: hb.gpus.map(g => ({ ...g, perf_norm: hb.perf_norm })),
         supports: {
           kinds: hb.capabilities,
           models: hb.models,

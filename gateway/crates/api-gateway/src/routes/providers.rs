@@ -1,7 +1,10 @@
 // crates/api-gateway/src/routes/providers.rs
-use axum::{extract::{State, Path}, Json};
-use axum::extract::ws::{WebSocketUpgrade, WebSocket};
+use axum::extract::ws::{WebSocket, WebSocketUpgrade};
 use axum::response::IntoResponse;
+use axum::{
+    extract::{Path, State},
+    Json,
+};
 use serde::{Deserialize, Serialize};
 use sqlx::Row;
 use tracing::{error, info};
@@ -19,8 +22,16 @@ pub struct Heartbeat {
     pub version: Option<String>,
     pub comfy_base_url: Option<String>,
     pub capacity: Capacity,
+    pub gpus: Vec<GPUBrief>,
     pub supports: Supports,
     pub min_multiplier: Option<f64>,
+}
+
+#[derive(Deserialize, Serialize)]
+pub struct GPUBrief {
+    pub name: Option<String>,
+    pub vram_gb: Option<i32>,
+    pub perf_norm: Option<f32>,
 }
 
 #[derive(Deserialize)]
@@ -31,8 +42,8 @@ pub struct Capacity {
 
 #[derive(Deserialize, Serialize)]
 pub struct Supports {
-    pub kinds: Vec<String>,   // "image.generate" | "image.upscale" | "video.generate"
-    pub models: Vec<String>,  // freeform tags, e.g. "sdxl", "flux", "svd", etc.
+    pub kinds: Vec<String>, // "image.generate" | "image.upscale" | "video.generate"
+    pub models: Vec<String>, // freeform tags, e.g. "sdxl", "flux", "svd", etc.
 }
 
 #[derive(Serialize)]
@@ -55,23 +66,25 @@ pub async fn heartbeat(
     // upsert providers row
     sqlx::query(
         r#"
-        INSERT INTO providers (id, name, comfy_base_url, capabilities, last_seen_at, max_parallel, in_use, min_multiplier)
-        VALUES ($1, $2, $3, $4, now(), $5, $6, $7)
+        INSERT INTO providers (id, name, comfy_base_url, capabilities, gpus, last_seen_at, max_parallel, in_use, min_multiplier)
+        VALUES ($1, $2, $3, $4, $5, now(), $6, $7, $8)
         ON CONFLICT (id)
         DO UPDATE SET
           name = COALESCE($2, providers.name),
           comfy_base_url = COALESCE($3, providers.comfy_base_url),
           capabilities = $4,
+          gpus = $5,
           last_seen_at = now(),
-          max_parallel = $5,
-          in_use = $6,
-          min_multiplier = COALESCE($7, providers.min_multiplier)
+          max_parallel = $6,
+          in_use = $7,
+          min_multiplier = COALESCE($8, providers.min_multiplier)
         "#,
     )
     .bind(p.provider_id)
     .bind(hb.name.as_deref())
     .bind(hb.comfy_base_url.as_deref())
     .bind(serde_json::json!({"version": hb.version, "supports": hb.supports}))
+    .bind(serde_json::json!(hb.gpus))
     .bind(hb.capacity.max_parallel.max(0))
     .bind(hb.capacity.in_use.max(0))
     .bind(hb.min_multiplier)
@@ -88,10 +101,19 @@ pub async fn heartbeat(
     }
 
     // Match models by substring against spec->>'model'
-    let models = hb.supports.models.into_iter().map(|s| s.to_lowercase()).collect::<Vec<_>>();
-    let kinds  = hb.supports.kinds;
+    let models = hb
+        .supports
+        .models
+        .into_iter()
+        .map(|s| s.to_lowercase())
+        .collect::<Vec<_>>();
+    let kinds = hb.supports.kinds;
 
-    let mut tx = state.db.begin().await.map_err(|e| ApiError::Anyhow(e.into()))?;
+    let mut tx = state
+        .db
+        .begin()
+        .await
+        .map_err(|e| ApiError::Anyhow(e.into()))?;
     for _ in 0..available {
         // Atomically pick one PENDING job matching any of the provider kinds/models
         let row = sqlx::query(
@@ -112,7 +134,9 @@ pub async fn heartbeat(
         .await
         .map_err(|e| ApiError::Anyhow(e.into()))?;
 
-        let Some(job_row) = row else { break; };
+        let Some(job_row) = row else {
+            break;
+        };
 
         let job_id: Uuid = job_row.get("id");
         let spec: serde_json::Value = job_row.get("spec");
@@ -133,7 +157,11 @@ pub async fn heartbeat(
         .await
         .map_err(|e| ApiError::Anyhow(e.into()))?;
 
-        assigned.push(Assignment { lease_id, job_id, spec });
+        assigned.push(Assignment {
+            lease_id,
+            job_id,
+            spec,
+        });
     }
     tx.commit().await.map_err(|e| ApiError::Anyhow(e.into()))?;
 
@@ -153,7 +181,11 @@ pub async fn ws_upgrade(
 
 /// Optional progress pings (store last_progress & keepalive)
 #[derive(Deserialize)]
-pub struct ProgressPing { #[allow(dead_code)] pub stage: Option<String>, pub note: Option<String> }
+pub struct ProgressPing {
+    #[allow(dead_code)]
+    pub stage: Option<String>,
+    pub note: Option<String>,
+}
 
 pub async fn lease_progress(
     State(state): State<AppState>,
@@ -214,17 +246,26 @@ pub async fn lease_complete(
     .await
     .map_err(|e| ApiError::Anyhow(e.into()))?;
 
-    let Some(r) = row else { return Err(ApiError::Anyhow(anyhow::anyhow!("lease not found"))); };
+    let Some(r) = row else {
+        return Err(ApiError::Anyhow(anyhow::anyhow!("lease not found")));
+    };
 
     let job_id: Uuid = r.get("job_id");
     let project_id: Uuid = r.get("project_id");
     let api_key_id: Uuid = r.get("api_key_id");
-    let model: String = done.model.or_else(|| r.try_get::<String,_>("model").ok()).unwrap_or_else(|| "studio".into());
+    let model: String = done
+        .model
+        .or_else(|| r.try_get::<String, _>("model").ok())
+        .unwrap_or_else(|| "studio".into());
     let wu_est: f64 = r.get::<Option<f64>, _>("wu_est").unwrap_or(6.0);
 
     let wu_final = done.wu_final.unwrap_or(wu_est);
 
-    let mut tx = state.db.begin().await.map_err(|e| ApiError::Anyhow(e.into()))?;
+    let mut tx = state
+        .db
+        .begin()
+        .await
+        .map_err(|e| ApiError::Anyhow(e.into()))?;
 
     // Update lease + job
     sqlx::query("UPDATE studio_leases SET status=$2, completed_at=now() WHERE id=$1")
@@ -263,7 +304,7 @@ pub async fn lease_complete(
 
     // ——— Write usage receipt (same pipeline as chat/embeddings) ———
     let started_at = chrono::Utc::now();
-    let ended_at   = chrono::Utc::now();
+    let ended_at = chrono::Utc::now();
     let latency_ms = 0i64;
 
     let body = crate::receipts::UsageReceiptBody {
@@ -294,9 +335,17 @@ pub async fn lease_complete(
                 request_sha256: request_sha,
                 response_sha256: response_sha,
             };
-            let bill = crate::receipts::BillingFields { price_usd: None, wu: Some(wu_final), multiplier: 1.0 };
+            let bill = crate::receipts::BillingFields {
+                price_usd: None,
+                wu: Some(wu_final),
+                multiplier: 1.0,
+            };
 
-            if let Err(e) = crate::receipts::insert_signed_receipt_billed(&state.db, &signed, &body, &extras, &bill).await {
+            if let Err(e) = crate::receipts::insert_signed_receipt_billed(
+                &state.db, &signed, &body, &extras, &bill,
+            )
+            .await
+            {
                 error!(error=?e, "studio receipt insert failed");
             } else {
                 let _ = crate::webhooks::enqueue_receipt(&state.db, body.id).await;
@@ -316,18 +365,22 @@ pub async fn llm_job_start(
     Path(job_id): Path<Uuid>,
 ) -> Result<String, ApiError> {
     // Best-effort: advance job to RUNNING
-    let _ = sqlx::query("UPDATE llm_jobs SET status='RUNNING', started_at=COALESCE(started_at, now()) WHERE id=$1")
-        .bind(job_id)
-        .execute(&state.db)
-        .await;
+    let _ = sqlx::query(
+        "UPDATE llm_jobs SET status='RUNNING', started_at=COALESCE(started_at, now()) WHERE id=$1",
+    )
+    .bind(job_id)
+    .execute(&state.db)
+    .await;
 
     // Flip existing lease for this provider or create one
-    let lease_row = sqlx::query("SELECT id FROM llm_leases WHERE job_id=$1 AND provider_id=$2 ORDER BY leased_at LIMIT 1")
-        .bind(job_id)
-        .bind(p.provider_id)
-        .fetch_optional(&state.db)
-        .await
-        .map_err(|e| ApiError::Anyhow(e.into()))?;
+    let lease_row = sqlx::query(
+        "SELECT id FROM llm_leases WHERE job_id=$1 AND provider_id=$2 ORDER BY leased_at LIMIT 1",
+    )
+    .bind(job_id)
+    .bind(p.provider_id)
+    .fetch_optional(&state.db)
+    .await
+    .map_err(|e| ApiError::Anyhow(e.into()))?;
 
     if let Some(r) = lease_row {
         let lease_id: Uuid = r.get("id");
