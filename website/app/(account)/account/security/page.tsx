@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import QRCode from "qrcode";
 import Breadcrumbs from "@/app/components/Breadcrumbs";
 import { fetchJson } from "@/lib/http";
 
@@ -11,6 +12,7 @@ export default function AccountSecurityPage() {
   const [totpEnabled, setTotpEnabled] = useState(false);
   const [totpSecret, setTotpSecret] = useState<string | null>(null);
   const [totpUri, setTotpUri] = useState<string | null>(null);
+  const [qrCodeDataUrl, setQrCodeDataUrl] = useState<string | null>(null);
   const [backupCodes, setBackupCodes] = useState<string[] | null>(null);
   const [passkeys, setPasskeys] = useState<Passkey[]>([]);
   const [sessions, setSessions] = useState<Session[]>([]);
@@ -58,6 +60,16 @@ export default function AccountSecurityPage() {
     setTotpUri(data.uri);
     setBackupCodes(null);
   }
+
+  useEffect(() => {
+    if (!totpUri) {
+      setQrCodeDataUrl(null);
+      return;
+    }
+    QRCode.toDataURL(totpUri, { width: 200 })
+      .then((url) => setQrCodeDataUrl(url))
+      .catch(() => setQrCodeDataUrl(null));
+  }, [totpUri]);
   async function confirmTotp() {
     const code = window
       .prompt("Enter the 6-digit code from your authenticator")
@@ -208,12 +220,8 @@ export default function AccountSecurityPage() {
             </div>
             {totpSecret && (
               <div className="mt-4 rounded-lg border border-neutral-800 bg-neutral-950 p-4 text-sm">
-                {totpUri && (
-                  <img
-                    src={`https://api.qrserver.com/v1/create-qr-code/?size=200x200&data=${encodeURIComponent(totpUri)}`}
-                    alt="TOTP QR"
-                    className="mx-auto h-40 w-40"
-                  />
+                {qrCodeDataUrl && (
+                  <img src={qrCodeDataUrl} alt="TOTP QR" className="mx-auto h-40 w-40" />
                 )}
                 <div className="mt-3 text-neutral-300">
                   Setup code: <span className="font-mono">{totpSecret}</span>

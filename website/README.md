@@ -25,3 +25,7 @@ The site will be available at [http://localhost:3000](http://localhost:3000).
 ## Contributing
 
 Pull requests are welcome! Please run `npm run lint`, `npm run typecheck`, and `npm test` before submitting.
+
+## Security
+
+TOTP setup codes are rendered with a client-side QR generator using the [`qrcode`](https://www.npmjs.com/package/qrcode) library. This ensures the `otpauth://` URI stays within the application and is never sent to third-party services.
