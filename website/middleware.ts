@@ -13,6 +13,35 @@ export async function middleware(req: NextRequest) {
     return NextResponse.next();
   }
 
+  // Allow marketing pages to be public (app/(marketing))
+  // Note: route groups don't appear in URLs, so we match by slugs.
+  const marketingPrefixes = [
+    "/pricing",
+    "/blog",
+    "/status",
+    "/models",
+    "/network",
+    "/about",
+    "/playground",
+    "/contact",
+    "/investors",
+  ];
+  const marketingStudioPrefixes = [
+    "/studio/how-it-works",
+    "/studio/faq",
+    "/studio/examples",
+    "/studio/changelog",
+    "/studio/presets",
+  ];
+  const isMarketingPath =
+    pathname === "/" ||
+    marketingPrefixes.some((p) => pathname === p || pathname.startsWith(p + "/")) ||
+    marketingStudioPrefixes.some((p) => pathname === p || pathname.startsWith(p + "/"));
+
+  if (isMarketingPath) {
+    return NextResponse.next();
+  }
+
   try {
     const res = await fetch(new URL("/api/auth/me", req.url), {
       headers: { cookie: req.headers.get("cookie") ?? "" },
@@ -32,4 +61,3 @@ export async function middleware(req: NextRequest) {
 export const config = {
   matcher: ["/((?!api|_next/static|_next/image|favicon.ico|auth).*)"],
 };
-
