@@ -20,6 +20,8 @@ use crate::{auth::SessionAuth, errors::ApiError};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use chrono::{Duration, Utc};
+use ring::signature;
+use sha2::{Digest, Sha256};
 
 #[derive(Deserialize)]
 pub struct AuthRequest {
@@ -236,11 +238,17 @@ pub struct PasskeyVerifyRequest {
     pub email: String,
     pub credential_id: String,
     pub challenge: String,
-    pub sign_count: i64,
+    // WebAuthn assertion fields (base64url, no padding)
+    pub client_data_json: String,
+    pub authenticator_data: String,
+    pub signature: String,
+    // For backward compatibility; ignored in favor of authenticator_data counter
+    pub sign_count: Option<i64>,
 }
 
 pub async fn passkey_verify(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Json(req): Json<PasskeyVerifyRequest>,
 ) -> Result<impl IntoResponse, ApiError> {
     let email = req.email.to_lowercase();
@@ -265,7 +273,9 @@ pub async fn passkey_verify(
     }
 
     let row =
-        sqlx::query("SELECT id, sign_counter FROM passkeys WHERE user_id=$1 AND credential_id=$2")
+        sqlx::query(
+            "SELECT id, public_key, sign_counter FROM passkeys WHERE user_id=$1 AND credential_id=$2",
+        )
             .bind(user_id)
             .bind(&req.credential_id)
             .fetch_optional(&state.db)
@@ -273,13 +283,102 @@ pub async fn passkey_verify(
             .map_err(|e| ApiError::Anyhow(e.into()))?;
     let row = row.ok_or(ApiError::Unauthorized)?;
     let passkey_id: Uuid = row.get("id");
+    let stored_public_key: String = row.get("public_key");
     let current_counter: i64 = row.get("sign_counter");
-    if req.sign_count <= current_counter {
+
+    // Decode client-provided WebAuthn data
+    let client_data = URL_SAFE_NO_PAD
+        .decode(req.client_data_json.as_bytes())
+        .map_err(|_| ApiError::Unauthorized)?;
+    let authenticator_data = URL_SAFE_NO_PAD
+        .decode(req.authenticator_data.as_bytes())
+        .map_err(|_| ApiError::Unauthorized)?;
+    let signature = URL_SAFE_NO_PAD
+        .decode(req.signature.as_bytes())
+        .map_err(|_| ApiError::Unauthorized)?;
+
+    // Parse clientDataJSON to ensure type and challenge match
+    #[derive(Deserialize)]
+    struct ClientData {
+        #[serde(rename = "type")]
+        typ: String,
+        challenge: String,
+        origin: Option<String>,
+    }
+    let client_data_json: ClientData = serde_json::from_slice(&client_data)
+        .map_err(|_| ApiError::Unauthorized)?;
+    if client_data_json.typ != "webauthn.get" {
+        return Err(ApiError::Unauthorized);
+    }
+    // Compare challenges as raw bytes
+    let challenge_bytes_req = URL_SAFE_NO_PAD
+        .decode(req.challenge.as_bytes())
+        .map_err(|_| ApiError::Unauthorized)?;
+    let challenge_bytes_client = URL_SAFE_NO_PAD
+        .decode(client_data_json.challenge.as_bytes())
+        .map_err(|_| ApiError::Unauthorized)?;
+    if challenge_bytes_req != challenge_bytes_client {
+        return Err(ApiError::Unauthorized);
+    }
+
+    // Best-effort RP ID check using Origin/Host header if available
+    // authenticatorData layout: 32 bytes rpIdHash | 1 byte flags | 4 bytes signCount | ...
+    if authenticator_data.len() < 37 {
+        return Err(ApiError::Unauthorized);
+    }
+    let rp_id_hash = &authenticator_data[0..32];
+    let flags = authenticator_data[32];
+    let sig_count_bytes = &authenticator_data[33..37];
+    let new_count = u32::from_be_bytes([sig_count_bytes[0], sig_count_bytes[1], sig_count_bytes[2], sig_count_bytes[3]]) as i64;
+
+    // UP (User Present) must be set
+    if flags & 0x01 == 0 {
+        return Err(ApiError::Unauthorized);
+    }
+    // Optionally require UV if your policy needs it: (flags & 0x04) != 0
+
+    // Derive rpId from Origin or Host and compare hash when possible
+    let rp_id_opt = client_data_json
+        .origin
+        .as_ref()
+        .and_then(|o| extract_host_from_origin(o))
+        .or_else(|| headers.get(header::HOST).and_then(|v| v.to_str().ok()).map(|s| s.to_string()).and_then(|h| Some(strip_port(&h))));
+    if let Some(rp_id) = rp_id_opt {
+        let mut hasher = Sha256::new();
+        hasher.update(rp_id.as_bytes());
+        let want = hasher.finalize();
+        if want.as_slice() != rp_id_hash {
+            return Err(ApiError::Unauthorized);
+        }
+    }
+
+    // Compute clientDataJSON hash
+    let mut hasher = Sha256::new();
+    hasher.update(&client_data);
+    let client_data_hash = hasher.finalize();
+
+    // Verify signature over authenticatorData || SHA256(clientDataJSON)
+    let mut signed = Vec::with_capacity(authenticator_data.len() + client_data_hash.len());
+    signed.extend_from_slice(&authenticator_data);
+    signed.extend_from_slice(&client_data_hash);
+
+    // Prepare a SPKI public key from stored representation
+    let spki = match to_spki_der(&stored_public_key) {
+        Ok(v) => v,
+        Err(_) => return Err(ApiError::Unauthorized),
+    };
+    let verifier = signature::UnparsedPublicKey::new(&signature::ECDSA_P256_SHA256_ASN1, &spki);
+    verifier
+        .verify(&signed, &signature)
+        .map_err(|_| ApiError::Unauthorized)?;
+
+    // Validate monotonic counter from authenticator_data
+    if new_count <= current_counter {
         return Err(ApiError::Unauthorized);
     }
 
     sqlx::query("UPDATE passkeys SET sign_counter=$1, last_used_at=now() WHERE id=$2")
-        .bind(req.sign_count)
+        .bind(new_count)
         .bind(passkey_id)
         .execute(&state.db)
         .await
@@ -300,4 +399,87 @@ pub async fn passkey_verify(
     );
     let body = Json(UserResponse { id: user_id, email });
     Ok((headers, body))
+}
+
+// Helpers to parse/normalize public keys and origins without adding heavy deps
+fn strip_port(host: &str) -> String {
+    host.split(':').next().unwrap_or(host).to_string()
+}
+
+fn extract_host_from_origin(origin: &str) -> Option<String> {
+    // Very small parser: scheme://host[:port]/...
+    let s = origin.trim();
+    let parts: Vec<&str> = s.split("//").collect();
+    let after = if parts.len() == 2 { parts[1] } else { parts[0] };
+    let host = after.split('/').next().unwrap_or("");
+    if host.is_empty() { None } else { Some(strip_port(host)) }
+}
+
+fn to_spki_der(stored: &str) -> Result<Vec<u8>, ()> {
+    // Accept a few formats:
+    // 1) JWK JSON { kty: "EC", crv: "P-256", x, y } where x,y are base64url
+    // 2) base64url of raw uncompressed point (0x04 || X || Y)
+    // 3) base64url or base64 of DER-encoded SPKI
+
+    // Try JWK
+    if stored.trim_start().starts_with('{') {
+        #[derive(Deserialize)]
+        struct Jwk { kty: String, crv: String, x: String, y: String }
+        let jwk: Jwk = serde_json::from_str(stored).map_err(|_| ())?;
+        if jwk.kty != "EC" || jwk.crv != "P-256" { return Err(()); }
+        let x = URL_SAFE_NO_PAD.decode(jwk.x.as_bytes()).map_err(|_| ())?;
+        let y = URL_SAFE_NO_PAD.decode(jwk.y.as_bytes()).map_err(|_| ())?;
+        if x.len() != 32 || y.len() != 32 { return Err(()); }
+        let mut raw = Vec::with_capacity(65);
+        raw.push(0x04);
+        raw.extend_from_slice(&x);
+        raw.extend_from_slice(&y);
+        return Ok(ec_point_to_spki(&raw));
+    }
+
+    // Try base64url no pad decode
+    if let Ok(bytes) = URL_SAFE_NO_PAD.decode(stored.as_bytes()) {
+        return decode_maybe_spki_or_point(bytes);
+    }
+    // Try standard base64 with padding
+    if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(stored.as_bytes()) {
+        return decode_maybe_spki_or_point(bytes);
+    }
+    Err(())
+}
+
+fn decode_maybe_spki_or_point(bytes: Vec<u8>) -> Result<Vec<u8>, ()> {
+    if bytes.len() == 65 && bytes[0] == 0x04 {
+        return Ok(ec_point_to_spki(&bytes));
+    }
+    // Heuristic: DER SEQUENCE starts with 0x30
+    if !bytes.is_empty() && bytes[0] == 0x30 { return Ok(bytes); }
+    Err(())
+}
+
+fn ec_point_to_spki(uncompressed: &[u8]) -> Vec<u8> {
+    // Build minimal SPKI for id-ecPublicKey + secp256r1
+    // AlgorithmIdentifier: SEQUENCE(OID 1.2.840.10045.2.1, OID 1.2.840.10045.3.1.7)
+    const ALG_ID: &[u8] = &[
+        0x30, 0x13, // SEQ len 19
+        0x06, 0x07, 0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x02, 0x01, // 1.2.840.10045.2.1
+        0x06, 0x08, 0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x03, 0x01, 0x07, // 1.2.840.10045.3.1.7
+    ];
+    // BIT STRING header: 0x03, len, 0 unused bits, then key bytes
+    let bit_str_len = 1 + uncompressed.len();
+    let bit_str_len_enc = if bit_str_len < 128 {
+        vec![bit_str_len as u8]
+    } else {
+        vec![0x81, bit_str_len as u8]
+    };
+    let mut spki = Vec::with_capacity(2 + ALG_ID.len() + 2 + bit_str_len);
+    let total_len = ALG_ID.len() + 2 + bit_str_len_enc.len() + bit_str_len;
+    spki.push(0x30);
+    if total_len < 128 { spki.push(total_len as u8); } else { spki.extend_from_slice(&[0x81, total_len as u8]); }
+    spki.extend_from_slice(ALG_ID);
+    spki.push(0x03);
+    spki.extend_from_slice(&bit_str_len_enc);
+    spki.push(0x00); // unused bits
+    spki.extend_from_slice(uncompressed);
+    spki
 }
