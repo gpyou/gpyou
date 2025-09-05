@@ -18,3 +18,23 @@ pub mod relay;
 pub mod ws;
 pub mod crypto;
 pub mod metrics;
+
+pub use axum::extract::State;
+pub use routes::AppState;
+
+impl AppState {
+    pub fn db(&self) -> &db::Db {
+        &self.db
+    }
+    pub fn redis(&self) -> &redis::RedisPool {
+        &self.redis
+    }
+    /// Placeholder mailer configuration accessor.
+    pub fn mailer_config(&self) -> &config::Config {
+        &self.cfg
+    }
+    /// Placeholder OAuth configuration accessor.
+    pub fn oauth_config(&self) -> &config::Config {
+        &self.cfg
+    }
+}
