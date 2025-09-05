@@ -38,6 +38,7 @@ pub struct AuthRequest {
 pub struct UserResponse {
     pub id: Uuid,
     pub email: String,
+    pub is_admin: bool,
 }
 
 const SESSION_TTL_SECS: i64 = 60 * 60 * 24 * 7; // 7 days
@@ -64,13 +65,20 @@ async fn create_session(
     .await
     .map_err(|e| ApiError::Anyhow(e.into()))?;
 
+    let is_admin: bool = sqlx::query_scalar("SELECT is_admin FROM users WHERE id=$1")
+        .bind(user_id)
+        .fetch_one(&state.db)
+        .await
+        .map_err(|e| ApiError::Anyhow(e.into()))?;
+
     if let Ok(mut conn) = state.redis.get().await {
         let key = format!("session:{token_hash}");
         let val = format!(
-            "{}:{}:{}",
+            "{}:{}:{}:{}",
             user_id,
             if mfa_passed { 1 } else { 0 },
-            session_id
+            session_id,
+            if is_admin { 1 } else { 0 }
         );
         let _: Result<(), _> = conn.set_ex(key, val, SESSION_TTL_SECS as u64).await;
     }
@@ -114,7 +122,7 @@ pub async fn register(
         .parse()
         .unwrap(),
     );
-    let body = Json(UserResponse { id: user_id, email });
+    let body = Json(UserResponse { id: user_id, email, is_admin: false });
     Ok((headers, body))
 }
 
@@ -237,13 +245,14 @@ pub async fn magic_link_verify(
         .unwrap(),
     );
 
-    let row = sqlx::query("SELECT email FROM users WHERE id=$1")
+    let row = sqlx::query("SELECT email, is_admin FROM users WHERE id=$1")
         .bind(user_id)
         .fetch_one(&state.db)
         .await
         .map_err(|e| ApiError::Anyhow(e.into()))?;
     let email: String = row.get("email");
-    let body = Json(UserResponse { id: user_id, email });
+    let is_admin: bool = row.get("is_admin");
+    let body = Json(UserResponse { id: user_id, email, is_admin });
     Ok((headers, body))
 }
 
@@ -577,7 +586,12 @@ pub async fn sso_callback(
             return Ok((headers, Redirect::to(next)).into_response());
         }
     }
-    let body = Json(UserResponse { id: user_id, email });
+    let is_admin: bool = sqlx::query_scalar("SELECT is_admin FROM users WHERE id=$1")
+        .bind(user_id)
+        .fetch_one(&state.db)
+        .await
+        .map_err(|e| ApiError::Anyhow(e.into()))?;
+    let body = Json(UserResponse { id: user_id, email, is_admin });
     Ok((headers, body).into_response())
 }
 
@@ -621,7 +635,12 @@ pub async fn login(
         .parse()
         .unwrap(),
     );
-    let body = Json(UserResponse { id: user_id, email });
+    let is_admin: bool = sqlx::query_scalar("SELECT is_admin FROM users WHERE id=$1")
+        .bind(user_id)
+        .fetch_one(&state.db)
+        .await
+        .map_err(|e| ApiError::Anyhow(e.into()))?;
+    let body = Json(UserResponse { id: user_id, email, is_admin });
     Ok((headers, body))
 }
 
@@ -672,14 +691,15 @@ pub async fn me(
     State(state): State<AppState>,
     SessionAuth(sess): SessionAuth,
 ) -> Result<Json<UserResponse>, ApiError> {
-    let row = sqlx::query("SELECT id, email FROM users WHERE id=$1")
+    let row = sqlx::query("SELECT id, email, is_admin FROM users WHERE id=$1")
         .bind(sess.user_id)
         .fetch_one(&state.db)
         .await
         .map_err(|e| ApiError::Anyhow(e.into()))?;
     let user_id: Uuid = row.get("id");
     let email: String = row.get("email");
-    Ok(Json(UserResponse { id: user_id, email }))
+    let is_admin: bool = row.get("is_admin");
+    Ok(Json(UserResponse { id: user_id, email, is_admin }))
 }
 
 #[derive(Deserialize)]
@@ -908,7 +928,12 @@ pub async fn passkey_verify(
         .parse()
         .unwrap(),
     );
-    let body = Json(UserResponse { id: user_id, email });
+    let is_admin: bool = sqlx::query_scalar("SELECT is_admin FROM users WHERE id=$1")
+        .bind(user_id)
+        .fetch_one(&state.db)
+        .await
+        .map_err(|e| ApiError::Anyhow(e.into()))?;
+    let body = Json(UserResponse { id: user_id, email, is_admin });
     Ok((headers, body))
 }
 

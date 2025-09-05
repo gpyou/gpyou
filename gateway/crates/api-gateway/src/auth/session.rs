@@ -16,6 +16,7 @@ pub struct Session {
     pub id: Uuid,
     pub user_id: Uuid,
     pub mfa_passed: bool,
+    pub is_admin: bool,
 }
 
 pub fn hash_session_token(token: &str) -> String {
@@ -30,15 +31,20 @@ pub async fn verify_session(db: &Db, cache: &RedisPool, token: &str) -> Result<O
     let cache_key = format!("session:{token_hash}");
     if let Ok(mut conn) = cache.get().await {
         if let Ok(Some(val)) = conn.get::<_, Option<String>>(&cache_key).await {
-            let mut parts = val.splitn(3, ':');
-            if let (Some(uid), Some(mfa), Some(sid)) = (parts.next(), parts.next(), parts.next()) {
-                if let (Ok(user_id), Ok(session_id)) = (Uuid::parse_str(uid), Uuid::parse_str(sid))
+            let mut parts = val.split(':');
+            if let (Some(uid), Some(mfa), Some(sid)) =
+                (parts.next(), parts.next(), parts.next())
+            {
+                if let (Ok(user_id), Ok(session_id)) =
+                    (Uuid::parse_str(uid), Uuid::parse_str(sid))
                 {
                     let mfa_passed = mfa == "1";
+                    let is_admin = parts.next().map(|v| v == "1").unwrap_or(false);
                     return Ok(Some(Session {
                         id: session_id,
                         user_id,
                         mfa_passed,
+                        is_admin,
                     }));
                 }
             }
@@ -46,7 +52,9 @@ pub async fn verify_session(db: &Db, cache: &RedisPool, token: &str) -> Result<O
     }
 
     let row = sqlx::query(
-        "SELECT id, user_id, expires_at, mfa_verified_at FROM sessions WHERE session_token = $1 AND expires_at > now()",
+        "SELECT s.id, s.user_id, s.expires_at, s.mfa_verified_at, u.is_admin \
+         FROM sessions s JOIN users u ON s.user_id = u.id \
+         WHERE s.session_token = $1 AND s.expires_at > now()",
     )
     .bind(&token_hash)
     .fetch_optional(db)
@@ -58,17 +66,20 @@ pub async fn verify_session(db: &Db, cache: &RedisPool, token: &str) -> Result<O
         let expires_at: chrono::DateTime<chrono::Utc> = row.get("expires_at");
         let mfa_verified: Option<chrono::DateTime<chrono::Utc>> = row.get("mfa_verified_at");
         let mfa_passed = mfa_verified.is_some();
+        let is_admin: bool = row.get("is_admin");
         let session = Session {
             id: session_id,
             user_id,
             mfa_passed,
+            is_admin,
         };
         if let Ok(mut conn) = cache.get().await {
             let val = format!(
-                "{}:{}:{}",
+                "{}:{}:{}:{}",
                 user_id,
                 if mfa_passed { 1 } else { 0 },
-                session_id
+                session_id,
+                if is_admin { 1 } else { 0 }
             );
             // Cache for the remaining lifetime only
             let now = Utc::now();
