@@ -10,7 +10,7 @@ struct Cache {
     controlnets: i32,
 }
 #[derive(Serialize)]
-struct GPU {
+struct Gpu {
     name: String,
     vram_gb: i32,
 }
@@ -20,7 +20,7 @@ struct Heartbeat<'a> {
     provider_url: &'a str,
     region: &'a str,
     capabilities: Vec<&'static str>,
-    gpus: Vec<GPU>,
+    gpus: Vec<Gpu>,
     available_vram_gb: f32,
     running_jobs: i32,
     max_concurrency: i32,
@@ -39,7 +39,11 @@ pub async fn send(cfg: &Config, http: &reqwest::Client) -> anyhow::Result<()> {
     }
     let vllm_models = {
         let m = state::get_models();
-        if m.is_empty() { cfg.models.clone() } else { m }
+        if m.is_empty() {
+            cfg.models.clone()
+        } else {
+            m
+        }
     };
     let hb = Heartbeat {
         provider_id: &cfg.provider_id,
@@ -49,7 +53,7 @@ pub async fn send(cfg: &Config, http: &reqwest::Client) -> anyhow::Result<()> {
         gpus: cfg
             .gpus
             .iter()
-            .map(|(n, v)| GPU {
+            .map(|(n, v)| Gpu {
                 name: n.clone(),
                 vram_gb: *v,
             })
@@ -60,7 +64,11 @@ pub async fn send(cfg: &Config, http: &reqwest::Client) -> anyhow::Result<()> {
             let headroom = 0.8f32; // reserve for drivers/overhead/cache
             let used = state::get_running_jobs().max(0) as f32 * cfg.per_job_vram_gb.max(0.0);
             let avail = total * headroom - used;
-            if avail < 0.0 { 0.0 } else { avail }
+            if avail < 0.0 {
+                0.0
+            } else {
+                avail
+            }
         },
         running_jobs: state::get_running_jobs(),
         max_concurrency: cfg.max_concurrency,
