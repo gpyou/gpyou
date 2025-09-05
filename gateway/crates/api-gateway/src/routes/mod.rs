@@ -39,6 +39,7 @@ pub fn routes() -> Router<AppState> {
         .route("/api/auth/login", post(auth::login))
         .route("/api/auth/magic-link", post(auth::magic_link_send))
         .route("/api/auth/magic-link/verify", post(auth::magic_link_verify))
+        .route("/api/auth/verify-email", get(auth::verify_email))
         .route("/api/auth/sso/initiate", get(auth::sso_initiate))
         .route("/api/auth/sso/callback", get(auth::sso_callback))
         .route("/api/auth/logout", post(auth::logout))
