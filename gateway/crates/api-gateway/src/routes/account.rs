@@ -170,7 +170,12 @@ async fn mark_session_mfa(state: &AppState, token: &str, user_id: Uuid, session_
         .await;
     if let Ok(mut conn) = state.redis.get().await {
         let key = format!("session:{token_hash}");
-        let val = format!("{}:{}:{}", user_id, 1, session_id);
+        let is_admin: bool = sqlx::query_scalar("SELECT is_admin FROM users WHERE id=$1")
+            .bind(user_id)
+            .fetch_one(&state.db)
+            .await
+            .unwrap_or(false);
+        let val = format!("{}:{}:{}:{}", user_id, 1, session_id, if is_admin { 1 } else { 0 });
         if let Ok(ttl) = conn.ttl::<_, i64>(&key).await {
             if ttl > 0 {
                 let _: Result<(), _> = conn.set_ex(&key, val, ttl as u64).await;

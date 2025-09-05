@@ -11,7 +11,7 @@ use sqlx::Row;
 use uuid::Uuid;
 
 use super::AppState;
-use crate::{auth::ApiAuth, errors::ApiError};
+use crate::{auth::{Admin, ApiAuth}, errors::ApiError};
 
 #[derive(Serialize)]
 pub struct ApiKeyMeta {
@@ -41,6 +41,7 @@ pub struct PricingUpdate {
 
 pub async fn list_api_keys(
     State(state): State<AppState>,
+    _admin: Admin,
     ApiAuth(p): ApiAuth,
 ) -> Result<Json<Vec<ApiKeyMeta>>, ApiError> {
     let rows = sqlx::query(
@@ -69,6 +70,7 @@ pub async fn list_api_keys(
 
 pub async fn create_api_key(
     State(state): State<AppState>,
+    _admin: Admin,
     ApiAuth(p): ApiAuth,
 ) -> Result<Json<CreatedKey>, ApiError> {
     // sk_live_ + 32 bytes base64url (26–43 chars), we’ll just hex-ish for simplicity
@@ -100,6 +102,7 @@ pub async fn create_api_key(
 
 pub async fn upsert_pricing_model(
     State(state): State<AppState>,
+    _admin: Admin,
     ApiAuth(_): ApiAuth,
     Json(payload): Json<PricingUpdate>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
