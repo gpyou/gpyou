@@ -481,8 +481,14 @@ pub async fn sso_callback(
         .parse()
         .unwrap(),
     );
+    // Final redirect to `next` if present and safe; else return JSON body
+    if let Some(next) = ctx.get("next").and_then(|v| v.as_str()) {
+        if next.starts_with('/') && !next.starts_with("//") {
+            return Ok((headers, Redirect::to(next)).into_response());
+        }
+    }
     let body = Json(UserResponse { id: user_id, email });
-    Ok((headers, body))
+    Ok((headers, body).into_response())
 }
 
 pub async fn login(
@@ -886,6 +892,7 @@ async fn verify_id_token_with_jwks(
     let header = decode_header(id_token).map_err(|_| ApiError::Unauthorized)?;
     let alg = match header.alg {
         Algorithm::RS256 => Algorithm::RS256,
+        Algorithm::ES256 => Algorithm::ES256,
         _ => return Err(ApiError::Unauthorized),
     };
     let kid = header.kid;
@@ -915,7 +922,7 @@ async fn verify_id_token_with_jwks(
         let kty = k.get("kty").and_then(|v| v.as_str()).unwrap_or("");
         let this_kid = k.get("kid").and_then(|v| v.as_str());
         let this_alg = k.get("alg").and_then(|v| v.as_str());
-        if kty == "RSA" {
+        if kty == "RSA" && alg == Algorithm::RS256 {
             if let (Some(n), Some(e)) = (k.get("n").and_then(|v| v.as_str()), k.get("e").and_then(|v| v.as_str())) {
                 // Match by kid when present; otherwise, accept first matching alg
                 let kid_ok = match (&kid, this_kid) { (Some(want), Some(have)) => want == have, (None, _) => true, _ => false };
@@ -924,6 +931,27 @@ async fn verify_id_token_with_jwks(
                     decoding_key = Some(DecodingKey::from_rsa_components(n, e).map_err(|_| ApiError::Unauthorized)?);
                     break;
                 }
+            }
+        } else if kty == "EC" && alg == Algorithm::ES256 {
+            if let (Some(crv), Some(x), Some(y)) = (
+                k.get("crv").and_then(|v| v.as_str()),
+                k.get("x").and_then(|v| v.as_str()),
+                k.get("y").and_then(|v| v.as_str()),
+            ) {
+                if crv != "P-256" { continue; }
+                let kid_ok = match (&kid, this_kid) { (Some(want), Some(have)) => want == have, (None, _) => true, _ => false };
+                let alg_ok = this_alg.map(|a| a == "ES256").unwrap_or(true);
+                if !kid_ok || !alg_ok { continue; }
+                let x = URL_SAFE_NO_PAD.decode(x.as_bytes()).or_else(|_| base64::engine::general_purpose::STANDARD.decode(x.as_bytes())).map_err(|_| ApiError::Unauthorized)?;
+                let y = URL_SAFE_NO_PAD.decode(y.as_bytes()).or_else(|_| base64::engine::general_purpose::STANDARD.decode(y.as_bytes())).map_err(|_| ApiError::Unauthorized)?;
+                if x.len() != 32 || y.len() != 32 { continue; }
+                let mut uncompressed = Vec::with_capacity(65);
+                uncompressed.push(0x04);
+                uncompressed.extend_from_slice(&x);
+                uncompressed.extend_from_slice(&y);
+                let spki = ec_point_to_spki(&uncompressed);
+                decoding_key = Some(DecodingKey::from_ec_der(&spki));
+                break;
             }
         }
     }
@@ -954,10 +982,17 @@ async fn verify_id_token_with_jwks(
         if got != want { return Err(ApiError::Unauthorized); }
     }
 
-    // exp
+    // Time validation with leeway
+    const SSO_SKEW_SECS: i64 = 300; // 5 minutes
+    let now = Utc::now().timestamp();
     if let Some(exp) = claims.get("exp").and_then(|v| v.as_i64()) {
-        let now = Utc::now().timestamp();
-        if exp <= now { return Err(ApiError::Unauthorized); }
+        if exp + SSO_SKEW_SECS <= now { return Err(ApiError::Unauthorized); }
+    }
+    if let Some(nbf) = claims.get("nbf").and_then(|v| v.as_i64()) {
+        if nbf - SSO_SKEW_SECS > now { return Err(ApiError::Unauthorized); }
+    }
+    if let Some(iat) = claims.get("iat").and_then(|v| v.as_i64()) {
+        if iat - SSO_SKEW_SECS > now { return Err(ApiError::Unauthorized); }
     }
 
     Ok(claims)
