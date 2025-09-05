@@ -26,11 +26,13 @@ Required variables:
 | `PROVIDER_URL` | Base URL of the provider API, e.g. `http://127.0.0.1:8000/v1`. |
 | `REGION` | Region where the provider runs. |
 | `MODELS` | Comma-separated list of model names served by the provider. |
-| `GPU_NAME` | Name of the GPU. |
-| `GPU_VRAM_GB` | GPU memory in gigabytes. |
+| `GPU_NAMES` | Comma-separated list of GPU names. `GPU_NAME` is also supported for single GPU setups. |
+| `GPU_VRAM_GB` | Comma-separated GPU memory in gigabytes matching `GPU_NAMES`, or a single value. |
 | `PERF_NORM` | Normalized performance score for the hardware. |
 | `MAX_CONCURRENCY` | Maximum number of concurrent jobs. |
 | `HEARTBEAT_MS` | Interval in milliseconds between heartbeat requests. |
+
+`GPU_NAME` with a single `GPU_VRAM_GB` value is still accepted for backward compatibility.
 
 Optional:
 
@@ -56,8 +58,8 @@ PROVIDER_ID=example-provider
 PROVIDER_URL=http://127.0.0.1:8000/v1
 REGION=us-east
 MODELS=gpt-4,gpt-3.5
-GPU_NAME=NVIDIA A100
-GPU_VRAM_GB=40
+GPU_NAMES=NVIDIA A100,NVIDIA H100
+GPU_VRAM_GB=40,80
 PERF_NORM=1.0
 MAX_CONCURRENCY=4
 HEARTBEAT_MS=1000
@@ -73,7 +75,7 @@ Environment variables can also be supplied directly:
 
 ```sh
 RELAY_BASE=... PROVIDER_ID=... PROVIDER_URL=... REGION=... MODELS=... \
-GPU_NAME=... GPU_VRAM_GB=... PERF_NORM=1.0 MAX_CONCURRENCY=4 HEARTBEAT_MS=1000 \
+GPU_NAMES=... GPU_VRAM_GB=... PERF_NORM=1.0 MAX_CONCURRENCY=4 HEARTBEAT_MS=1000 \
 GATEWAY_BASE=http://127.0.0.1:8787 VLLM_BASE_URL=http://127.0.0.1:8001/v1 \
 COMFY_DIRECT_URL=http://127.0.0.1:8188 PROGRESS_INTERVAL_MS=2000 \
 cargo run
