@@ -65,6 +65,32 @@ simnet-down:
 	    break; \
 	  fi; \
 	done
+	@# Post-check: handle lingering VLLM GPU processes
+	@if command -v nvidia-smi >/dev/null 2>&1; then \
+	  PIDS=$$(nvidia-smi --query-compute-apps=pid,process_name --format=csv,noheader 2>/dev/null | awk -F, '/VLLM::EngineCore/ {gsub(/ /, "", $$1); print $$1}'); \
+	  if [ -n "$$PIDS" ]; then \
+	    HKILL=0; CKILL=0; HOST_PIDS=""; \
+	    for pid in $$PIDS; do \
+	      CID=$$(grep -Eo '[0-9a-f]{64}' /proc/$$pid/cgroup 2>/dev/null | head -n1 || true); \
+	      if [ -n "$$CID" ] && docker ps -aq --no-trunc | grep -q $$CID; then \
+	        docker rm -f $$CID >/dev/null 2>&1 || true; \
+	        CKILL=$$((CKILL+1)); \
+	      else \
+	        HOST_PIDS="$$HOST_PIDS $$pid"; \
+	      fi; \
+	    done; \
+	    if [ $$CKILL -gt 0 ]; then echo "Cleaned $$CKILL VLLM container process(es)"; fi; \
+	    if [ -n "$$HOST_PIDS" ]; then \
+	      HNUM=$$(echo $$HOST_PIDS | wc -w | tr -d ' '); \
+	      if [ "$(KILL_VLLM_HOST)" = "1" ]; then \
+	        kill -9 $$HOST_PIDS >/dev/null 2>&1 || true; \
+	        echo "Terminated $$HNUM host VLLM process(es)"; \
+	      else \
+	        echo "Warning: $$HNUM host VLLM process(es) still using GPU (set KILL_VLLM_HOST=1 to kill)"; \
+	      fi; \
+	    fi; \
+	  fi; \
+	fi
 
 simnet-logs:
 	$(DC) $(DC_UP_ARGS) logs -f --tail=200
