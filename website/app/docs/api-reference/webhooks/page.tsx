@@ -1,4 +1,11 @@
+import { forModel } from "@/lib/pricing";
+
 export default function WebhooksPage() {
+  const small = forModel("small");
+  const unitPrices = {
+    Cin: small.usd_per_1k_prompt * 1000,
+    Cout: small.usd_per_1k_output * 1000,
+  };
   const hero = {
     title: "Webhooks",
     kicker: "API Reference • Event delivery & HMAC signing",
@@ -186,7 +193,7 @@ async def gpyou(req: Request,
     "model_tier": "Small",
     "prompt_tokens": 412,
     "output_tokens": 1024,
-    "unit_prices": { "Cin": 0.30, "Cout": 2.40 },
+    "unit_prices": { "Cin": ${unitPrices.Cin.toFixed(2)}, "Cout": ${unitPrices.Cout.toFixed(2)} },
     "ts_start": 1724551001,
     "ts_end": 1724551002,
     "status": "ok",

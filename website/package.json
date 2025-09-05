@@ -9,7 +9,8 @@
     "start": "PORT=3009 next start",
     "lint": "eslint",
     "typecheck": "tsc --noEmit",
-    "test": "node --test"
+    "test": "node --test && npm run check:doc-prices",
+    "check:doc-prices": "../scripts/check-doc-prices.sh"
   },
   "dependencies": {
     "lucide-react": "^0.542.0",

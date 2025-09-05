@@ -14,6 +14,7 @@ pub mod embeddings;
 pub mod health;
 pub mod llm;
 pub mod models;
+pub mod pricing;
 pub mod providers;
 pub mod studio;
 pub mod usage;
@@ -36,6 +37,7 @@ pub fn routes() -> Router<AppState> {
         .route("/v1/chat/completions", post(chat::chat_completions))
         .route("/v1/embeddings", post(embeddings::embeddings))
         .route("/v1/models", get(models::models))
+        .route("/v1/pricing", get(pricing::spec))
         // Health
         .route("/health", get(health::healthz))
         // Billing / Estimates

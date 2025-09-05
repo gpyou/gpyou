@@ -1,6 +1,7 @@
 // app/docs/onchain/gpy-token/page.tsx
 
 import type { CSSProperties } from "react";
+import { forModel } from "@/lib/pricing";
 
 type CSSVars = CSSProperties & {
   "--c-copper"?: string;
@@ -47,6 +48,11 @@ function Callout({
 }
 
 export default function DocsGpyTokenPage() {
+  const nano = forModel("nano");
+  const unitPrices = {
+    Cin: nano.usd_per_1k_prompt * 1000,
+    Cout: nano.usd_per_1k_output * 1000,
+  };
   const rootStyle: CSSVars = {
     "--c-copper": BRAND.colors.copper,
     "--c-verdigris": BRAND.colors.verdigris,
@@ -159,7 +165,7 @@ export default function DocsGpyTokenPage() {
   "model_tier": "Nano|Small|Large",
   "prompt_tokens": 412,
   "output_tokens": 1024,
-  "unit_prices": { "Cin": 0.15, "Cout": 1.20 }, // USD / 1M tokens
+  "unit_prices": { "Cin": ${unitPrices.Cin.toFixed(2)}, "Cout": ${unitPrices.Cout.toFixed(2)} }, // USD / 1M tokens
   "ts_start": 1724551001,
   "ts_end": 1724551002,
   "status": "ok",
