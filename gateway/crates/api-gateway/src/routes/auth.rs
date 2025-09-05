@@ -2,8 +2,8 @@ use anyhow::anyhow;
 use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier};
 use axum::{
     extract::{Query, State},
-    http::{header, HeaderMap},
-    response::IntoResponse,
+    http::{header, HeaderMap, StatusCode},
+    response::{IntoResponse, Redirect},
     Json,
 };
 use password_hash::{
@@ -222,51 +222,214 @@ pub async fn magic_link_verify(
 
 #[derive(Deserialize)]
 pub struct SsoInitParams {
+    // Either an organization-scoped SSO (preferred for enterprise) or a
+    // simple provider name for generic login. For now we use org_id to
+    // resolve issuer/client values.
     pub org_id: Uuid,
+    pub next: Option<String>,
 }
 
 pub async fn sso_initiate(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Query(params): Query<SsoInitParams>,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<impl IntoResponse, ApiError> {
+    // Look up OIDC config for org
     let row = sqlx::query(
-        "SELECT issuer, client_id FROM org_sso_configs WHERE org_id=$1",
+        "SELECT issuer, client_id, client_secret FROM org_sso_configs WHERE org_id=$1",
     )
     .bind(params.org_id)
     .fetch_optional(&state.db)
     .await
     .map_err(|e| ApiError::Anyhow(e.into()))?;
 
-    if let Some(row) = row {
-        let issuer: String = row.get("issuer");
-        let client_id: String = row.get("client_id");
-        let url = format!(
-            "{issuer}/authorize?client_id={client_id}&response_type=code",
-        );
-        Ok(Json(serde_json::json!({ "url": url })))
-    } else {
-        Ok(Json(serde_json::json!({})))
+    let Some(row) = row else {
+        return Ok((StatusCode::BAD_REQUEST, "SSO not configured for org").into_response());
+    };
+
+    let issuer: String = row.get("issuer");
+    let client_id: String = row.get("client_id");
+    let client_secret: String = row.get("client_secret");
+
+    // Discover provider endpoints
+    let well_known = format!("{}/.well-known/openid-configuration", issuer.trim_end_matches('/'));
+    let cfg_resp = state
+        .http
+        .get(&well_known)
+        .send()
+        .await
+        .map_err(|e| ApiError::Anyhow(e.into()))?;
+    if !cfg_resp.status().is_success() {
+        return Ok((StatusCode::BAD_GATEWAY, "Issuer discovery failed").into_response());
     }
+    let cfg_json: serde_json::Value = cfg_resp
+        .json()
+        .await
+        .map_err(|e| ApiError::Anyhow(e.into()))?;
+    let auth_endpoint = cfg_json
+        .get("authorization_endpoint")
+        .and_then(|v| v.as_str())
+        .ok_or(ApiError::Unauthorized)?
+        .to_string();
+    let token_endpoint = cfg_json
+        .get("token_endpoint")
+        .and_then(|v| v.as_str())
+        .ok_or(ApiError::Unauthorized)?
+        .to_string();
+    let userinfo_endpoint = cfg_json
+        .get("userinfo_endpoint")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+
+    // Compute redirect_uri based on request headers
+    let host = headers
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("localhost");
+    let scheme = headers
+        .get("X-Forwarded-Proto")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or(if state.cfg.cookie_secure { "https" } else { "http" });
+    let redirect_uri = format!("{}://{}/api/auth/sso/callback", scheme, host);
+
+    // Create state and cache ephemeral context in Redis
+    let mut raw = [0u8; 16];
+    OsRng.fill_bytes(&mut raw);
+    let state_str = URL_SAFE_NO_PAD.encode(raw);
+    let ctx = serde_json::json!({
+        "org_id": params.org_id,
+        "issuer": issuer,
+        "client_id": client_id,
+        "client_secret": client_secret,
+        "token_endpoint": token_endpoint,
+        "userinfo_endpoint": userinfo_endpoint,
+        "redirect_uri": redirect_uri,
+        "next": params.next,
+    })
+    .to_string();
+    if let Ok(mut conn) = state.redis.get().await {
+        let key = format!("sso:state:{}", state_str);
+        let _: Result<(), _> = conn.set_ex(key, ctx, 600).await; // 10 min TTL
+    }
+
+    // Build authorization URL
+    let mut url = reqwest::Url::parse(&auth_endpoint).map_err(|e| ApiError::Anyhow(e.into()))?;
+    {
+        let mut qp = url.query_pairs_mut();
+        qp.append_pair("response_type", "code");
+        qp.append_pair("client_id", &client_id);
+        qp.append_pair("redirect_uri", &redirect_uri);
+        qp.append_pair("scope", "openid email profile");
+        qp.append_pair("state", &state_str);
+    }
+
+    Ok(Redirect::to(url.as_str()).into_response())
 }
 
 #[derive(Deserialize)]
 pub struct SsoCallbackParams {
-    pub provider: String,
-    pub provider_id: String,
-    pub email: String,
+    pub code: String,
+    pub state: String,
 }
 
 pub async fn sso_callback(
     State(state): State<AppState>,
     Query(params): Query<SsoCallbackParams>,
 ) -> Result<impl IntoResponse, ApiError> {
-    let email = params.email.to_lowercase();
+    // Load and consume state from Redis
+    let ctx_opt = if let Ok(mut conn) = state.redis.get().await {
+        let key = format!("sso:state:{}", params.state);
+        // Get then delete
+        let val: Option<String> = conn.get(&key).await.unwrap_or(None);
+        let _: Result<(), _> = conn.del(&key).await; // best effort
+        val
+    } else {
+        None
+    };
+    let ctx_str = ctx_opt.ok_or(ApiError::Unauthorized)?;
+    let ctx: serde_json::Value = serde_json::from_str(&ctx_str).map_err(|_| ApiError::Unauthorized)?;
+    let issuer = ctx.get("issuer").and_then(|v| v.as_str()).ok_or(ApiError::Unauthorized)?;
+    let client_id = ctx.get("client_id").and_then(|v| v.as_str()).ok_or(ApiError::Unauthorized)?;
+    let client_secret = ctx.get("client_secret").and_then(|v| v.as_str()).ok_or(ApiError::Unauthorized)?;
+    let token_endpoint = ctx.get("token_endpoint").and_then(|v| v.as_str()).ok_or(ApiError::Unauthorized)?;
+    let userinfo_endpoint = ctx.get("userinfo_endpoint").and_then(|v| v.as_str()).unwrap_or("");
+    let redirect_uri = ctx.get("redirect_uri").and_then(|v| v.as_str()).ok_or(ApiError::Unauthorized)?;
 
+    // Exchange code for tokens
+    let form = [
+        ("grant_type", "authorization_code"),
+        ("code", params.code.as_str()),
+        ("redirect_uri", redirect_uri),
+        ("client_id", client_id),
+        ("client_secret", client_secret),
+    ];
+    let resp = state
+        .http
+        .post(token_endpoint)
+        .form(&form)
+        .send()
+        .await
+        .map_err(|e| ApiError::Anyhow(e.into()))?;
+    if !resp.status().is_success() {
+        return Err(ApiError::Unauthorized);
+    }
+    let token_set: serde_json::Value = resp.json().await.map_err(|e| ApiError::Anyhow(e.into()))?;
+    let access_token = token_set.get("access_token").and_then(|v| v.as_str());
+    let id_token = token_set.get("id_token").and_then(|v| v.as_str());
+
+    // Fetch user info (prefer userinfo endpoint via access token)
+    let (provider, provider_id, email) = if let Some(at) = access_token {
+        if userinfo_endpoint.is_empty() {
+            return Err(ApiError::Unauthorized);
+        }
+        let ui_resp = state
+            .http
+            .get(userinfo_endpoint)
+            .bearer_auth(at)
+            .send()
+            .await
+            .map_err(|e| ApiError::Anyhow(e.into()))?;
+        if !ui_resp.status().is_success() {
+            return Err(ApiError::Unauthorized);
+        }
+        let ui: serde_json::Value = ui_resp.json().await.map_err(|e| ApiError::Anyhow(e.into()))?;
+        let sub = ui.get("sub").and_then(|v| v.as_str()).ok_or(ApiError::Unauthorized)?;
+        let email = ui.get("email").and_then(|v| v.as_str()).ok_or(ApiError::Unauthorized)?;
+        (issuer.to_string(), sub.to_string(), email.to_lowercase())
+    } else if let Some(idt) = id_token {
+        // As a fallback, parse ID token claims without signature verification.
+        // This is acceptable only because the token was obtained via a successful
+        // code exchange against the configured provider with our client creds.
+        let parts: Vec<&str> = idt.split('.').collect();
+        if parts.len() < 2 { return Err(ApiError::Unauthorized); }
+        let claims_b64 = parts[1];
+        let claims_bytes = URL_SAFE_NO_PAD
+            .decode(claims_b64.as_bytes())
+            .or_else(|_| base64::engine::general_purpose::STANDARD.decode(claims_b64.as_bytes()))
+            .map_err(|_| ApiError::Unauthorized)?;
+        let claims: serde_json::Value = serde_json::from_slice(&claims_bytes).map_err(|_| ApiError::Unauthorized)?;
+        // Basic issuer/audience checks based on discovered context
+        if let Some(iss) = claims.get("iss").and_then(|v| v.as_str()) {
+            if iss != issuer { return Err(ApiError::Unauthorized); }
+        }
+        if let Some(aud) = claims.get("aud") {
+            let ok = if let Some(s) = aud.as_str() { s == client_id } else if let Some(arr) = aud.as_array() { arr.iter().any(|v| v.as_str() == Some(client_id)) } else { false };
+            if !ok { return Err(ApiError::Unauthorized); }
+        }
+        let sub = claims.get("sub").and_then(|v| v.as_str()).ok_or(ApiError::Unauthorized)?;
+        let email = claims.get("email").and_then(|v| v.as_str()).ok_or(ApiError::Unauthorized)?;
+        (issuer.to_string(), sub.to_string(), email.to_lowercase())
+    } else {
+        return Err(ApiError::Unauthorized);
+    };
+
+    // Link or create the user and identity mapping
     let user_id = if let Some(row) = sqlx::query(
         "SELECT user_id FROM user_identities WHERE provider=$1 AND provider_id=$2",
     )
-    .bind(&params.provider)
-    .bind(&params.provider_id)
+    .bind(&provider)
+    .bind(&provider_id)
     .fetch_optional(&state.db)
     .await
     .map_err(|e| ApiError::Anyhow(e.into()))? {
@@ -291,8 +454,8 @@ pub async fn sso_callback(
             "INSERT INTO user_identities (user_id, provider, provider_id) VALUES ($1,$2,$3) ON CONFLICT (provider, provider_id) DO NOTHING",
         )
         .bind(user_id)
-        .bind(&params.provider)
-        .bind(&params.provider_id)
+        .bind(&provider)
+        .bind(&provider_id)
         .execute(&state.db)
         .await
         .map_err(|e| ApiError::Anyhow(e.into()))?;
@@ -300,6 +463,7 @@ pub async fn sso_callback(
         user_id
     };
 
+    // Create a session marked as MFA-passed (SSO)
     let token = create_session(&state, user_id, true).await?;
     let mut headers = HeaderMap::new();
     let secure_suffix = if state.cfg.cookie_secure { "; Secure" } else { "" };
