@@ -8,6 +8,7 @@ use crate::ws::ProviderHub;
 use crate::{config::Config, db::Db, redis::RedisPool};
 
 pub mod admin;
+pub mod auth;
 pub mod billing;
 pub mod chat;
 pub mod embeddings;
@@ -31,6 +32,11 @@ pub struct AppState {
 
 pub fn routes() -> Router<AppState> {
     Router::new()
+        // User authentication
+        .route("/api/auth/register", post(auth::register))
+        .route("/api/auth/login", post(auth::login))
+        .route("/api/auth/logout", post(auth::logout))
+        .route("/api/auth/me", get(auth::me))
         // Metrics for Prometheus
         .route("/metrics", get(crate::metrics::scrape))
         // OpenAI-compatible
