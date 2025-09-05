@@ -10,12 +10,13 @@ type Passkey = { id: string; label: string; addedAt: string };
 export default function AccountSecurityPage() {
   const [totpEnabled, setTotpEnabled] = useState(false);
   const [totpSecret, setTotpSecret] = useState<string | null>(null);
+  const [totpUri, setTotpUri] = useState<string | null>(null);
+  const [backupCodes, setBackupCodes] = useState<string[] | null>(null);
   const [passkeys, setPasskeys] = useState<Passkey[]>([]);
   const [sessions, setSessions] = useState<Session[]>([]);
 
   useEffect(() => {
     // TODO: GET /api/account/security
-    setTotpEnabled(true);
     setPasskeys([
       { id: "pk1", label: "Laptop Chrome", addedAt: "2025-07-10" },
       { id: "pk2", label: "Phone", addedAt: "2025-08-03" },
@@ -26,18 +27,49 @@ export default function AccountSecurityPage() {
     ]);
   }, []);
 
-  function enableTotp() {
-    // TODO: POST /api/account/security/totp/setup -> returns secret & QR
-    setTotpSecret("JBSWY3DPEHPK3PXP");
+  async function enableTotp() {
+    const { ok, data } = await fetchJson<{ secret: string; uri: string }>(
+      "/api/account/security/totp/setup",
+      { method: "POST" }
+    );
+    if (!ok || !data) {
+      alert("Failed to start TOTP setup");
+      return;
+    }
+    setTotpSecret(data.secret);
+    setTotpUri(data.uri);
+    setBackupCodes(null);
   }
-  function confirmTotp() {
-    // TODO: POST /api/account/security/totp/confirm { code }
+  async function confirmTotp() {
+    const code = window
+      .prompt("Enter the 6-digit code from your authenticator")
+      ?.trim();
+    if (!code) return;
+    const { ok, data } = await fetchJson<{ backup_codes: string[] }>(
+      "/api/account/security/totp/confirm",
+      { method: "POST", body: { code } }
+    );
+    if (!ok || !data) {
+      alert("Invalid code");
+      return;
+    }
     setTotpEnabled(true);
     setTotpSecret(null);
+    setTotpUri(null);
+    setBackupCodes(data.backup_codes);
   }
-  function disableTotp() {
-    // TODO: POST /api/account/security/totp/disable
+  async function disableTotp() {
+    const res = await fetchJson("/api/account/security/totp/disable", {
+      method: "POST",
+    });
+    if (!res.ok) {
+      alert("Failed to disable TOTP");
+      return;
+    }
     setTotpEnabled(false);
+    setTotpSecret(null);
+    setTotpUri(null);
+    setBackupCodes(null);
   }
 
   // Helpers for WebAuthn (passkeys)
@@ -156,9 +188,38 @@ export default function AccountSecurityPage() {
             </div>
             {totpSecret && (
               <div className="mt-4 rounded-lg border border-neutral-800 bg-neutral-950 p-4 text-sm">
-                <div className="text-neutral-300">Setup code: <span className="font-mono">{totpSecret}</span></div>
-                <div className="mt-2 text-xs text-neutral-500">Scan QR in your Authenticator app, then enter a 6-digit code to confirm.</div>
-                <button onClick={confirmTotp} className="mt-3 rounded-lg border border-neutral-700 bg-neutral-100/5 px-3 py-1.5 text-sm hover:border-neutral-500 hover:bg-neutral-100/10">I’ve entered the code</button>
+                {totpUri && (
+                  <img
+                    src={`https://api.qrserver.com/v1/create-qr-code/?size=200x200&data=${encodeURIComponent(totpUri)}`}
+                    alt="TOTP QR"
+                    className="mx-auto h-40 w-40"
+                  />
+                )}
+                <div className="mt-3 text-neutral-300">
+                  Setup code: <span className="font-mono">{totpSecret}</span>
+                </div>
+                <div className="mt-2 text-xs text-neutral-500">
+                  Scan QR in your Authenticator app, then enter a 6-digit code to confirm.
+                </div>
+                <button
+                  onClick={confirmTotp}
+                  className="mt-3 rounded-lg border border-neutral-700 bg-neutral-100/5 px-3 py-1.5 text-sm hover:border-neutral-500 hover:bg-neutral-100/10"
+                >
+                  I’ve entered the code
+                </button>
+              </div>
+            )}
+            {backupCodes && (
+              <div className="mt-4 rounded-lg border border-neutral-800 bg-neutral-950 p-4 text-sm">
+                <div className="font-semibold text-neutral-200">Backup codes</div>
+                <ul className="mt-2 grid grid-cols-2 gap-2 font-mono text-base">
+                  {backupCodes.map((c) => (
+                    <li key={c}>{c}</li>
+                  ))}
+                </ul>
+                <div className="mt-2 text-xs text-neutral-500">
+                  Each code can be used once. Store them somewhere safe.
+                </div>
               </div>
             )}
           </div>
