@@ -19,35 +19,76 @@ export default function OrgSsoPage({ params }: { params: { orgId: string } }) {
   const [scimToken, setScimToken] = useState("sk_scim_********************************");
 
   useEffect(() => {
-    // TODO: GET /api/orgs/:id/sso
-    setMode("oidc");
-    setIssuer("https://accounts.google.com");
-    setClientId("google-client-id");
-    setSsoUrl("https://login.gpynet.com/callback");
-    setDomains([{ id: "d1", domain: "acme.com", verified: true, addedAt: "2025-08-10" }]);
+    async function load() {
+      try {
+        const res = await fetch(`/api/orgs/${params.orgId}/sso`);
+        if (!res.ok) throw new Error("failed to fetch sso settings");
+        const data = await res.json();
+        setMode(data.mode ?? "disabled");
+        setIssuer(data.issuer ?? "");
+        setClientId(data.clientId ?? "");
+        setClientSecret(data.clientSecret ?? "");
+        setSsoUrl(data.ssoUrl ?? "");
+        setJit(data.jit ?? "on");
+        setDomains(data.domains ?? []);
+        setScimToken(data.scimToken ?? "");
+      } catch (err) {
+        console.error(err);
+      }
+    }
+    load();
   }, [params.orgId]);
 
-  function save(e: FormEvent) {
+  async function save(e: FormEvent) {
     e.preventDefault();
-    // TODO: POST /api/orgs/:id/sso
-    alert("Saved (mock).");
+    try {
+      await fetch(`/api/orgs/${params.orgId}/sso`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ mode, issuer, clientId, clientSecret, ssoUrl, jit }),
+      });
+    } catch (err) {
+      console.error(err);
+    }
   }
 
-  function addDomain(e: FormEvent) {
+  async function addDomain(e: FormEvent) {
     e.preventDefault();
-    // TODO: POST /api/orgs/:id/sso/domains
-    setDomains((d) => [{ id: Math.random().toString(36).slice(2, 8), domain: newDomain, verified: false, addedAt: new Date().toISOString() }, ...d]);
-    setNewDomain("");
+    try {
+      const res = await fetch(`/api/orgs/${params.orgId}/sso/domains`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ domain: newDomain }),
+      });
+      if (res.ok) {
+        const domain = await res.json();
+        setDomains((d) => [domain, ...d]);
+        setNewDomain("");
+      }
+    } catch (err) {
+      console.error(err);
+    }
   }
 
-  function removeDomain(id: string) {
-    // TODO: DELETE /api/orgs/:id/sso/domains/:id
-    setDomains((d) => d.filter((x) => x.id !== id));
+  async function removeDomain(id: string) {
+    try {
+      const res = await fetch(`/api/orgs/${params.orgId}/sso/domains/${id}`, { method: "DELETE" });
+      if (res.ok) setDomains((d) => d.filter((x) => x.id !== id));
+    } catch (err) {
+      console.error(err);
+    }
   }
 
-  function rotateScim() {
-    // TODO: POST /api/orgs/:id/sso/scim/rotate
-    setScimToken("sk_scim_************************************");
+  async function rotateScim() {
+    try {
+      const res = await fetch(`/api/orgs/${params.orgId}/sso/scim/rotate`, { method: "POST" });
+      if (res.ok) {
+        const data = await res.json();
+        setScimToken(data.token ?? "");
+      }
+    } catch (err) {
+      console.error(err);
+    }
   }
 
   return (
