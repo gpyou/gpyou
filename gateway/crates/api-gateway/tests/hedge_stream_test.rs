@@ -94,6 +94,7 @@ async fn make_gateway_state(scheduler_base: String) -> api_gateway::routes::AppS
         hmac_active_kid: "kid1".to_string(),
         comfy_direct_url: None,
         dev_override_provider_key: None,
+        cookie_secure: false,
         scheduler_base_urls: vec![scheduler_base],
         region: Some("test".to_string()),
         rate_limit_namespace: "rl".to_string(),

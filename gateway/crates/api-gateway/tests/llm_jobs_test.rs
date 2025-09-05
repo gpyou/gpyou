@@ -70,6 +70,7 @@ async fn llm_job_lifecycle_direct_vllm() {
         hmac_active_kid: "kid1".to_string(),
         comfy_direct_url: None,
         dev_override_provider_key: None,
+        cookie_secure: false,
         scheduler_base_urls: vec![],
         region: Some("test".to_string()),
         rate_limit_namespace: "rl".to_string(),
@@ -103,4 +104,3 @@ async fn llm_job_lifecycle_direct_vllm() {
     assert!(row.try_get::<Option<chrono::DateTime<chrono::Utc>>, _>(2).ok().flatten().is_some());
     assert!(row.try_get::<Option<chrono::DateTime<chrono::Utc>>, _>(3).ok().flatten().is_some());
 }
-

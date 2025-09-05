@@ -113,6 +113,7 @@ async fn scheduler_stream_lifecycle_with_ack() {
         hmac_active_kid: "kid1".to_string(),
         comfy_direct_url: None,
         dev_override_provider_key: Some("override".to_string()),
+        cookie_secure: false,
         scheduler_base_urls: vec![sched_base.clone()],
         region: Some("test".to_string()),
         rate_limit_namespace: "rl".to_string(),
@@ -172,4 +173,3 @@ async fn scheduler_stream_lifecycle_with_ack() {
     let job_status: String = job_status_row.get(0);
     assert_eq!(job_status, "COMPLETED");
 }
-
