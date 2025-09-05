@@ -24,14 +24,25 @@ export default function OrgSsoPage({ params }: { params: { orgId: string } }) {
         const res = await fetch(`/api/orgs/${params.orgId}/sso`);
         if (!res.ok) throw new Error("failed to fetch sso settings");
         const data = await res.json();
-        setMode(data.mode ?? "disabled");
-        setIssuer(data.issuer ?? "");
-        setClientId(data.clientId ?? "");
-        setClientSecret(data.clientSecret ?? "");
-        setSsoUrl(data.ssoUrl ?? "");
-        setJit(data.jit ?? "on");
-        setDomains(data.domains ?? []);
-        setScimToken(data.scimToken ?? "");
+        if (data) {
+          setMode(data.mode ?? "disabled");
+          setIssuer(data.issuer ?? "");
+          setClientId(data.clientId ?? "");
+          setClientSecret(data.clientSecret ?? "");
+          setSsoUrl(data.ssoUrl ?? "");
+          setJit(data.jit ?? "on");
+          setDomains(data.domains ?? []);
+          setScimToken(data.scimToken ?? "");
+        } else {
+          setMode("disabled");
+          setIssuer("");
+          setClientId("");
+          setClientSecret("");
+          setSsoUrl("");
+          setJit("on");
+          setDomains([]);
+          setScimToken("");
+        }
       } catch (err) {
         console.error(err);
       }
@@ -62,8 +73,13 @@ export default function OrgSsoPage({ params }: { params: { orgId: string } }) {
       });
       if (res.ok) {
         const domain = await res.json();
-        setDomains((d) => [domain, ...d]);
-        setNewDomain("");
+        if (domain) {
+          setDomains((d) => [domain, ...d]);
+          setNewDomain("");
+        } else {
+          setDomains([]);
+          setNewDomain("");
+        }
       }
     } catch (err) {
       console.error(err);
@@ -84,7 +100,11 @@ export default function OrgSsoPage({ params }: { params: { orgId: string } }) {
       const res = await fetch(`/api/orgs/${params.orgId}/sso/scim/rotate`, { method: "POST" });
       if (res.ok) {
         const data = await res.json();
-        setScimToken(data.token ?? "");
+        if (data) {
+          setScimToken(data.token ?? "");
+        } else {
+          setScimToken("");
+        }
       }
     } catch (err) {
       console.error(err);

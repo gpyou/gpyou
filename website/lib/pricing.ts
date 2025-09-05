@@ -28,9 +28,14 @@ async function fetchSpec(): Promise<PricingSpec> {
   try {
     const res = await fetch(url, { cache: "force-cache", next: { revalidate: 300 } as any });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const data = (await res.json()) as PricingSpec;
-    cachedSpec = data;
-    return data;
+    const data = (await res.json()) as PricingSpec | null;
+    if (data) {
+      cachedSpec = data;
+      return data;
+    } else {
+      cachedSpec = { wu_rate: 0, models: [] };
+      return cachedSpec;
+    }
   } catch (_e) {
     // Fallback for build/prerender when the gateway isn't reachable.
     const data = (await import("./pricing.fallback.json")) as unknown as PricingSpec;
