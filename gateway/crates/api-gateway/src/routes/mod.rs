@@ -1,12 +1,13 @@
 // crates/api-gateway/src/routes/mod.rs
 use axum::{
-    routing::{get, post},
+    routing::{delete, get, post},
     Router,
 };
 
 use crate::ws::ProviderHub;
 use crate::{config::Config, db::Db, redis::RedisPool};
 
+pub mod account;
 pub mod admin;
 pub mod auth;
 pub mod billing;
@@ -37,6 +38,20 @@ pub fn routes() -> Router<AppState> {
         .route("/api/auth/login", post(auth::login))
         .route("/api/auth/logout", post(auth::logout))
         .route("/api/auth/me", get(auth::me))
+        .route("/api/auth/passkey/challenge", get(auth::passkey_challenge))
+        .route("/api/auth/passkey/verify", post(auth::passkey_verify))
+        .route(
+            "/api/account/security/passkeys/register/options",
+            get(account::passkeys_register_options),
+        )
+        .route(
+            "/api/account/security/passkeys/register/verify",
+            post(account::passkeys_register_verify),
+        )
+        .route(
+            "/api/account/security/passkeys/{id}",
+            delete(account::delete_passkey),
+        )
         // Metrics for Prometheus
         .route("/metrics", get(crate::metrics::scrape))
         // OpenAI-compatible
