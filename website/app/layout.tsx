@@ -5,6 +5,7 @@ import Script from "next/script";
 import "./globals.css";
 import SiteHeader from "./components/SiteHeader";
 import SiteFooter from "./components/SiteFooter";
+import { AuthProvider } from "./components/AuthContext";
 
 // ---- Brand tokens (server-safe) ----
 const BRAND = {
@@ -121,9 +122,11 @@ export default function RootLayout({ children }: { children: ReactNode }) {
           "bg-[var(--c-carbon)] text-neutral-100",
         ].join(" ")}
       >
-        <SiteHeader />
-        {children}
-        <SiteFooter />
+        <AuthProvider>
+          <SiteHeader />
+          {children}
+          <SiteFooter />
+        </AuthProvider>
 
         <Script id="posthog" strategy="afterInteractive" dangerouslySetInnerHTML={{
           __html: `

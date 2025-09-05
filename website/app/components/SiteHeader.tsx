@@ -4,6 +4,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
 import { DOCS_SECTIONS } from "@/app/docs/_nav";
+import { useAuth } from "./AuthContext";
 
 type NavItem = { href: string; label: string; external?: boolean };
 type NavGroup = { id: string; label: string; href?: string; items: NavItem[] };
@@ -20,11 +21,13 @@ function isActivePath(href: string, pathname: string) {
 }
 
 export default function SiteHeader() {
+  const { user, setUser } = useAuth();
   const pathname = usePathname() || "/";
   const [open, setOpen] = useState(false);
   const [scrolled, setScrolled] = useState(false);
   const [openGroup, setOpenGroup] = useState<string | null>(null);
   const [mobileOpen, setMobileOpen] = useState<string | null>(null);
+  const [accountOpen, setAccountOpen] = useState(false);
 
   useEffect(() => {
     const onScroll = () => setScrolled(window.scrollY > 2);
@@ -282,16 +285,46 @@ export default function SiteHeader() {
 
         {/* Right actions */}
         <div className="hidden shrink-0 items-center gap-2 md:flex">
-          <Link href="/auth/login" className="rounded-xl border border-neutral-800/70 px-3 py-2 text-[13px] text-neutral-100 hover:bg-neutral-900/60 focus:outline-none focus:ring-2 focus:ring-[var(--c-copper)]/60">
-            Sign in
-          </Link>
-          <Link
-            href="/auth/register"
-            className="rounded-xl px-3 py-2 text-[13px] font-medium text-neutral-900 hover:brightness-95 focus:outline-none focus:ring-2 focus:ring-[var(--c-copper)]/60"
-            style={{ backgroundColor: "var(--c-copper)" }}
-          >
-            Get API Key
-          </Link>
+          {user ? (
+            <div className="relative">
+              <button
+                onClick={() => setAccountOpen((v) => !v)}
+                className="rounded-xl border border-neutral-800/70 px-3 py-2 text-[13px] text-neutral-100 hover:bg-neutral-900/60 focus:outline-none focus:ring-2 focus:ring-[var(--c-copper)]/60"
+              >
+                Account ▾
+              </button>
+              {accountOpen && (
+                <div className="absolute right-0 mt-2 w-40 rounded-xl border border-neutral-800 bg-neutral-950 shadow-2xl">
+                  <Link href="/account" className="block px-3 py-2 text-sm text-neutral-300 hover:bg-neutral-900 hover:text-white">
+                    Account
+                  </Link>
+                  <button
+                    onClick={async () => {
+                      await fetch("/api/auth/logout", { method: "POST" });
+                      setUser(null);
+                      setAccountOpen(false);
+                    }}
+                    className="block w-full px-3 py-2 text-left text-sm text-neutral-300 hover:bg-neutral-900 hover:text-white"
+                  >
+                    Sign out
+                  </button>
+                </div>
+              )}
+            </div>
+          ) : (
+            <>
+              <Link href="/auth/login" className="rounded-xl border border-neutral-800/70 px-3 py-2 text-[13px] text-neutral-100 hover:bg-neutral-900/60 focus:outline-none focus:ring-2 focus:ring-[var(--c-copper)]/60">
+                Sign in
+              </Link>
+              <Link
+                href="/auth/register"
+                className="rounded-xl px-3 py-2 text-[13px] font-medium text-neutral-900 hover:brightness-95 focus:outline-none focus:ring-2 focus:ring-[var(--c-copper)]/60"
+                style={{ backgroundColor: "var(--c-copper)" }}
+              >
+                Get API Key
+              </Link>
+            </>
+          )}
         </div>
 
         {/* Mobile hamburger */}
@@ -381,17 +414,45 @@ export default function SiteHeader() {
               ))}
 
               <div className="mt-2 flex gap-3">
-                <Link href="/auth/login" className="flex-1 rounded-xl border border-neutral-800/70 px-4 py-2 text-center text-sm text-neutral-100 hover:bg-neutral-900/60" onClick={() => setOpen(false)}>
-                  Sign in
-                </Link>
-                <Link
-                  href="/auth/register"
-                  className="flex-1 rounded-xl px-4 py-2 text-center text-sm font-medium text-neutral-900 hover:brightness-95"
-                  style={{ backgroundColor: "var(--c-copper)" }}
-                  onClick={() => setOpen(false)}
-                >
-                  Get API Key
-                </Link>
+                {user ? (
+                  <>
+                    <Link
+                      href="/account"
+                      className="flex-1 rounded-xl border border-neutral-800/70 px-4 py-2 text-center text-sm text-neutral-100 hover:bg-neutral-900/60"
+                      onClick={() => setOpen(false)}
+                    >
+                      Account
+                    </Link>
+                    <button
+                      onClick={async () => {
+                        await fetch("/api/auth/logout", { method: "POST" });
+                        setUser(null);
+                        setOpen(false);
+                      }}
+                      className="flex-1 rounded-xl border border-neutral-800/70 px-4 py-2 text-center text-sm text-neutral-100 hover:bg-neutral-900/60"
+                    >
+                      Sign out
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <Link
+                      href="/auth/login"
+                      className="flex-1 rounded-xl border border-neutral-800/70 px-4 py-2 text-center text-sm text-neutral-100 hover:bg-neutral-900/60"
+                      onClick={() => setOpen(false)}
+                    >
+                      Sign in
+                    </Link>
+                    <Link
+                      href="/auth/register"
+                      className="flex-1 rounded-xl px-4 py-2 text-center text-sm font-medium text-neutral-900 hover:brightness-95"
+                      style={{ backgroundColor: "var(--c-copper)" }}
+                      onClick={() => setOpen(false)}
+                    >
+                      Get API Key
+                    </Link>
+                  </>
+                )}
               </div>
             </nav>
           </div>
