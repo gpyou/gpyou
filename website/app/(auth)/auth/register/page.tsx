@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { FormEvent, Suspense, useEffect, useState } from "react";
+import { FormEvent, Suspense, useEffect, useMemo, useState } from "react";
 
 function RegisterInner() {
   const router = useRouter();
@@ -19,7 +19,7 @@ function RegisterInner() {
   const [error, setError] = useState<string>("");
   const [step, setStep] = useState<"email" | "form" | "verify">("email");
 
-  const token = sp.get("token");
+  const token = useMemo(() => sp.get("token"), [sp]);
   useEffect(() => {
     if (token) {
       setStep("verify");
@@ -41,7 +41,7 @@ function RegisterInner() {
         }
       })();
     }
-  }, [token, router]);
+  }, [router, token]);
 
   async function checkEmail(e: FormEvent) {
     e.preventDefault();

@@ -1,6 +1,6 @@
 "use client";
 
-import { Suspense, useEffect, useState } from "react";
+import { Suspense, useEffect, useMemo, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 
 function VerifyEmailInner() {
@@ -9,10 +9,10 @@ function VerifyEmailInner() {
   const [status, setStatus] = useState<"checking" | "ok" | "error">("checking");
   const [message, setMessage] = useState<string>("");
 
+  const token = useMemo(() => sp.get("token"), [sp]);
   useEffect(() => {
     (async () => {
       try {
-        const token = sp.get("token");
         if (!token) throw new Error("Missing token.");
         const res = await fetch(
           `/api/auth/verify-email?token=${encodeURIComponent(token)}`,
@@ -25,7 +25,7 @@ function VerifyEmailInner() {
         setMessage((err as Error).message || "Verification failed or link expired.");
       }
     })();
-  }, [router, sp]);
+  }, [router, token]);
 
   return (
     <main className="min-h-screen bg-neutral-950 text-neutral-100">
