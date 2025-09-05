@@ -27,9 +27,9 @@ export default function OrgSsoPage({ params }: { params: { orgId: string } }) {
         if (data) {
           setMode(data.mode ?? "disabled");
           setIssuer(data.issuer ?? "");
-          setClientId(data.clientId ?? "");
-          setClientSecret(data.clientSecret ?? "");
-          setSsoUrl(data.ssoUrl ?? "");
+          setClientId(data.client_id ?? "");
+          setClientSecret(data.client_secret ?? "");
+          setSsoUrl(data.sso_url ?? "");
           setJit(data.jit ?? "on");
           setDomains(data.domains ?? []);
           setScimToken(data.scimToken ?? "");
@@ -56,7 +56,14 @@ export default function OrgSsoPage({ params }: { params: { orgId: string } }) {
       await fetch(`/api/orgs/${params.orgId}/sso`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ mode, issuer, clientId, clientSecret, ssoUrl, jit }),
+        body: JSON.stringify({
+          mode,
+          issuer,
+          client_id: clientId,
+          client_secret: clientSecret,
+          sso_url: ssoUrl,
+          jit,
+        }),
       });
     } catch (err) {
       console.error(err);
