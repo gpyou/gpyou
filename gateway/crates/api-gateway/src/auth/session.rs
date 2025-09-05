@@ -34,20 +34,24 @@ pub async fn verify_session(db: &Db, cache: &RedisPool, token: &str) -> Result<O
         }
     }
 
-    let row = sqlx::query("SELECT user_id, expires_at FROM sessions WHERE session_token = $1 AND expires_at > now()")
-        .bind(token)
-        .fetch_optional(db)
-        .await?;
+    let row = sqlx::query(
+        "SELECT user_id, expires_at, mfa_verified_at FROM sessions WHERE session_token = $1 AND expires_at > now()",
+    )
+    .bind(token)
+    .fetch_optional(db)
+    .await?;
 
     if let Some(row) = row {
         let user_id: Uuid = row.get("user_id");
         let expires_at: chrono::DateTime<chrono::Utc> = row.get("expires_at");
+        let mfa_verified: Option<chrono::DateTime<chrono::Utc>> = row.get("mfa_verified_at");
+        let mfa_passed = mfa_verified.is_some();
         let session = Session {
             user_id,
-            mfa_passed: false,
+            mfa_passed,
         };
         if let Ok(mut conn) = cache.get().await {
-            let val = format!("{}:{}", user_id, 0);
+            let val = format!("{}:{}", user_id, if mfa_passed { 1 } else { 0 });
             // Cache for the remaining lifetime only
             let now = Utc::now();
             let ttl = (expires_at - now).num_seconds().max(1) as u64;

@@ -44,13 +44,16 @@ async fn create_session(state: &AppState, user_id: Uuid, mfa_passed: bool) -> Re
     let token = hex::encode(raw);
     let expires_at = Utc::now() + Duration::seconds(SESSION_TTL_SECS);
 
-    sqlx::query("INSERT INTO sessions (user_id, session_token, expires_at) VALUES ($1,$2,$3)")
-        .bind(user_id)
-        .bind(&token)
-        .bind(expires_at)
-        .execute(&state.db)
-        .await
-        .map_err(|e| ApiError::Anyhow(e.into()))?;
+    sqlx::query(
+        "INSERT INTO sessions (user_id, session_token, expires_at, mfa_verified_at) VALUES ($1,$2,$3,$4)",
+    )
+    .bind(user_id)
+    .bind(&token)
+    .bind(expires_at)
+    .bind(if mfa_passed { Some(Utc::now()) } else { None })
+    .execute(&state.db)
+    .await
+    .map_err(|e| ApiError::Anyhow(e.into()))?;
 
     if let Ok(mut conn) = state.redis.get().await {
         let key = format!("session:{token}");
