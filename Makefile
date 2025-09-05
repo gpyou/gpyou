@@ -62,21 +62,21 @@ simnet-reup: simnet-down simnet-up
 
 # Convenience wrappers
 simnet-up-vllm:
-        @echo "Checking for NVIDIA GPU / runtime..."
-        @# Prefer detecting an actual NVIDIA GPU via nvidia-smi if available.
-        @# Fall back to checking docker info for an 'nvidia' runtime token.
-        @if command -v nvidia-smi >/dev/null 2>&1 && nvidia-smi >/dev/null 2>&1; then \
-                echo "NVIDIA GPU detected (nvidia-smi) — starting GPU vllm profile"; \
-                $(MAKE) simnet-up USE_GGUF=0; \
-        elif docker info 2>/dev/null | tr '\\n' ' ' | grep -qi nvidia; then \
-                echo "NVIDIA runtime token found in 'docker info' — starting GPU vllm profile"; \
-                $(MAKE) simnet-up USE_GGUF=0; \
-        else \
-                echo "NVIDIA runtime / GPU not found — cannot start vllm profile"; \
-                exit 1; \
-        fi
+	@echo "Checking for NVIDIA GPU / runtime..."
+	@# Prefer detecting an actual NVIDIA GPU via nvidia-smi if available.
+	@# Fall back to checking docker info for an 'nvidia' runtime token.
+	@if command -v nvidia-smi >/dev/null 2>&1 && nvidia-smi >/dev/null 2>&1; then \
+		echo "NVIDIA GPU detected (nvidia-smi) — starting GPU vllm profile"; \
+		$(MAKE) simnet-up USE_GGUF=0; \
+	elif docker info 2>/dev/null | tr '\\n' ' ' | grep -qi nvidia; then \
+		echo "NVIDIA runtime token found in 'docker info' — starting GPU vllm profile"; \
+		$(MAKE) simnet-up USE_GGUF=0; \
+	else \
+		echo "NVIDIA runtime / GPU not found — cannot start vllm profile"; \
+		exit 1; \
+	fi
 simnet-up-gguf:
-        $(MAKE) simnet-up USE_GGUF=1
+	$(MAKE) simnet-up USE_GGUF=1
 
 # Quick local health checks
 health:

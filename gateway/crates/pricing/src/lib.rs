@@ -24,7 +24,7 @@ struct PricingSpec {
 }
 
 static SPEC: Lazy<PricingSpec> = Lazy::new(|| {
-    let data = include_str!("../../../../pricing/pricing.json");
+    let data = include_str!("../../../pricing/pricing.json");
     serde_json::from_str(data).expect("invalid pricing spec")
 });
 

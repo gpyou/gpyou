@@ -5,7 +5,7 @@ use serde_json::Value;
 pub async fn spec() -> Json<Value> {
     // Include the pricing spec at compile time so that the API always
     // serves the same data as other components.
-    let data: Value = serde_json::from_str(include_str!("../../../../../pricing/pricing.json"))
+    let data: Value = serde_json::from_str(include_str!("../../../../pricing/pricing.json"))
         .expect("invalid pricing spec");
     Json(data)
 }
