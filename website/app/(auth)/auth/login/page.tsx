@@ -12,6 +12,7 @@ import {
   useRef,
 } from "react";
 import Toast from "../../../components/Toast";
+import { useAuth } from "../../../components/AuthContext";
 
 type LoginState = "idle" | "loading";
 type SsoProvider = "google" | "github" | "microsoft";
@@ -20,6 +21,7 @@ type LoginMethod = "password" | "magic" | "passkey" | "sso";
 function LoginInner() {
   const router = useRouter();
   const sp = useSearchParams();
+  const { refreshUser } = useAuth();
 
   const [email, setEmail] = useState<string>("");
   const [password, setPassword] = useState<string>("");
@@ -69,6 +71,7 @@ function LoginInner() {
         body: JSON.stringify({ email, password }),
       });
       if (!res.ok) throw new Error(await res.text());
+      await refreshUser();
       router.replace(next);
     } catch (err) {
       setToast((err as Error).message || "Sign in failed.");
@@ -130,13 +133,14 @@ function LoginInner() {
 
       // mock server verification
       await new Promise((r) => setTimeout(r, 600));
+      await refreshUser();
       router.replace(next);
     } catch (err) {
       setToast((err as Error).message || "Passkey sign-in failed.");
     } finally {
       setState("idle");
     }
-  }, [next]);
+  }, [next, refreshUser]);
 
   const autoSignInTried = useRef(false);
   useEffect(() => {

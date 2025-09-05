@@ -3,10 +3,12 @@
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { FormEvent, Suspense, useEffect, useMemo, useState } from "react";
+import { useAuth } from "../../../components/AuthContext";
 
 function RegisterInner() {
   const router = useRouter();
   const sp = useSearchParams();
+  const { refreshUser } = useAuth();
 
   const [email, setEmail] = useState<string>("");
   const [password, setPassword] = useState<string>("");
@@ -31,6 +33,7 @@ function RegisterInner() {
           );
           if (!res.ok) throw new Error(await res.text());
           setState("success");
+          await refreshUser();
           router.replace("/auth/login?verified=1");
         } catch (err) {
           setError(
@@ -41,7 +44,7 @@ function RegisterInner() {
         }
       })();
     }
-  }, [router, token]);
+  }, [router, token, refreshUser]);
 
   async function checkEmail(e: FormEvent) {
     e.preventDefault();
@@ -52,6 +55,7 @@ function RegisterInner() {
         `/api/auth/register?email=${encodeURIComponent(email)}`,
       );
       if (res.ok) {
+        await refreshUser();
         router.push(`/auth/login?email=${encodeURIComponent(email)}`);
         return;
       }
@@ -87,6 +91,7 @@ function RegisterInner() {
         body: JSON.stringify({ email, password }),
       });
       if (!res.ok) throw new Error(await res.text());
+      await refreshUser();
       setStep("verify");
       setState("idle");
     } catch (err) {
