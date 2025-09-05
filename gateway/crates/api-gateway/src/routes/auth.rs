@@ -32,7 +32,7 @@ pub struct UserResponse {
     pub email: String,
 }
 
-async fn create_session(state: &AppState, user_id: Uuid) -> Result<String, ApiError> {
+async fn create_session(state: &AppState, user_id: Uuid, mfa_passed: bool) -> Result<String, ApiError> {
     let mut raw = [0u8; 24];
     OsRng.fill_bytes(&mut raw);
     let token = hex::encode(raw);
@@ -46,7 +46,7 @@ async fn create_session(state: &AppState, user_id: Uuid) -> Result<String, ApiEr
 
     if let Ok(mut conn) = state.redis.get().await {
         let key = format!("session:{token}");
-        let val = format!("{}:{}", user_id, 0);
+        let val = format!("{}:{}", user_id, if mfa_passed { 1 } else { 0 });
         let _: Result<(), _> = conn.set_ex(key, val, 300).await;
     }
 
@@ -72,7 +72,8 @@ pub async fn register(
             .await
             .map_err(|e| ApiError::Anyhow(e.into()))?;
 
-    let token = create_session(&state, user_id).await?;
+    // Registration does not imply MFA; start with mfa_passed = false
+    let token = create_session(&state, user_id, false).await?;
     let mut headers = HeaderMap::new();
     headers.insert(
         header::SET_COOKIE,
@@ -107,7 +108,8 @@ pub async fn login(
         return Err(ApiError::Unauthorized);
     }
 
-    let token = create_session(&state, user_id).await?;
+    // Password login alone does not satisfy MFA
+    let token = create_session(&state, user_id, false).await?;
     let mut headers = HeaderMap::new();
     headers.insert(
         header::SET_COOKIE,
@@ -269,7 +271,8 @@ pub async fn passkey_verify(
         .await
         .map_err(|e| ApiError::Anyhow(e.into()))?;
 
-    let token = create_session(&state, user_id).await?;
+    // Passkey verification is a strong factor; mark session as MFA-passed
+    let token = create_session(&state, user_id, true).await?;
     let mut headers = HeaderMap::new();
     headers.insert(
         header::SET_COOKIE,
