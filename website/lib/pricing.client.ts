@@ -23,8 +23,14 @@ export function usePricingClient() {
       try {
         const res = await fetch(`${GATEWAY_BASE}/v1/pricing`, { cache: "force-cache" });
         if (!res.ok) throw new Error(`Failed to fetch pricing: ${res.status}`);
-        const data = (await res.json()) as PricingSpec;
-        if (!cancelled) setSpec(data);
+        const data = (await res.json()) as PricingSpec | null;
+        if (!cancelled) {
+          if (data) {
+            setSpec(data);
+          } else {
+            setSpec({ wu_rate: 0, models: [] });
+          }
+        }
       } catch (e: any) {
         if (!cancelled) setError(e);
       }
