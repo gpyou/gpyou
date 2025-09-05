@@ -57,7 +57,7 @@ export default function AdminHome() {
   async function checkHealth() {
     setBusy(true);
     try {
-      const r = await fetch(`${gateway}/health`);
+      const r = await fetch(`${gateway}/health`, { credentials: "include" });
       setHealth(`${r.status} ${r.ok ? "OK" : "NOT READY"}`);
     } catch (e: any) {
       setHealth(`ERR: ${e?.message || e}`);
@@ -67,7 +67,7 @@ export default function AdminHome() {
   async function listModels() {
     setBusy(true);
     try {
-      const r = await fetch(`${gateway}/v1/models`, { headers });
+      const r = await fetch(`${gateway}/v1/models`, { headers, credentials: "include" });
       if (!r.ok) {
         const t = await r.text().catch(() => "");
         throw new Error(`${r.status} ${r.statusText}${t ? ` — ${t}` : ""}`);
@@ -85,7 +85,7 @@ export default function AdminHome() {
       if (!apiKey && isDevEnv && devOverrideKey) {
         h["Authorization"] = `Bearer ${devOverrideKey}`;
       }
-      const r = await fetch(`${gateway}/v1/usage/daily?days=30`, { headers: h });
+      const r = await fetch(`${gateway}/v1/usage/daily?days=30`, { headers: h, credentials: "include" });
       if (!r.ok) {
         const t = await r.text().catch(() => "");
         throw new Error(`${r.status} ${r.statusText}${t ? ` — ${t}` : ""}`);
@@ -109,7 +109,7 @@ export default function AdminHome() {
         throw new Error("No API key set. Provide a key or configure NEXT_PUBLIC_DEV_API_KEY to bootstrap in dev.");
       }
 
-      const r = await fetch(`${gateway}/v1/api-keys`, { method: "POST", headers: h });
+      const r = await fetch(`${gateway}/v1/api-keys`, { method: "POST", headers: h, credentials: "include" });
       if (!r.ok) {
         const t = await r.text().catch(() => "");
         throw new Error(`${r.status} ${r.statusText}${t ? ` — ${t}` : ""}`);
@@ -131,7 +131,7 @@ export default function AdminHome() {
       if (!apiKey && isDevEnv && devOverrideKey) {
         h["Authorization"] = `Bearer ${devOverrideKey}`;
       }
-      const r = await fetch(`${gateway}/v1/api-keys`, { headers: h });
+      const r = await fetch(`${gateway}/v1/api-keys`, { headers: h, credentials: "include" });
       if (!r.ok) {
         const t = await r.text().catch(() => "");
         throw new Error(`${r.status} ${r.statusText}${t ? ` — ${t}` : ""}`);

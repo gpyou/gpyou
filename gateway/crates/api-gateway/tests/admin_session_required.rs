@@ -1,0 +1,47 @@
+use axum::extract::FromRequestParts;
+use axum::http::{Request, StatusCode};
+use sqlx::postgres::PgPoolOptions;
+use api_gateway::routes::AppState;
+use api_gateway::auth::Admin;
+use api_gateway::config::Config;
+use reqwest::Client;
+
+#[tokio::test]
+async fn admin_extractor_requires_session_cookie() {
+    let db = PgPoolOptions::new()
+        .connect_lazy("postgres://localhost/test").unwrap();
+    let redis = api_gateway::redis::connect("redis://127.0.0.1:6379")
+        .await
+        .unwrap();
+    let redis_client = redis::Client::open("redis://127.0.0.1:6379").unwrap();
+    let ws = api_gateway::ws::ProviderHub::new(redis.clone(), redis_client);
+
+    let cfg = Config {
+        bind_addr: "".into(),
+        database_url: "".into(),
+        redis_url: "".into(),
+        vllm_base_url: "".into(),
+        dev_override_api_key: None,
+        hmac_active_kid: "".into(),
+        comfy_direct_url: None,
+        dev_override_provider_key: None,
+        cookie_secure: false,
+        scheduler_base_urls: vec![],
+        region: None,
+        rate_limit_namespace: "".into(),
+        rate_limit_refill: 0,
+        rate_limit_burst: 0,
+        gpy_eip712_kid: None,
+        gpy_eip712_privkey: None,
+    };
+
+    let http = Client::new();
+    let state = AppState { db, cfg, http, redis, ws };
+
+    let req = Request::builder().uri("/").body(()).unwrap();
+    let (mut parts, _) = req.into_parts();
+    let res = Admin::from_request_parts(&mut parts, &state).await;
+    assert!(res.is_err());
+    let (code, _) = res.err().unwrap();
+    assert_eq!(code, StatusCode::UNAUTHORIZED);
+}

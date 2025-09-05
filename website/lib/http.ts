@@ -31,7 +31,7 @@ export async function fetchJson<T = any>(path: string, opts: FetchJsonOptions = 
   const url = joinUrl(opts.base, path);
   const headers: Record<string, string> = { "content-type": "application/json", ...(opts.headers || {}) };
   const method = (opts.method || (opts.body ? "POST" : "GET")).toUpperCase();
-  const init: RequestInit = { method, headers, signal: opts.signal };
+  const init: RequestInit = { method, headers, signal: opts.signal, credentials: "include" };
   if (opts.body !== undefined) {
     init.body = typeof opts.body === "string" ? opts.body : JSON.stringify(opts.body);
   }

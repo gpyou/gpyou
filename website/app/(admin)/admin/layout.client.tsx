@@ -53,7 +53,7 @@ function HealthBadge() {
       if (!gw) return;
       const url = String(gw).replace(/\/$/, "") + "/health";
       const ctrl = new AbortController();
-      fetch(url, { signal: ctrl.signal })
+      fetch(url, { signal: ctrl.signal, credentials: "include" })
         .then((r) => setStatus(r.ok ? "ok" : "bad"))
         .catch(() => setStatus("bad"));
       return () => ctrl.abort();

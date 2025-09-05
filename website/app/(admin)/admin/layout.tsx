@@ -9,6 +9,7 @@ export default async function AdminLayout({ children }: { children: React.ReactN
     const res = await fetch(`${base}/api/auth/me`, {
       headers: { Cookie: cookieHeader },
       cache: "no-store",
+      credentials: "include",
     });
     if (!res.ok) {
       redirect("/");
