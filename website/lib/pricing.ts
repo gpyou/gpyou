@@ -36,3 +36,7 @@ export function forModel(model: string): ModelPricing {
 export function wuRate(): number {
   return spec.wu_rate;
 }
+
+export function usdPerWu(): number {
+  return spec.wu_rate;
+}

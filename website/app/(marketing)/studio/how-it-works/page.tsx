@@ -21,7 +21,7 @@ export default function StudioHowItWorksPage() {
             {[
               { t: "1) Pick a preset", d: "Choose from image and video presets. Estimates and latency hints appear before you run." },
               { t: "2) Configure inputs", d: "Add text prompts, reference images, or masks for inpainting. No uploads leave your browser until you press Run." },
-              { t: "3) Credit estimate", d: "A local estimate helps you budget. When wired up, this will come from live pricing per region." },
+              { t: "3) Credit estimate", d: "Before running, the API returns a wu_estimate and price_usd so you know the cost." },
               { t: "4) Run & stream", d: "We route the job to a healthy provider near you. You see progressive previews for supported presets." },
               { t: "5) Save & remix", d: "Save to your Vault, duplicate settings, and iterate with small changes." },
               { t: "Privacy", d: "Studio is private by default. When you opt to publish, only then do items appear in public galleries." },

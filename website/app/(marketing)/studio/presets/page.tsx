@@ -4,6 +4,7 @@
 import { useMemo, useState } from "react";
 import Breadcrumbs from "@/app/components/Breadcrumbs";
 import { STUDIO_PRESETS as PRESETS } from "../../studio/_presets";
+import { usdPerWu } from "@/lib/pricing";
 
 type Workload = "image" | "video";
 type Category =
@@ -40,7 +41,7 @@ export default function StudioPresetsPage() {
           <Breadcrumbs overrides={{ studio: "Studio", presets: "Presets" }} />
           <h1 className="mt-4 text-3xl font-semibold tracking-tight md:text-4xl">Studio Presets</h1>
           <p className="mt-3 max-w-2xl text-neutral-300">
-            Browse ready-to-run presets. Estimates are mocked; live pricing and latency wire in later.
+            Browse ready-to-run presets. Estimates use backend <code>wu_estimate</code> and <code>price_usd</code> rates.
           </p>
 
           <div className="mt-6 flex flex-wrap gap-2">
@@ -77,7 +78,7 @@ export default function StudioPresetsPage() {
             ))}
           </div>
 
-          <p className="mt-4 text-xs text-neutral-500">Credits displayed assume 1 USD per credit (placeholder).</p>
+          <p className="mt-4 text-xs text-neutral-500">Costs reflect {usdPerWu().toFixed(4)} USD per work unit.</p>
         </div>
       </section>
     </main>
