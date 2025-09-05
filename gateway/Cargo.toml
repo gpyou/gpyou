@@ -1,6 +1,7 @@
 [workspace]
 members = [
   "crates/api-gateway",
+  "crates/pricing",
   "crates/epoch-aggregator",
 ]
 resolver = "2"

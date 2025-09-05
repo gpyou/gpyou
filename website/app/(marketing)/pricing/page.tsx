@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
+import { forModel } from "@/lib/pricing";
 
 type TierKey = "Nano" | "Small" | "Large";
 
@@ -12,10 +13,15 @@ const BRAND = {
 };
 
 // Launch pricing — pay-as-you-go, no subscriptions
+function tierRates(name: TierKey) {
+  const p = forModel(name.toLowerCase());
+  return { inUSDper1M: p.usd_per_1k_prompt * 1000, outUSDper1M: p.usd_per_1k_output * 1000 };
+}
+
 const PRICE: Record<TierKey, { inUSDper1M: number; outUSDper1M: number; tagline: string; badge?: string }> = {
-  Nano:  { inUSDper1M: 0.15, outUSDper1M: 1.20, tagline: "Great quality for everyday chat & code", badge: "Best for most" },
-  Small: { inUSDper1M: 0.30, outUSDper1M: 2.40, tagline: "More headroom for bigger tasks",          badge: "Most popular" },
-  Large: { inUSDper1M: 0.75, outUSDper1M: 6.00, tagline: "High-quality answers for demanding teams" },
+  Nano:  { ...tierRates("Nano"),  tagline: "Great quality for everyday chat & code", badge: "Best for most" },
+  Small: { ...tierRates("Small"), tagline: "More headroom for bigger tasks",          badge: "Most popular" },
+  Large: { ...tierRates("Large"), tagline: "High-quality answers for demanding teams" },
 };
 
 // Friendly presets for reply length → approximate output tokens per message
