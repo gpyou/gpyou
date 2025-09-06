@@ -2,13 +2,13 @@
 package scheduler
 
 import (
-    "crypto/rand"
-    "encoding/hex"
-    "fmt"
-    "log/slog"
-    "sort"
-    "strings"
-    "time"
+	"crypto/rand"
+	"encoding/hex"
+	"fmt"
+	"log/slog"
+	"sort"
+	"strings"
+	"time"
 
 	"github.com/gpyou/relay/internal/config"
 	"github.com/gpyou/relay/internal/leases"
@@ -18,21 +18,25 @@ import (
 )
 
 type Scheduler struct {
-    log        *slog.Logger
-    reg        registry.Store
-    leases     leases.StoreIface
-    weights    config.ScoreWeights
-    region     string
-    hedging    bool
-    hedgeAfter time.Duration
+	log        *slog.Logger
+	reg        registry.Store
+	leases     leases.StoreIface
+	weights    config.ScoreWeights
+	region     string
+	hedging    bool
+	hedgeAfter time.Duration
 }
 
 func NewScheduler(l *slog.Logger, r registry.Store, ls leases.StoreIface, w config.ScoreWeights, region string, hedging bool, hedgeAfter time.Duration) *Scheduler {
-    return &Scheduler{log: l, reg: r, leases: ls, weights: w, region: region, hedging: hedging, hedgeAfter: hedgeAfter}
+	return &Scheduler{log: l, reg: r, leases: ls, weights: w, region: region, hedging: hedging, hedgeAfter: hedgeAfter}
 }
 
 func (s *Scheduler) ScheduleChat(req types.ScheduleChatRequest) (types.ScheduleChatResponse, bool) {
-	cands := s.reg.Candidates(req.Kind, first(req.Region, s.region), req.MinVRAMGB)
+	minGPUs := req.GPUCount
+	if minGPUs < 1 {
+		minGPUs = 1
+	}
+	cands := s.reg.Candidates(req.Kind, first(req.Region, s.region), req.MinVRAMGB, minGPUs)
 	if len(cands) == 0 {
 		return types.ScheduleChatResponse{}, false
 	}
@@ -72,24 +76,24 @@ func (s *Scheduler) ScheduleChat(req types.ScheduleChatRequest) (types.ScheduleC
 		return types.ScheduleChatResponse{}, false
 	}
 
-    // Compute hedge_after_ms from provider EWMA when available, fallback to configured default.
-    // Formula: min(max(200, 0.8 * p95_ms), 1200). Use provider EWMA as a proxy for p95.
-    hedgeAfter := s.hedgeAfter
-    if s.hedging {
-        base := primary.EWMAms
-        if base <= 0 {
-            base = 800 // conservative default in ms when no telemetry yet
-        }
-        ms := time.Duration(minInt(1200, max(200, int(0.8*base)))) * time.Millisecond
-        hedgeAfter = ms
-    }
-    out := types.ScheduleChatResponse{
-        DecisionID:   decisionID,
-        LeaseID:      lease.LeaseID,
-        ExpiresAt:    lease.ExpiresAt,
-        Primary:      types.ProviderTarget{ProviderID: primary.HB.ProviderID, BaseURL: primary.HB.ProviderURL, Region: primary.HB.Region},
-        HedgeAfterMS: int(hedgeAfter.Milliseconds()),
-    }
+	// Compute hedge_after_ms from provider EWMA when available, fallback to configured default.
+	// Formula: min(max(200, 0.8 * p95_ms), 1200). Use provider EWMA as a proxy for p95.
+	hedgeAfter := s.hedgeAfter
+	if s.hedging {
+		base := primary.EWMAms
+		if base <= 0 {
+			base = 800 // conservative default in ms when no telemetry yet
+		}
+		ms := time.Duration(minInt(1200, max(200, int(0.8*base)))) * time.Millisecond
+		hedgeAfter = ms
+	}
+	out := types.ScheduleChatResponse{
+		DecisionID:   decisionID,
+		LeaseID:      lease.LeaseID,
+		ExpiresAt:    lease.ExpiresAt,
+		Primary:      types.ProviderTarget{ProviderID: primary.HB.ProviderID, BaseURL: primary.HB.ProviderURL, Region: primary.HB.Region},
+		HedgeAfterMS: int(hedgeAfter.Milliseconds()),
+	}
 
 	if s.hedging && req.AllowHedge && len(scored) > 1 {
 		backup := scored[1].P
@@ -111,6 +115,7 @@ func (s *Scheduler) AssignCompat(req types.AssignRequest) (types.ScheduleChatRes
 		Model:      req.Model,
 		Priority:   req.Priority,
 		MinVRAMGB:  req.MinVRAMGB,
+		GPUCount:   req.GPUCount,
 		CacheKeys:  req.CacheKeys,
 		AllowHedge: req.AllowHedge,
 		StickyLease: func() string {
@@ -208,16 +213,16 @@ func clamp01(x float64) float64 {
 }
 func eqFold(a, b string) bool { return strings.EqualFold(a, b) }
 func max(a, b int) int {
-    if a > b {
-        return a
-    }
-    return b
+	if a > b {
+		return a
+	}
+	return b
 }
 func minInt(a, b int) int {
-    if a < b {
-        return a
-    }
-    return b
+	if a < b {
+		return a
+	}
+	return b
 }
 
 var randRead = rand.Read

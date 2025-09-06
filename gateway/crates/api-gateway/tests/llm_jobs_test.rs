@@ -1,6 +1,6 @@
-use axum::{routing::post, Router};
-use axum::response::Response;
 use axum::http::{HeaderMap, StatusCode};
+use axum::response::Response;
+use axum::{routing::post, Router};
 use sqlx::{postgres::PgPoolOptions, Row};
 use uuid::Uuid;
 
@@ -41,21 +41,33 @@ async fn mock_vllm_nonstream() -> (String, tokio::task::JoinHandle<()>) {
 #[tokio::test]
 #[ignore]
 async fn llm_job_lifecycle_direct_vllm() {
-    let db_url = std::env::var("TEST_DATABASE_URL").expect("set TEST_DATABASE_URL to run this test");
-    let db = PgPoolOptions::new().max_connections(5).connect(&db_url).await.unwrap();
+    let db_url =
+        std::env::var("TEST_DATABASE_URL").expect("set TEST_DATABASE_URL to run this test");
+    let db = PgPoolOptions::new()
+        .max_connections(5)
+        .connect(&db_url)
+        .await
+        .unwrap();
     // Run gateway migrations
     sqlx::migrate!("../../migrations").run(&db).await.unwrap();
 
     // Seed project and api key
     let project_id = Uuid::new_v4();
-    sqlx::query("INSERT INTO projects (id, name) VALUES ($1,$2)").bind(project_id).bind("test").execute(&db).await.unwrap();
+    sqlx::query("INSERT INTO projects (id, name) VALUES ($1,$2)")
+        .bind(project_id)
+        .bind("test")
+        .execute(&db)
+        .await
+        .unwrap();
     let api_key_id = Uuid::new_v4();
     sqlx::query("INSERT INTO api_keys (id, project_id, prefix, hash) VALUES ($1,$2,$3,$4)")
         .bind(api_key_id)
         .bind(project_id)
         .bind("testprefix")
         .bind(vec![0u8; 32])
-        .execute(&db).await.unwrap();
+        .execute(&db)
+        .await
+        .unwrap();
 
     // Mock VLLM
     let (vllm_base, _jh) = mock_vllm_nonstream().await;
@@ -84,23 +96,68 @@ async fn llm_job_lifecycle_direct_vllm() {
     let redis_pool = api_gateway::redis::connect(&cfg.redis_url).await.unwrap();
     let redis_client = ::redis::Client::open(cfg.redis_url.clone()).unwrap();
     let ws = api_gateway::ws::ProviderHub::new(redis_pool.clone(), redis_client);
-    let state = routes::AppState { db: db.clone(), cfg, http, redis: redis_pool, ws };
+    let state = routes::AppState {
+        db: db.clone(),
+        cfg,
+        http,
+        redis: redis_pool,
+        ws,
+    };
 
     // Prepare request
-    let payload = ChatCompletionRequest { model: "testmodel".into(), messages: vec![Message { role: "user".into(), content: "hi".into() }], stream: false, temperature: None, max_tokens: None, top_p: None };
-    let principal = api_gateway::auth::ApiPrincipal { project_id, api_key_id, prefix: "test".into() };
+    let payload = ChatCompletionRequest {
+        model: "testmodel".into(),
+        messages: vec![Message {
+            role: "user".into(),
+            content: "hi".into(),
+        }],
+        stream: false,
+        temperature: None,
+        max_tokens: None,
+        top_p: None,
+        gpu_count: None,
+    };
+    let principal = api_gateway::auth::ApiPrincipal {
+        project_id,
+        api_key_id,
+        prefix: "test".into(),
+    };
     let headers = HeaderMap::new();
-    let resp = chat::chat_completions(axum::extract::State(state), api_gateway::auth::ApiAuth(principal), headers, axum::Json(payload)).await.unwrap();
+    let resp = chat::chat_completions(
+        axum::extract::State(state),
+        api_gateway::auth::ApiAuth(principal),
+        headers,
+        axum::Json(payload),
+    )
+    .await
+    .unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
     let job_id_hdr = resp.headers().get("GPY-Job-ID").unwrap().to_str().unwrap();
     let job_id = Uuid::parse_str(job_id_hdr).unwrap();
 
     // Verify lifecycle stored
-    let row = sqlx::query("SELECT status::text, queued_at, started_at, ended_at FROM llm_jobs WHERE id=$1")
-        .bind(job_id).fetch_one(&db).await.unwrap();
+    let row = sqlx::query(
+        "SELECT status::text, queued_at, started_at, ended_at FROM llm_jobs WHERE id=$1",
+    )
+    .bind(job_id)
+    .fetch_one(&db)
+    .await
+    .unwrap();
     let status: String = row.get(0);
     assert_eq!(status, "COMPLETED");
-    assert!(row.try_get::<Option<chrono::DateTime<chrono::Utc>>, _>(1).ok().flatten().is_some());
-    assert!(row.try_get::<Option<chrono::DateTime<chrono::Utc>>, _>(2).ok().flatten().is_some());
-    assert!(row.try_get::<Option<chrono::DateTime<chrono::Utc>>, _>(3).ok().flatten().is_some());
+    assert!(row
+        .try_get::<Option<chrono::DateTime<chrono::Utc>>, _>(1)
+        .ok()
+        .flatten()
+        .is_some());
+    assert!(row
+        .try_get::<Option<chrono::DateTime<chrono::Utc>>, _>(2)
+        .ok()
+        .flatten()
+        .is_some());
+    assert!(row
+        .try_get::<Option<chrono::DateTime<chrono::Utc>>, _>(3)
+        .ok()
+        .flatten()
+        .is_some());
 }

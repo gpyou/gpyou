@@ -9,6 +9,8 @@ pub struct ScheduleChatReq<'a> {
     pub model: &'a str,
     pub priority: &'a str, // "standard"
     pub min_vram_gb: f32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gpu_count: Option<i32>,
     pub cache_keys: &'a [&'a str],
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lease_id: Option<&'a str>,
@@ -49,6 +51,7 @@ pub async fn schedule_chat(
     model: &str,
     region: Option<&str>,
     allow_hedge: bool,
+    gpu_count: Option<i32>,
 ) -> anyhow::Result<ScheduleChatResp> {
     let url = format!("{}/v1/schedule/chat", base.trim_end_matches('/'));
     let body = ScheduleChatReq {
@@ -58,6 +61,7 @@ pub async fn schedule_chat(
         model,
         priority: "standard",
         min_vram_gb: 0.0,
+        gpu_count,
         cache_keys: &[],
         lease_id: None,
         allow_hedge: Some(allow_hedge),
@@ -79,10 +83,11 @@ pub async fn schedule_chat_any(
     model: &str,
     region: Option<&str>,
     allow_hedge: bool,
+    gpu_count: Option<i32>,
 ) -> anyhow::Result<(ScheduleChatResp, String)> {
     let mut last_err = None;
     for base in bases {
-        match schedule_chat(http, base, job_id, model, region, allow_hedge).await {
+        match schedule_chat(http, base, job_id, model, region, allow_hedge, gpu_count).await {
             Ok(resp) => return Ok((resp, base.clone())),
             Err(e) => last_err = Some(e),
         }

@@ -2,15 +2,15 @@
 package registry
 
 import (
-    "context"
-    "log/slog"
-    "maps"
-    "slices"
-    "strings"
-    "sync"
-    "time"
+	"context"
+	"log/slog"
+	"maps"
+	"slices"
+	"strings"
+	"sync"
+	"time"
 
-    "github.com/gpyou/relay/internal/types"
+	"github.com/gpyou/relay/internal/types"
 )
 
 type Provider struct {
@@ -22,12 +22,12 @@ type Provider struct {
 }
 
 type Registry struct {
-    mu     sync.RWMutex
-    byID   map[string]*Provider
-    logger *slog.Logger
-    ttl    time.Duration
-    ticker *time.Ticker
-    done   chan struct{}
+	mu     sync.RWMutex
+	byID   map[string]*Provider
+	logger *slog.Logger
+	ttl    time.Duration
+	ticker *time.Ticker
+	done   chan struct{}
 }
 
 func NewRegistry(l *slog.Logger, heartbeatTTL time.Duration) *Registry {
@@ -78,8 +78,8 @@ func (r *Registry) gc() {
 }
 
 func (r *Registry) Close() {
-    r.ticker.Stop()
-    close(r.done)
+	r.ticker.Stop()
+	close(r.done)
 }
 
 // Ready implements the Store readiness check for the in-memory registry.
@@ -98,9 +98,9 @@ func (r *Registry) Size() int {
 	return len(r.byID)
 }
 
-func (r *Registry) Candidates(kind, region string, minVRAM float64) []*Provider {
-    snap := r.Snapshot()
-    out := make([]*Provider, 0, len(snap))
+func (r *Registry) Candidates(kind, region string, minVRAM float64, minGPUs int) []*Provider {
+	snap := r.Snapshot()
+	out := make([]*Provider, 0, len(snap))
 	for _, p := range snap {
 		if !capable(p, kind) {
 			continue
@@ -110,6 +110,15 @@ func (r *Registry) Candidates(kind, region string, minVRAM float64) []*Provider 
 		}
 		if p.HB.AvailableVRAM < minVRAM {
 			continue
+		}
+		if minGPUs > 0 {
+			cnt := len(p.HB.GPUs)
+			if cnt == 0 {
+				cnt = 1
+			}
+			if cnt < minGPUs {
+				continue
+			}
 		}
 		if (p.HB.RunningJobs + p.InUse) >= p.HB.MaxConcurrency {
 			continue

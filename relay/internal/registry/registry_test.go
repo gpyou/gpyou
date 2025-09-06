@@ -57,15 +57,19 @@ func TestRegistryCandidates(t *testing.T) {
 	r := NewRegistry(logger, time.Minute)
 	defer r.Close()
 
-	r.Upsert(types.Heartbeat{ProviderID: "good", ProviderURL: "http://good", MaxConcurrency: 2, Capabilities: []string{"llm"}, Region: "us", AvailableVRAM: 16})
-	r.Upsert(types.Heartbeat{ProviderID: "badcap", ProviderURL: "http://bad", MaxConcurrency: 2, Capabilities: []string{"whisper"}, Region: "us", AvailableVRAM: 16})
-	r.Upsert(types.Heartbeat{ProviderID: "badreg", ProviderURL: "http://badreg", MaxConcurrency: 2, Capabilities: []string{"llm"}, Region: "eu", AvailableVRAM: 16})
-	r.Upsert(types.Heartbeat{ProviderID: "lowvram", ProviderURL: "http://low", MaxConcurrency: 2, Capabilities: []string{"llm"}, Region: "us", AvailableVRAM: 2})
-	r.Upsert(types.Heartbeat{ProviderID: "busy", ProviderURL: "http://busy", MaxConcurrency: 1, Capabilities: []string{"llm"}, Region: "us", AvailableVRAM: 16, RunningJobs: 1})
-	r.Upsert(types.Heartbeat{ProviderID: "nourl", ProviderURL: "", MaxConcurrency: 1, Capabilities: []string{"llm"}, Region: "us", AvailableVRAM: 16})
+	gpu := []types.GPU{{Name: "gpu", VRAMGB: 24}}
+	r.Upsert(types.Heartbeat{ProviderID: "good", ProviderURL: "http://good", MaxConcurrency: 2, Capabilities: []string{"llm"}, Region: "us", AvailableVRAM: 16, GPUs: gpu})
+	r.Upsert(types.Heartbeat{ProviderID: "badcap", ProviderURL: "http://bad", MaxConcurrency: 2, Capabilities: []string{"whisper"}, Region: "us", AvailableVRAM: 16, GPUs: gpu})
+	r.Upsert(types.Heartbeat{ProviderID: "badreg", ProviderURL: "http://badreg", MaxConcurrency: 2, Capabilities: []string{"llm"}, Region: "eu", AvailableVRAM: 16, GPUs: gpu})
+	r.Upsert(types.Heartbeat{ProviderID: "lowvram", ProviderURL: "http://low", MaxConcurrency: 2, Capabilities: []string{"llm"}, Region: "us", AvailableVRAM: 2, GPUs: gpu})
+	r.Upsert(types.Heartbeat{ProviderID: "busy", ProviderURL: "http://busy", MaxConcurrency: 1, Capabilities: []string{"llm"}, Region: "us", AvailableVRAM: 16, RunningJobs: 1, GPUs: gpu})
+	r.Upsert(types.Heartbeat{ProviderID: "nourl", ProviderURL: "", MaxConcurrency: 1, Capabilities: []string{"llm"}, Region: "us", AvailableVRAM: 16, GPUs: gpu})
 
-	cands := r.Candidates("llm", "us", 4)
+	cands := r.Candidates("llm", "us", 4, 1)
 	if len(cands) != 1 || cands[0].HB.ProviderID != "good" {
 		t.Fatalf("unexpected candidates: %+v", cands)
+	}
+	if c2 := r.Candidates("llm", "us", 4, 2); len(c2) != 0 {
+		t.Fatalf("expected no 2-GPU candidates, got %+v", c2)
 	}
 }
