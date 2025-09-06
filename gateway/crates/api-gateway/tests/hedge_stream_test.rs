@@ -1,10 +1,10 @@
-use axum::{routing::post, Router};
-use axum::response::Response;
 use axum::http::StatusCode;
+use axum::response::Response;
+use axum::{routing::post, Router};
+use chrono::Utc;
+use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use tokio::sync::Mutex;
-use serde::{Serialize, Deserialize};
-use chrono::Utc;
 
 async fn serve_router(r: Router) -> (String, tokio::task::JoinHandle<()>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -17,7 +17,10 @@ async fn serve_router(r: Router) -> (String, tokio::task::JoinHandle<()>) {
 
 // ---- Mock upstream providers ----
 
-async fn mock_provider(delay_first_ms: u64, tag: &'static str) -> (String, tokio::task::JoinHandle<()>) {
+async fn mock_provider(
+    delay_first_ms: u64,
+    tag: &'static str,
+) -> (String, tokio::task::JoinHandle<()>) {
     let app = Router::new().route(
         "/chat/completions",
         post(move || {
@@ -41,10 +44,19 @@ async fn mock_provider(delay_first_ms: u64, tag: &'static str) -> (String, tokio
 // ---- Mock scheduler ----
 
 #[derive(Deserialize)]
-struct ScheduleReq { job_id: String, model: String, region: Option<String>, allow_hedge: Option<bool> }
+struct ScheduleReq {
+    job_id: String,
+    model: String,
+    region: Option<String>,
+    allow_hedge: Option<bool>,
+}
 
 #[derive(Serialize, Clone)]
-struct ProviderTarget { provider_id: String, base_url: String, region: String }
+struct ProviderTarget {
+    provider_id: String,
+    base_url: String,
+    region: String,
+}
 
 #[derive(Serialize, Clone)]
 struct ScheduleResp {
@@ -57,30 +69,50 @@ struct ScheduleResp {
 }
 
 #[derive(Debug, Deserialize, Clone)]
-struct FinishBody { provider_id: String, ok: bool, latency_ms: i64, prompt_tokens: i32, output_tokens: i32 }
+struct FinishBody {
+    provider_id: String,
+    ok: bool,
+    latency_ms: i64,
+    prompt_tokens: i32,
+    output_tokens: i32,
+}
 
-async fn mock_scheduler(primary: ProviderTarget, backup: Option<ProviderTarget>, hedge_after_ms: i32, finishes: Arc<Mutex<Vec<FinishBody>>>) -> (String, tokio::task::JoinHandle<()>) {
+async fn mock_scheduler(
+    primary: ProviderTarget,
+    backup: Option<ProviderTarget>,
+    hedge_after_ms: i32,
+    finishes: Arc<Mutex<Vec<FinishBody>>>,
+) -> (String, tokio::task::JoinHandle<()>) {
     let finishes_clone = finishes.clone();
     let r = Router::new()
-        .route("/v1/schedule/chat", post(move |axum::Json(_req): axum::Json<ScheduleReq>| {
-            let resp = ScheduleResp {
-                decision_id: "dec_test".to_string(),
-                lease_id: "lease_test".to_string(),
-                expires_at: Utc::now() + chrono::Duration::minutes(5),
-                primary: primary.clone(),
-                hedge_after_ms,
-                backup: backup.clone(),
-            };
-            async move { Ok::<_, StatusCode>(axum::Json(resp)) }
-        }))
-        .route("/v1/decisions/{id}/finish", post(move |axum::extract::Path(id): axum::extract::Path<String>, axum::Json(body): axum::Json<FinishBody>| {
-            let finishes = finishes_clone.clone();
-            async move {
-                eprintln!("finish posted: id={}, body={:?}", id, body);
-                finishes.lock().await.push(body);
-                StatusCode::NO_CONTENT
-            }
-        }));
+        .route(
+            "/v1/schedule/chat",
+            post(move |axum::Json(_req): axum::Json<ScheduleReq>| {
+                let resp = ScheduleResp {
+                    decision_id: "dec_test".to_string(),
+                    lease_id: "lease_test".to_string(),
+                    expires_at: Utc::now() + chrono::Duration::minutes(5),
+                    primary: primary.clone(),
+                    hedge_after_ms,
+                    backup: backup.clone(),
+                };
+                async move { Ok::<_, StatusCode>(axum::Json(resp)) }
+            }),
+        )
+        .route(
+            "/v1/decisions/{id}/finish",
+            post(
+                move |axum::extract::Path(id): axum::extract::Path<String>,
+                      axum::Json(body): axum::Json<FinishBody>| {
+                    let finishes = finishes_clone.clone();
+                    async move {
+                        eprintln!("finish posted: id={}, body={:?}", id, body);
+                        finishes.lock().await.push(body);
+                        StatusCode::NO_CONTENT
+                    }
+                },
+            ),
+        );
     serve_router(r).await
 }
 
@@ -109,14 +141,20 @@ async fn make_gateway_state(scheduler_base: String) -> api_gateway::routes::AppS
     let redis_pool = api_gateway::redis::connect(&cfg.redis_url).await.unwrap();
     let redis_client = ::redis::Client::open(cfg.redis_url.clone()).unwrap();
     let ws = api_gateway::ws::ProviderHub::new(redis_pool.clone(), redis_client);
-    api_gateway::routes::AppState { db, cfg, http, redis: redis_pool, ws }
+    api_gateway::routes::AppState {
+        db,
+        cfg,
+        http,
+        redis: redis_pool,
+        ws,
+    }
 }
 
+use api_gateway::auth::ApiAuth;
+use api_gateway::routes::chat;
+use api_gateway::types::openai::ChatCompletionRequest;
 use axum::extract::State;
 use axum::http::HeaderMap;
-use api_gateway::auth::ApiAuth;
-use api_gateway::types::openai::ChatCompletionRequest;
-use api_gateway::routes::chat;
 use http_body_util::BodyExt as _;
 
 #[tokio::test]
@@ -128,25 +166,62 @@ async fn hedge_backup_wins_and_loser_finished() {
     // Start mock scheduler with hedging enabled and small hedge_after
     let finishes: Arc<Mutex<Vec<FinishBody>>> = Arc::new(Mutex::new(Vec::new()));
     let (sched_base, _s_jh) = mock_scheduler(
-        ProviderTarget { provider_id: "prov_primary".into(), base_url: primary_base.clone(), region: "test".into() },
-        Some(ProviderTarget { provider_id: "prov_backup".into(), base_url: backup_base.clone(), region: "test".into() }),
+        ProviderTarget {
+            provider_id: "prov_primary".into(),
+            base_url: primary_base.clone(),
+            region: "test".into(),
+        },
+        Some(ProviderTarget {
+            provider_id: "prov_backup".into(),
+            base_url: backup_base.clone(),
+            region: "test".into(),
+        }),
         100,
         finishes.clone(),
-    ).await;
+    )
+    .await;
 
     // Build gateway state
     let state = make_gateway_state(sched_base.clone()).await;
     // Drive handler directly
-    let payload = ChatCompletionRequest { model: "testmodel".into(), messages: vec![api_gateway::types::openai::Message { role: "user".into(), content: "hi".into() }], stream: true, temperature: None, max_tokens: None, top_p: None };
-    let principal = api_gateway::auth::ApiPrincipal { project_id: uuid::Uuid::new_v4(), api_key_id: uuid::Uuid::new_v4(), prefix: "test".into() };
+    let payload = ChatCompletionRequest {
+        model: "testmodel".into(),
+        messages: vec![api_gateway::types::openai::Message {
+            role: "user".into(),
+            content: "hi".into(),
+        }],
+        stream: true,
+        temperature: None,
+        max_tokens: None,
+        top_p: None,
+        gpu_count: None,
+    };
+    let principal = api_gateway::auth::ApiPrincipal {
+        project_id: uuid::Uuid::new_v4(),
+        api_key_id: uuid::Uuid::new_v4(),
+        prefix: "test".into(),
+    };
     let headers = HeaderMap::new();
-    let resp = chat::chat_completions(State(state), ApiAuth(principal), headers, axum::Json(payload)).await.unwrap();
+    let resp = chat::chat_completions(
+        State(state),
+        ApiAuth(principal),
+        headers,
+        axum::Json(payload),
+    )
+    .await
+    .unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
     let body = resp.into_body().collect().await.unwrap().to_bytes();
     let s = String::from_utf8(body.to_vec()).unwrap();
     eprintln!("stream body: {}", s);
-    assert!(s.contains("data: B-1"), "backup first chunk should be present");
-    assert!(s.contains("data: B-2"), "backup second chunk should be present");
+    assert!(
+        s.contains("data: B-1"),
+        "backup first chunk should be present"
+    );
+    assert!(
+        s.contains("data: B-2"),
+        "backup second chunk should be present"
+    );
     assert!(!s.contains("data: P-1"), "primary should not win");
 
     // Allow telemetry to flush
@@ -154,7 +229,9 @@ async fn hedge_backup_wins_and_loser_finished() {
     let fins = finishes.lock().await.clone();
     eprintln!("finishes: {:?}", fins);
     assert!(fins.iter().any(|f| f.provider_id == "prov_backup" && f.ok));
-    assert!(fins.iter().any(|f| f.provider_id == "prov_primary" && !f.ok));
+    assert!(fins
+        .iter()
+        .any(|f| f.provider_id == "prov_primary" && !f.ok));
 }
 
 #[tokio::test]
@@ -165,22 +242,59 @@ async fn hedge_primary_wins_and_backup_never_starts() {
 
     let finishes: Arc<Mutex<Vec<FinishBody>>> = Arc::new(Mutex::new(Vec::new()));
     let (sched_base, _s_jh) = mock_scheduler(
-        ProviderTarget { provider_id: "prov_primary".into(), base_url: primary_base.clone(), region: "test".into() },
-        Some(ProviderTarget { provider_id: "prov_backup".into(), base_url: backup_base.clone(), region: "test".into() }),
+        ProviderTarget {
+            provider_id: "prov_primary".into(),
+            base_url: primary_base.clone(),
+            region: "test".into(),
+        },
+        Some(ProviderTarget {
+            provider_id: "prov_backup".into(),
+            base_url: backup_base.clone(),
+            region: "test".into(),
+        }),
         150, // small hedge_after
         finishes.clone(),
-    ).await;
+    )
+    .await;
 
     let state = make_gateway_state(sched_base.clone()).await;
-    let payload = ChatCompletionRequest { model: "testmodel".into(), messages: vec![api_gateway::types::openai::Message { role: "user".into(), content: "hi".into() }], stream: true, temperature: None, max_tokens: None, top_p: None };
-    let principal = api_gateway::auth::ApiPrincipal { project_id: uuid::Uuid::new_v4(), api_key_id: uuid::Uuid::new_v4(), prefix: "test".into() };
+    let payload = ChatCompletionRequest {
+        model: "testmodel".into(),
+        messages: vec![api_gateway::types::openai::Message {
+            role: "user".into(),
+            content: "hi".into(),
+        }],
+        stream: true,
+        temperature: None,
+        max_tokens: None,
+        top_p: None,
+        gpu_count: None,
+    };
+    let principal = api_gateway::auth::ApiPrincipal {
+        project_id: uuid::Uuid::new_v4(),
+        api_key_id: uuid::Uuid::new_v4(),
+        prefix: "test".into(),
+    };
     let headers = HeaderMap::new();
-    let resp = chat::chat_completions(State(state), ApiAuth(principal), headers, axum::Json(payload)).await.unwrap();
+    let resp = chat::chat_completions(
+        State(state),
+        ApiAuth(principal),
+        headers,
+        axum::Json(payload),
+    )
+    .await
+    .unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
     let body = resp.into_body().collect().await.unwrap().to_bytes();
     let s = String::from_utf8(body.to_vec()).unwrap();
-    assert!(s.contains("data: P-1"), "primary first chunk should be present");
-    assert!(s.contains("data: P-2"), "primary second chunk should be present");
+    assert!(
+        s.contains("data: P-1"),
+        "primary first chunk should be present"
+    );
+    assert!(
+        s.contains("data: P-2"),
+        "primary second chunk should be present"
+    );
 
     // Allow telemetry to flush
     tokio::time::sleep(std::time::Duration::from_millis(800)).await;

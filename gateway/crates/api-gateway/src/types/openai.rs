@@ -12,6 +12,8 @@ pub struct ChatCompletionRequest {
     pub max_tokens: Option<u32>,
     #[serde(default)]
     pub top_p: Option<f32>,
+    #[serde(default)]
+    pub gpu_count: Option<u32>,
     // Forward-compat: unknown fields are forwarded to upstream
 }
 
@@ -26,5 +28,3 @@ pub struct EmbeddingsRequest {
     pub model: String,
     pub input: serde_json::Value,
 }
-
-

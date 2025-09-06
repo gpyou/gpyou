@@ -38,8 +38,9 @@ type ScheduleChatRequest struct {
 	Region     string   `json:"region,omitempty"`
 	Kind       string   `json:"kind"` // e.g. "llm.chat"
 	Model      string   `json:"model"`
-	Priority   string   `json:"priority"`  // "priority"|"standard"|"sponsored"
+	Priority   string   `json:"priority"` // "priority"|"standard"|"sponsored"
 	MinVRAMGB  float64  `json:"min_vram_gb"`
+	GPUCount   int      `json:"gpu_count,omitempty"`
 	CacheKeys  []string `json:"cache_keys"`
 	AllowHedge bool     `json:"allow_hedge"`
 
@@ -55,11 +56,11 @@ type ProviderTarget struct {
 }
 
 type ScheduleChatResponse struct {
-	DecisionID   string         `json:"decision_id"`
-	LeaseID      string         `json:"lease_id"`
-	ExpiresAt    time.Time      `json:"expires_at"`
-	Primary      ProviderTarget `json:"primary"`
-	HedgeAfterMS int            `json:"hedge_after_ms"`
+	DecisionID   string          `json:"decision_id"`
+	LeaseID      string          `json:"lease_id"`
+	ExpiresAt    time.Time       `json:"expires_at"`
+	Primary      ProviderTarget  `json:"primary"`
+	HedgeAfterMS int             `json:"hedge_after_ms"`
 	Backup       *ProviderTarget `json:"backup,omitempty"`
 }
 
@@ -72,6 +73,7 @@ type AssignRequest struct {
 	Model      string   `json:"model"`
 	Priority   string   `json:"priority"`
 	MinVRAMGB  float64  `json:"min_vram_gb"`
+	GPUCount   int      `json:"gpu_count,omitempty"`
 	CacheKeys  []string `json:"cache_keys"`
 	LeaseID    string   `json:"lease_id,omitempty"`
 	AllowHedge bool     `json:"allow_hedge,omitempty"`
@@ -80,11 +82,11 @@ type AssignRequest struct {
 // ——— Telemetry / finish (Gateway → Relay) ———
 
 type DecisionFinish struct {
-	ProviderID    string `json:"provider_id"`
-	OK            bool   `json:"ok"`
-	LatencyMS     int64  `json:"latency_ms"`
-	PromptTokens  int    `json:"prompt_tokens"`
-	OutputTokens  int    `json:"output_tokens"`
+	ProviderID   string `json:"provider_id"`
+	OK           bool   `json:"ok"`
+	LatencyMS    int64  `json:"latency_ms"`
+	PromptTokens int    `json:"prompt_tokens"`
+	OutputTokens int    `json:"output_tokens"`
 }
 
 // Also accepted by /v1/jobs/release; decision_id may come from path param

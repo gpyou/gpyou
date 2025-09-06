@@ -110,6 +110,7 @@ pub async fn chat_completions(
             &payload.model,
             region,
             true,
+            payload.gpu_count.map(|g| g as i32),
         )
         .await
         {
@@ -622,8 +623,16 @@ pub async fn chat_completions(
             };
             let output_tokens = count_output_tokens(&model, &output_text_s).unwrap_or(0) as i32;
             let body_vec = output_text_s.as_bytes().to_vec();
-            let (price_usd, wu, multiplier) =
-                price_and_wu(&db, &redis, &model, prompt_tokens, output_tokens, cfg.region.as_deref(), None).await;
+            let (price_usd, wu, multiplier) = price_and_wu(
+                &db,
+                &redis,
+                &model,
+                prompt_tokens,
+                output_tokens,
+                cfg.region.as_deref(),
+                None,
+            )
+            .await;
             let tokens_per_sec = if latency_ms > 0 {
                 (output_tokens as f64) / ((latency_ms as f64) / 1000.0)
             } else {
@@ -690,7 +699,11 @@ pub async fn chat_completions(
                         request_sha256: None,
                         response_sha256: None,
                     };
-                    let bill = BillingFields { price_usd, wu, multiplier };
+                    let bill = BillingFields {
+                        price_usd,
+                        wu,
+                        multiplier,
+                    };
                     if let Err(e) =
                         insert_signed_receipt_billed(&db, &signed, &body, &extras, &bill).await
                     {
@@ -818,8 +831,16 @@ async fn write_receipt_background(
         let latency_ms = started_wall.elapsed().as_millis() as i64;
         let id = Uuid::new_v4();
 
-        let (price_usd, wu, multiplier) =
-            price_and_wu(&db, &redis, &model, prompt_tokens, output_tokens, cfg.region.as_deref(), None).await;
+        let (price_usd, wu, multiplier) = price_and_wu(
+            &db,
+            &redis,
+            &model,
+            prompt_tokens,
+            output_tokens,
+            cfg.region.as_deref(),
+            None,
+        )
+        .await;
 
         // Hashes of request/response
         let request_sha = {
@@ -881,7 +902,11 @@ async fn write_receipt_background(
                     request_sha256: request_sha,
                     response_sha256: response_sha,
                 };
-                let bill = BillingFields { price_usd, wu, multiplier };
+                let bill = BillingFields {
+                    price_usd,
+                    wu,
+                    multiplier,
+                };
                 if let Err(e) =
                     insert_signed_receipt_billed(&db, &signed, &body, &extras, &bill).await
                 {
