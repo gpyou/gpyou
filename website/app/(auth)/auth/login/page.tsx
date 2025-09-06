@@ -34,17 +34,26 @@ function LoginInner() {
   // initialize method from query param or localStorage
   useEffect(() => {
     const param = sp.get("method") as LoginMethod | null;
-    const stored =
-      typeof window !== "undefined"
-        ? (localStorage.getItem("lastLoginMethod") as LoginMethod | null)
-        : null;
+    let stored: LoginMethod | null = null;
+    if (typeof window !== "undefined") {
+      try {
+        stored = localStorage.getItem("lastLoginMethod") as LoginMethod | null;
+      } catch {
+        // Storage may be disabled (Safari Private, embedded WebViews). Ignore.
+        stored = null;
+      }
+    }
     setMethod(param || stored || "password");
   }, [sp]);
 
   // remember last used method
   useEffect(() => {
     if (typeof window !== "undefined") {
-      localStorage.setItem("lastLoginMethod", method);
+      try {
+        localStorage.setItem("lastLoginMethod", method);
+      } catch {
+        // Ignore when storage is unavailable
+      }
     }
   }, [method]);
 
@@ -127,9 +136,19 @@ function LoginInner() {
         })),
       };
 
-      const cred = (await navigator.credentials.get(
-        conditional ? { publicKey, mediation: "conditional" as any } : { publicKey }
-      )) as PublicKeyCredential;
+      const result = await navigator.credentials.get(
+        conditional ? ({ publicKey, mediation: "conditional" as any } as any) : { publicKey }
+      );
+
+      // When using conditional mediation, browsers may resolve to null if no credential is available
+      if (!result) {
+        if (!conditional) {
+          setToast("No passkey was provided.");
+        }
+        return; // abort without navigating
+      }
+
+      const _cred = result as PublicKeyCredential;
 
       // mock server verification
       await new Promise((r) => setTimeout(r, 600));
@@ -336,4 +355,3 @@ export default function LoginPage() {
     </Suspense>
   );
 }
-

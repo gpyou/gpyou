@@ -7,6 +7,7 @@ export type FetchJsonOptions = {
   headers?: Record<string, string>;
   body?: any;
   signal?: AbortSignal;
+  credentials?: RequestCredentials | "auto";
 };
 
 export type JsonResult<T = any> = {
@@ -31,7 +32,25 @@ export async function fetchJson<T = any>(path: string, opts: FetchJsonOptions = 
   const url = joinUrl(opts.base, path);
   const headers: Record<string, string> = { "content-type": "application/json", ...(opts.headers || {}) };
   const method = (opts.method || (opts.body ? "POST" : "GET")).toUpperCase();
-  const init: RequestInit = { method, headers, signal: opts.signal, credentials: "include" };
+  // Default credential strategy: include for same-origin, omit for cross-origin unless explicitly overridden.
+  let credentials: RequestCredentials | undefined;
+  const desired = opts.credentials ?? "auto";
+  if (desired === "auto") {
+    if (typeof window !== "undefined") {
+      try {
+        const u = new URL(url, window.location.href);
+        credentials = u.origin === window.location.origin ? "include" : "omit";
+      } catch {
+        credentials = "omit";
+      }
+    } else {
+      // On server-side, treat absolute URLs as cross-origin
+      credentials = /^https?:\/\//i.test(url) ? "omit" : "include";
+    }
+  } else {
+    credentials = desired as RequestCredentials;
+  }
+  const init: RequestInit = { method, headers, signal: opts.signal, credentials };
   if (opts.body !== undefined) {
     init.body = typeof opts.body === "string" ? opts.body : JSON.stringify(opts.body);
   }
@@ -69,4 +88,3 @@ export function withProviderAuth(headers: Record<string, string> = {}, providerK
   }
   return h;
 }
-

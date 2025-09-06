@@ -22,7 +22,10 @@ pub struct Heartbeat {
     pub version: Option<String>,
     pub comfy_base_url: Option<String>,
     pub capacity: Capacity,
+    #[serde(default)]
     pub gpus: Vec<GPUBrief>,
+    // Back-compat: accept legacy single `gpu` field
+    pub gpu: Option<GPUBrief>,
     pub supports: Supports,
     pub min_multiplier: Option<f64>,
 }
@@ -84,7 +87,16 @@ pub async fn heartbeat(
     .bind(hb.name.as_deref())
     .bind(hb.comfy_base_url.as_deref())
     .bind(serde_json::json!({"version": hb.version, "supports": hb.supports}))
-    .bind(serde_json::json!(hb.gpus))
+    .bind({
+        let gpus: Vec<GPUBrief> = if !hb.gpus.is_empty() {
+            hb.gpus
+        } else if let Some(g) = hb.gpu {
+            vec![g]
+        } else {
+            vec![]
+        };
+        serde_json::json!(gpus)
+    })
     .bind(hb.capacity.max_parallel.max(0))
     .bind(hb.capacity.in_use.max(0))
     .bind(hb.min_multiplier)

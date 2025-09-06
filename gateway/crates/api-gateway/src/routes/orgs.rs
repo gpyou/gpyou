@@ -18,7 +18,6 @@ pub struct OrgSsoConfig {
     pub client_id: String,
     pub domain: Option<String>,
     pub scim_url: Option<String>,
-    #[serde(rename = "scimToken")]
     pub scim_secret: Option<String>,
 }
 
@@ -43,6 +42,7 @@ pub struct OrgSsoConfigPayload {
     pub client_secret: String,
     pub domain: Option<String>,
     pub scim_url: Option<String>,
+    #[serde(alias = "scimToken")]
     pub scim_secret: Option<String>,
 }
 

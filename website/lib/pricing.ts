@@ -49,7 +49,11 @@ export async function forModel(model: string): Promise<ModelPricing> {
   const m = model.toLowerCase();
   const entry =
     spec.models.find((me) => me.match.some((p) => m.includes(p))) ||
-    spec.models.find((me) => me.match.length === 0)!;
+    spec.models.find((me) => me.match.length === 0) ||
+    null;
+  if (!entry) {
+    return { usd_per_1k_prompt: 0, usd_per_1k_output: 0, wu_per_1k_prompt: 0, wu_per_1k_output: 0 };
+  }
   const { usd_per_1k_prompt, usd_per_1k_output, wu_per_1k_prompt, wu_per_1k_output } = entry;
   return { usd_per_1k_prompt, usd_per_1k_output, wu_per_1k_prompt, wu_per_1k_output };
 }
