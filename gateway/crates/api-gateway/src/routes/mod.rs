@@ -1,6 +1,6 @@
 // crates/api-gateway/src/routes/mod.rs
 use axum::{
-    routing::{delete, get, post},
+    routing::{delete, get, post, put},
     Router,
 };
 
@@ -18,6 +18,7 @@ pub mod llm;
 pub mod models;
 pub mod orgs;
 pub mod pricing;
+pub mod provider_pricing;
 pub mod providers;
 pub mod studio;
 pub mod usage;
@@ -137,6 +138,12 @@ pub fn routes() -> Router<AppState> {
             "/v1/studio/leases/{lease_id}/complete",
             post(providers::lease_complete),
         )
+        // Provider pricing & quotes
+        .route(
+            "/v1/provider/pricing",
+            get(provider_pricing::get_pricing).put(provider_pricing::upsert_pricing),
+        )
+        .route("/v1/provider/quote", post(provider_pricing::quote))
         // Well-known signer registry
         .route(
             "/.well-known/gpy-signers.json",
