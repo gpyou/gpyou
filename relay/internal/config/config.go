@@ -1,12 +1,12 @@
 package config
 
 import (
-    "encoding/json"
-    "log/slog"
-    "os"
-    "strconv"
-    "strings"
-    "time"
+	"encoding/json"
+	"log/slog"
+	"os"
+	"strconv"
+	"strings"
+	"time"
 )
 
 type ScoreWeights struct {
@@ -17,12 +17,13 @@ type ScoreWeights struct {
 	PerfNorm float64 `json:"perf_norm"` // GPU perf normalization (0..1)
 	Sticky   float64 `json:"sticky"`    // sticky lease bonus (0..1)
 	Region   float64 `json:"region"`    // region match bonus (0..1)
+	Price    float64 `json:"price"`     // price penalty (0..1)
 }
 
 func defaultWeights() ScoreWeights {
 	return ScoreWeights{
 		Cache: 0.30, Priority: 0.15, ETA: 0.15, Latency: 0.15,
-		PerfNorm: 0.10, Sticky: 0.05, Region: 0.10,
+		PerfNorm: 0.10, Sticky: 0.05, Region: 0.10, Price: 0,
 	}
 }
 
@@ -45,33 +46,34 @@ func (w *ScoreWeights) clamp() {
 	w.PerfNorm = clamp("perf_norm", w.PerfNorm)
 	w.Sticky = clamp("sticky", w.Sticky)
 	w.Region = clamp("region", w.Region)
+	w.Price = clamp("price", w.Price)
 }
 
 type Config struct {
-    Bind          string
-    Port          int
-    Region        string
-    LeaseTTL      time.Duration
-    HeartbeatTTL  time.Duration
-    ScoreWeights  ScoreWeights
-    EnableHedging bool
-    HedgeAfter    time.Duration
-    LogLevel      slog.Level
-    // HA/Scale
-    RegistryBackend string // "memory" (default) or "redis"
-    RedisAddr       string
-    RedisUsername   string
-    RedisPassword   string
-    RedisDB         int
-    RedisPrefix     string
-    LeasesBackend   string // "memory" (default) or "redis"
-    LeasesPrefix    string // optional, defaults to RedisPrefix when blank
-    // If true, scheduling endpoints return 503 but heartbeats/metrics still work.
-    Readonly bool
-    // Leader election (Redis-backed)
-    LeaderElection bool
-    LeaderTTL      time.Duration
-    LeaderKey      string
+	Bind          string
+	Port          int
+	Region        string
+	LeaseTTL      time.Duration
+	HeartbeatTTL  time.Duration
+	ScoreWeights  ScoreWeights
+	EnableHedging bool
+	HedgeAfter    time.Duration
+	LogLevel      slog.Level
+	// HA/Scale
+	RegistryBackend string // "memory" (default) or "redis"
+	RedisAddr       string
+	RedisUsername   string
+	RedisPassword   string
+	RedisDB         int
+	RedisPrefix     string
+	LeasesBackend   string // "memory" (default) or "redis"
+	LeasesPrefix    string // optional, defaults to RedisPrefix when blank
+	// If true, scheduling endpoints return 503 but heartbeats/metrics still work.
+	Readonly bool
+	// Leader election (Redis-backed)
+	LeaderElection bool
+	LeaderTTL      time.Duration
+	LeaderKey      string
 }
 
 func FromEnv() Config {
@@ -92,44 +94,44 @@ func FromEnv() Config {
 			w.clamp()
 		}
 	}
-    // Backend selection
-    backend := getenv("REGISTRY_BACKEND", "memory")
-    leasesBackend := getenv("LEASES_BACKEND", "memory")
-    ro := os.Getenv("SCHEDULER_READONLY") == "true"
-    redisDB := getenvInt("REDIS_DB", 0)
-    // Leader election: default to enabled for redis registry unless explicitly disabled
-    leaderEnv := os.Getenv("LEADER_ELECTION")
-    leaderEnabled := false
-    if leaderEnv == "" {
-        leaderEnabled = strings.ToLower(backend) == "redis"
-    } else {
-        leaderEnabled = strings.ToLower(leaderEnv) != "false"
-    }
-    leaderTTL := getenvInt("LEADER_TTL_SECONDS", 10)
-    leaderKey := getenv("LEADER_KEY", "")
-    return Config{
-        Bind:          getenv("GO_BIND", "0.0.0.0"),
-        Port:          port,
-        Region:        getenv("GO_REGION", "auto"),
-        LeaseTTL:      time.Duration(lease) * time.Second,
-        HeartbeatTTL:  time.Duration(hb) * time.Second,
-        ScoreWeights:  w,
-        EnableHedging: os.Getenv("ENABLE_HEDGING") != "false",
-        HedgeAfter:    time.Duration(hedgeMS) * time.Millisecond,
-        LogLevel:      lvl,
-        RegistryBackend: strings.ToLower(backend),
-        RedisAddr:       getenv("REDIS_ADDR", ""),
-        RedisUsername:   getenv("REDIS_USERNAME", ""),
-        RedisPassword:   getenv("REDIS_PASSWORD", ""),
-        RedisDB:         redisDB,
-        RedisPrefix:     getenv("REDIS_PREFIX", "relay"),
-        LeasesBackend:   strings.ToLower(leasesBackend),
-        LeasesPrefix:    getenv("LEASES_PREFIX", ""),
-        Readonly:        ro,
-        LeaderElection:  leaderEnabled,
-        LeaderTTL:       time.Duration(leaderTTL) * time.Second,
-        LeaderKey:       leaderKey,
-    }
+	// Backend selection
+	backend := getenv("REGISTRY_BACKEND", "memory")
+	leasesBackend := getenv("LEASES_BACKEND", "memory")
+	ro := os.Getenv("SCHEDULER_READONLY") == "true"
+	redisDB := getenvInt("REDIS_DB", 0)
+	// Leader election: default to enabled for redis registry unless explicitly disabled
+	leaderEnv := os.Getenv("LEADER_ELECTION")
+	leaderEnabled := false
+	if leaderEnv == "" {
+		leaderEnabled = strings.ToLower(backend) == "redis"
+	} else {
+		leaderEnabled = strings.ToLower(leaderEnv) != "false"
+	}
+	leaderTTL := getenvInt("LEADER_TTL_SECONDS", 10)
+	leaderKey := getenv("LEADER_KEY", "")
+	return Config{
+		Bind:            getenv("GO_BIND", "0.0.0.0"),
+		Port:            port,
+		Region:          getenv("GO_REGION", "auto"),
+		LeaseTTL:        time.Duration(lease) * time.Second,
+		HeartbeatTTL:    time.Duration(hb) * time.Second,
+		ScoreWeights:    w,
+		EnableHedging:   os.Getenv("ENABLE_HEDGING") != "false",
+		HedgeAfter:      time.Duration(hedgeMS) * time.Millisecond,
+		LogLevel:        lvl,
+		RegistryBackend: strings.ToLower(backend),
+		RedisAddr:       getenv("REDIS_ADDR", ""),
+		RedisUsername:   getenv("REDIS_USERNAME", ""),
+		RedisPassword:   getenv("REDIS_PASSWORD", ""),
+		RedisDB:         redisDB,
+		RedisPrefix:     getenv("REDIS_PREFIX", "relay"),
+		LeasesBackend:   strings.ToLower(leasesBackend),
+		LeasesPrefix:    getenv("LEASES_PREFIX", ""),
+		Readonly:        ro,
+		LeaderElection:  leaderEnabled,
+		LeaderTTL:       time.Duration(leaderTTL) * time.Second,
+		LeaderKey:       leaderKey,
+	}
 }
 
 func getenv(k, d string) string {

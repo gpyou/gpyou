@@ -33,8 +33,23 @@ var (
 			Help: "Number of providers currently in registry",
 		},
 	)
+
+	SchedulerCandidatePriceUSDPer1kOutput = prometheus.NewHistogram(
+		prometheus.HistogramOpts{
+			Name: "scheduler_candidate_price_usd_per_1k_output",
+			Help: "Resolved provider price per 1k output tokens (USD) for all candidates",
+		},
+	)
+
+	SchedulerSelectedPriceUSDPer1kOutput = prometheus.NewHistogram(
+		prometheus.HistogramOpts{
+			Name: "scheduler_selected_price_usd_per_1k_output",
+			Help: "Resolved provider price per 1k output tokens (USD) for the selected provider",
+		},
+	)
 )
 
 func init() {
-	prometheus.MustRegister(HeartbeatTotal, DecisionTotal, LeasesActive, ProvidersGauge)
+	prometheus.MustRegister(HeartbeatTotal, DecisionTotal, LeasesActive, ProvidersGauge,
+		SchedulerCandidatePriceUSDPer1kOutput, SchedulerSelectedPriceUSDPer1kOutput)
 }

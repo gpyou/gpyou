@@ -14,23 +14,25 @@ type CacheInfo struct {
 }
 
 type Heartbeat struct {
-    ProviderID     string    `json:"provider_id"`
-    ProviderURL    string    `json:"provider_url"`
-    Region         string    `json:"region"`
-    Capabilities   []string  `json:"capabilities"`
-    GPUs           []GPU     `json:"gpus"`
-    // Back-compat: accept legacy single `gpu` field
-    GPU            *GPU      `json:"gpu,omitempty"`
-    AvailableVRAM  float64   `json:"available_vram_gb"`
-    RunningJobs    int       `json:"running_jobs"`
-    MaxConcurrency int       `json:"max_concurrency"`
-    PerfNorm       float64   `json:"perf_norm"`
-    Cache          CacheInfo `json:"cache"`
-	ETAms          int       `json:"queue_eta_ms"`
-	Models         []string  `json:"models"`
-	P95ms          float64   `json:"p95_ms,omitempty"`
-	Ts             time.Time `json:"ts"`
-	Version        string    `json:"version"`
+	ProviderID   string   `json:"provider_id"`
+	ProviderURL  string   `json:"provider_url"`
+	Region       string   `json:"region"`
+	Capabilities []string `json:"capabilities"`
+	GPUs         []GPU    `json:"gpus"`
+	// Back-compat: accept legacy single `gpu` field
+	GPU                 *GPU      `json:"gpu,omitempty"`
+	AvailableVRAM       float64   `json:"available_vram_gb"`
+	RunningJobs         int       `json:"running_jobs"`
+	MaxConcurrency      int       `json:"max_concurrency"`
+	PerfNorm            float64   `json:"perf_norm"`
+	Cache               CacheInfo `json:"cache"`
+	PriceUSDPer1kOutput float64   `json:"price_usd_per_1k_output,omitempty"`
+	PriceUSDPerWU       float64   `json:"price_usd_per_wu,omitempty"`
+	ETAms               int       `json:"queue_eta_ms"`
+	Models              []string  `json:"models"`
+	P95ms               float64   `json:"p95_ms,omitempty"`
+	Ts                  time.Time `json:"ts"`
+	Version             string    `json:"version"`
 }
 
 // ——— Schedule (Gateway → Relay) ———
