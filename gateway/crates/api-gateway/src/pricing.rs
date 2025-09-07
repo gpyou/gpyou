@@ -99,10 +99,13 @@ pub async fn price_and_wu(
         let price_usd = pt * base.usd_per_1k_prompt + ot * base.usd_per_1k_output;
         let wu = pt * base.wu_per_1k_prompt + ot * base.wu_per_1k_output;
         let r = |x: f64| (x * 1_000_000.0).round() / 1_000_000.0;
+        let region_label = region.unwrap_or("");
         metrics::GATEWAY_PRICE_RESOLUTION
             .with_label_values(&["model"])
             .inc();
-        metrics::GATEWAY_EFFECTIVE_PRICE_USD_PER_1K_OUTPUT.observe(base.usd_per_1k_output);
+        metrics::GATEWAY_EFFECTIVE_PRICE_USD_PER_1K_OUTPUT
+            .with_label_values(&[model, region_label])
+            .observe(base.usd_per_1k_output);
         return PricingResult {
             price_usd: Some(r(price_usd)),
             wu: Some(r(wu)),
@@ -240,10 +243,13 @@ pub async fn price_and_wu(
     // round to micro-dollars / micro-WU
     let r = |x: f64| (x * 1_000_000.0).round() / 1_000_000.0;
 
+    let region_label = region.unwrap_or("");
     metrics::GATEWAY_PRICE_RESOLUTION
         .with_label_values(&[source])
         .inc();
-    metrics::GATEWAY_EFFECTIVE_PRICE_USD_PER_1K_OUTPUT.observe(price_usd_per_1k_output);
+    metrics::GATEWAY_EFFECTIVE_PRICE_USD_PER_1K_OUTPUT
+        .with_label_values(&[model, region_label])
+        .observe(price_usd_per_1k_output);
 
     PricingResult {
         price_usd: Some(r(price_usd)),

@@ -1,6 +1,6 @@
 use axum::response::{IntoResponse, Response};
 use once_cell::sync::Lazy;
-use prometheus::{Encoder, Histogram, HistogramVec, IntCounterVec, TextEncoder};
+use prometheus::{Encoder, HistogramVec, IntCounterVec, TextEncoder};
 
 pub static HEDGE_ATTEMPTS_TOTAL: Lazy<IntCounterVec> = Lazy::new(|| {
     prometheus::register_int_counter_vec!(
@@ -58,10 +58,11 @@ pub static GATEWAY_PRICE_RESOLUTION: Lazy<IntCounterVec> = Lazy::new(|| {
     .expect("register gateway_price_resolution")
 });
 
-pub static GATEWAY_EFFECTIVE_PRICE_USD_PER_1K_OUTPUT: Lazy<Histogram> = Lazy::new(|| {
-    prometheus::register_histogram!(
+pub static GATEWAY_EFFECTIVE_PRICE_USD_PER_1K_OUTPUT: Lazy<HistogramVec> = Lazy::new(|| {
+    prometheus::register_histogram_vec!(
         "gateway_effective_price_usd_per_1k_output",
-        "Effective USD price per 1k output tokens"
+        "Effective USD price per 1k output tokens",
+        &["model", "region"]
     )
     .expect("register gateway_effective_price_usd_per_1k_output")
 });

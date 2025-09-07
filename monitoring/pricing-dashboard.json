@@ -1,0 +1,25 @@
+{
+  "title": "Pricing Dynamics",
+  "panels": [
+    {
+      "type": "timeseries",
+      "title": "Gateway Effective Price USD per 1k Output",
+      "targets": [
+        {"expr": "gateway_effective_price_usd_per_1k_output{model=\"$model\",region=\"$region\"}"}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "Scheduler Selected Price USD per 1k Output",
+      "targets": [
+        {"expr": "scheduler_selected_price_usd_per_1k_output{model=\"$model\",region=\"$region\"}"}
+      ]
+    }
+  ],
+  "templating": {
+    "list": [
+      {"name": "model", "type": "query", "query": "label_values(gateway_effective_price_usd_per_1k_output, model)"},
+      {"name": "region", "type": "query", "query": "label_values(gateway_effective_price_usd_per_1k_output, region)"}
+    ]
+  }
+}
