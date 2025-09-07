@@ -110,3 +110,63 @@ func TestHedgeAfterFromEWMA(t *testing.T) {
 		t.Fatalf("expected hedge_after_ms >= 200, got %d", resp2.HedgeAfterMS)
 	}
 }
+
+func TestPricePenaltyPrefersCheaperLLM(t *testing.T) {
+	reg := registry.NewRegistry(slog.Default(), 30*time.Second)
+	ls := leases.NewStore(180 * time.Second)
+	s := NewScheduler(slog.Default(), reg, ls, config.ScoreWeights{Price: 1}, "eu", false, 300*time.Millisecond)
+
+	reg.Upsert(types.Heartbeat{
+		ProviderID:          "cheap",
+		ProviderURL:         "http://cheap",
+		Region:              "eu",
+		MaxConcurrency:      1,
+		GPUs:                gpu,
+		PriceUSDPer1kOutput: 0.05,
+	})
+	reg.Upsert(types.Heartbeat{
+		ProviderID:          "expensive",
+		ProviderURL:         "http://expensive",
+		Region:              "eu",
+		MaxConcurrency:      1,
+		GPUs:                gpu,
+		PriceUSDPer1kOutput: 0.10,
+	})
+	resp, ok := s.ScheduleChat(types.ScheduleChatRequest{Kind: "llm.chat", Region: "eu"})
+	if !ok {
+		t.Fatal("no candidate")
+	}
+	if resp.Primary.ProviderID != "cheap" {
+		t.Fatalf("expected cheap provider, got %s", resp.Primary.ProviderID)
+	}
+}
+
+func TestPricePenaltyPrefersCheaperStudio(t *testing.T) {
+	reg := registry.NewRegistry(slog.Default(), 30*time.Second)
+	ls := leases.NewStore(180 * time.Second)
+	s := NewScheduler(slog.Default(), reg, ls, config.ScoreWeights{Price: 1}, "eu", false, 300*time.Millisecond)
+
+	reg.Upsert(types.Heartbeat{
+		ProviderID:     "cheap",
+		ProviderURL:    "http://cheap",
+		Region:         "eu",
+		MaxConcurrency: 1,
+		GPUs:           gpu,
+		PriceUSDPerWU:  0.01,
+	})
+	reg.Upsert(types.Heartbeat{
+		ProviderID:     "expensive",
+		ProviderURL:    "http://expensive",
+		Region:         "eu",
+		MaxConcurrency: 1,
+		GPUs:           gpu,
+		PriceUSDPerWU:  0.02,
+	})
+	resp, ok := s.ScheduleChat(types.ScheduleChatRequest{Kind: "studio.image", Region: "eu"})
+	if !ok {
+		t.Fatal("no candidate")
+	}
+	if resp.Primary.ProviderID != "cheap" {
+		t.Fatalf("expected cheap provider, got %s", resp.Primary.ProviderID)
+	}
+}

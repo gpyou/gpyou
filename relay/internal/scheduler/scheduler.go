@@ -47,10 +47,13 @@ func (s *Scheduler) ScheduleChat(req types.ScheduleChatRequest) (types.ScheduleC
 	}
 	var scored []sc
 	for _, p := range cands {
-		scored = append(scored, sc{P: p, Score: s.score(p, req)})
+		price := priceFor(p, req.Kind)
+		metrics.SchedulerCandidatePriceUSDPer1kOutput.Observe(price)
+		scored = append(scored, sc{P: p, Score: s.score(p, req, price)})
 	}
 	sort.Slice(scored, func(i, j int) bool { return scored[i].Score > scored[j].Score })
 	primary := scored[0].P
+	metrics.SchedulerSelectedPriceUSDPer1kOutput.Observe(priceFor(primary, req.Kind))
 
 	// Create lease & bump usage
 	jobID := req.JobID
@@ -140,7 +143,7 @@ func (s *Scheduler) Finish(_ string, providerID string, _ bool, latencyMS int64)
 	s.reg.UpdateEWMA(providerID, latencyMS, alpha)
 }
 
-func (s *Scheduler) score(p *registry.Provider, req types.ScheduleChatRequest) float64 {
+func (s *Scheduler) score(p *registry.Provider, req types.ScheduleChatRequest, price float64) float64 {
 	w := s.weights
 	cache := overlap(p.HB.Cache.BaseModels, req.CacheKeys) // 0..1
 	prio := priority(req.Priority)                         // 0.3/0.6/1.0
@@ -157,7 +160,15 @@ func (s *Scheduler) score(p *registry.Provider, req types.ScheduleChatRequest) f
 	if eqFold(first(req.Region, s.region), p.HB.Region) || req.Region == "" {
 		region = 1.0
 	}
-	return cache*w.Cache + prio*w.Priority + eta*w.ETA + lat*w.Latency + perf*w.PerfNorm + sticky*w.Sticky + region*w.Region
+	pricePenalty := clamp01(price)
+	return cache*w.Cache + prio*w.Priority + eta*w.ETA + lat*w.Latency + perf*w.PerfNorm + sticky*w.Sticky + region*w.Region - pricePenalty*w.Price
+}
+
+func priceFor(p *registry.Provider, kind string) float64 {
+	if strings.HasPrefix(strings.ToLower(kind), "studio") {
+		return p.HB.PriceUSDPerWU
+	}
+	return p.HB.PriceUSDPer1kOutput
 }
 
 // ——— helpers ———
