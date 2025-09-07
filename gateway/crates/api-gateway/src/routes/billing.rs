@@ -31,8 +31,20 @@ pub async fn estimate_chat(
         .join("\n");
     let pt = count_prompt_tokens(&payload.model, &prompt_text).unwrap_or(0) as i32;
     // output unknown → price/WU based solely on prompt for preview
-    let (price_usd, wu, _multiplier) =
-        price_and_wu(&state.db, &state.redis, &payload.model, pt, 0, state.cfg.region.as_deref(), None).await;
+    let pricing = price_and_wu(
+        &state.db,
+        &state.redis,
+        &payload.model,
+        pt,
+        0,
+        state.cfg.region.as_deref(),
+        None,
+        None,
+        None,
+    )
+    .await;
+    let price_usd = pricing.price_usd;
+    let wu = pricing.wu;
     Ok(Json(EstimateResp {
         model: payload.model,
         prompt_tokens: pt,
@@ -53,8 +65,20 @@ pub async fn estimate_embeddings(
     };
     let pt =
         crate::tokenization::count_prompt_tokens(&payload.model, &input_str).unwrap_or(0) as i32;
-    let (price_usd, wu, _multiplier) =
-        price_and_wu(&state.db, &state.redis, &payload.model, pt, 0, state.cfg.region.as_deref(), None).await;
+    let pricing = price_and_wu(
+        &state.db,
+        &state.redis,
+        &payload.model,
+        pt,
+        0,
+        state.cfg.region.as_deref(),
+        None,
+        None,
+        None,
+    )
+    .await;
+    let price_usd = pricing.price_usd;
+    let wu = pricing.wu;
     Ok(Json(EstimateResp {
         model: payload.model,
         prompt_tokens: pt,

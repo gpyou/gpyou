@@ -347,10 +347,15 @@ pub async fn lease_complete(
                 request_sha256: request_sha,
                 response_sha256: response_sha,
             };
+            let base_pricing = crate::pricing::for_model(&model);
             let bill = crate::receipts::BillingFields {
                 price_usd: None,
                 wu: Some(wu_final),
                 multiplier: 1.0,
+                price_usd_per_1k_prompt: base_pricing.usd_per_1k_prompt,
+                price_usd_per_1k_output: base_pricing.usd_per_1k_output,
+                price_usd_per_wu: crate::pricing::usd_per_wu(),
+                quote_id: None,
             };
 
             if let Err(e) = crate::receipts::insert_signed_receipt_billed(
