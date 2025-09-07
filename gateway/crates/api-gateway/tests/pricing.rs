@@ -15,13 +15,24 @@ fn spawn_redis() -> std::io::Result<(Child, String)> {
     let port = listener.local_addr()?.port();
     drop(listener);
     let child = Command::new("redis-server")
-        .args(["--save", "", "--appendonly", "no", "--port", &port.to_string()])
+        .args([
+            "--save",
+            "",
+            "--appendonly",
+            "no",
+            "--port",
+            &port.to_string(),
+        ])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()?;
     let url = format!("redis://127.0.0.1:{port}/");
     for _ in 0..50 {
-        if RedisClient::open(url.clone()).unwrap().get_connection().is_ok() {
+        if RedisClient::open(url.clone())
+            .unwrap()
+            .get_connection()
+            .is_ok()
+        {
             break;
         }
         std::thread::sleep(Duration::from_millis(50));
@@ -64,8 +75,9 @@ async fn price_and_wu_retains_quote_id_without_rates() {
     )
     .await;
     assert_eq!(res.quote_id, Some(quote_id));
-    assert_eq!(res.price_usd.unwrap_or(-1.0), 0.0);
-    assert_eq!(res.price_usd_per_1k_prompt, 0.0);
+    let base = pricing::for_model("test-model");
+    assert_eq!(res.price_usd.unwrap_or(-1.0), base.usd_per_1k_prompt);
+    assert_eq!(res.price_usd_per_1k_prompt, base.usd_per_1k_prompt);
 
     let _ = child.kill();
 }
@@ -133,4 +145,3 @@ async fn quote_override_yields_correct_totals() {
 
     let _ = child.kill();
 }
-

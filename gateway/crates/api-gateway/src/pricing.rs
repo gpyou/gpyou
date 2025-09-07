@@ -121,8 +121,8 @@ pub async fn price_and_wu(
     let mut usd_per_1k_prompt = base.usd_per_1k_prompt;
     let mut usd_per_1k_output = base.usd_per_1k_output;
     let mut usd_per_wu = usd_per_wu();
-    let mut used_quote_id = quote_id;
     let mut source = "model";
+    let mut quote_override = false;
 
     // Quote override (Redis only; DB row kept for auditing)
     if let Some(qid) = quote_id {
@@ -140,15 +140,15 @@ pub async fn price_and_wu(
                     usd_per_1k_prompt = q.price_usd_per_1k_prompt;
                     usd_per_1k_output = q.price_usd_per_1k_output;
                     usd_per_wu = q.price_usd_per_wu;
-                    used_quote_id = Some(qid);
                     source = "quote";
+                    quote_override = true;
                 }
             }
         }
     }
 
     // Provider ask lookup with wildcard fallbacks
-    if used_quote_id.is_none() {
+    if !quote_override {
         if let Some(pid) = provider_id {
             let region_q = region.unwrap_or("*");
             if let Ok(row_opt) = sqlx::query(
@@ -258,6 +258,6 @@ pub async fn price_and_wu(
         price_usd_per_1k_prompt: r(price_usd_per_1k_prompt),
         price_usd_per_1k_output: r(price_usd_per_1k_output),
         price_usd_per_wu: r(price_usd_per_wu),
-        quote_id: used_quote_id,
+        quote_id,
     }
 }
