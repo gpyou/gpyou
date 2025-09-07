@@ -1,5 +1,6 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use uuid::Uuid;
 
 #[derive(Serialize)]
 pub struct ScheduleChatReq<'a> {
@@ -33,6 +34,7 @@ pub struct ScheduleChatResp {
     pub primary: ProviderTarget,
     pub hedge_after_ms: i32,
     pub backup: Option<ProviderTarget>,
+    pub quote_id: Option<Uuid>,
 }
 
 #[derive(Serialize)]

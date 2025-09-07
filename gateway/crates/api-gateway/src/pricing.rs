@@ -97,7 +97,7 @@ pub async fn price_and_wu(
     let mut usd_per_1k_prompt = base.usd_per_1k_prompt;
     let mut usd_per_1k_output = base.usd_per_1k_output;
     let mut usd_per_wu = usd_per_wu();
-    let mut used_quote_id = None;
+    let mut used_quote_id = quote_id;
     let mut source = "model";
 
     // Quote override (Redis only; DB row kept for auditing)
