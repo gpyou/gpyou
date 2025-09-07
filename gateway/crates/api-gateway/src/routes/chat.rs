@@ -239,8 +239,6 @@ pub async fn chat_completions(
         }
 
         // Receipt
-        let provider_id = schedule.as_ref().map(|s| s.primary.provider_id.clone());
-        let quote_id = schedule.as_ref().and_then(|s| s.quote_id);
         write_receipt_background(
             &state,
             &payload.model,
@@ -254,8 +252,10 @@ pub async fn chat_completions(
             &body_vec,
             status.as_u16() as i32,
             "chat.completions",
-            provider_id,
-            quote_id,
+            schedule
+                .as_ref()
+                .map(|s| s.primary.provider_id.clone()),
+            schedule.as_ref().and_then(|s| s.quote_id),
         )
         .await;
 
