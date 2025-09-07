@@ -34,19 +34,21 @@ var (
 		},
 	)
 
-	SchedulerCandidatePriceUSDPer1kOutput = prometheus.NewHistogram(
-		prometheus.HistogramOpts{
-			Name: "scheduler_candidate_price_usd_per_1k_output",
-			Help: "Resolved provider price per 1k output tokens (USD) for all candidates",
-		},
-	)
+        SchedulerCandidatePriceUSDPer1kOutput = prometheus.NewHistogramVec(
+                prometheus.HistogramOpts{
+                        Name: "scheduler_candidate_price_usd_per_1k_output",
+                        Help: "Resolved provider price per 1k output tokens (USD) for all candidates",
+                },
+                []string{"model", "region"},
+        )
 
-	SchedulerSelectedPriceUSDPer1kOutput = prometheus.NewHistogram(
-		prometheus.HistogramOpts{
-			Name: "scheduler_selected_price_usd_per_1k_output",
-			Help: "Resolved provider price per 1k output tokens (USD) for the selected provider",
-		},
-	)
+        SchedulerSelectedPriceUSDPer1kOutput = prometheus.NewHistogramVec(
+                prometheus.HistogramOpts{
+                        Name: "scheduler_selected_price_usd_per_1k_output",
+                        Help: "Resolved provider price per 1k output tokens (USD) for the selected provider",
+                },
+                []string{"model", "region"},
+        )
 )
 
 func init() {
