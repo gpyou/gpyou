@@ -82,21 +82,27 @@ pub async fn upsert_pricing(
     Json(payload): Json<Vec<ProviderRate>>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     if !state.cfg.pricing_dynamic {
-        return Err(ApiError::Anyhow(anyhow::anyhow!("dynamic pricing disabled")));
+        return Err(ApiError::Anyhow(anyhow::anyhow!(
+            "dynamic pricing disabled"
+        )));
     }
     for rate in payload.iter() {
         let model = rate.model.to_lowercase();
         let ttl = rate.ttl_secs.unwrap_or(state.cfg.quote_ttl_seconds);
 
         sqlx::query(
-            r#"INSERT INTO provider_pricing (provider, model, price_usd_per_1k_prompt, price_usd_per_1k_output, price_usd_per_wu, effective_from)
-               VALUES ($1,$2,$3,$4,$5, now())"#,
+            r#"INSERT INTO provider_pricing (
+                    provider, model, price_usd_per_1k_prompt,
+                    price_usd_per_1k_output, price_usd_per_wu,
+                    effective_from, ttl_secs)
+               VALUES ($1,$2,$3,$4,$5, now(), $6)"#,
         )
         .bind(p.provider_id.to_string())
         .bind(&model)
         .bind(rate.price_usd_per_1k_prompt)
         .bind(rate.price_usd_per_1k_output)
         .bind(rate.price_usd_per_wu)
+        .bind(ttl as i32)
         .execute(&state.db)
         .await
         .map_err(|e| ApiError::Anyhow(e.into()))?;
@@ -117,7 +123,9 @@ pub async fn quote(
     Json(req): Json<QuoteRequest>,
 ) -> Result<Json<QuoteResponse>, ApiError> {
     if !state.cfg.pricing_dynamic {
-        return Err(ApiError::Anyhow(anyhow::anyhow!("dynamic pricing disabled")));
+        return Err(ApiError::Anyhow(anyhow::anyhow!(
+            "dynamic pricing disabled"
+        )));
     }
     let model = req.model.to_lowercase();
     let provider_id_str = p.provider_id.to_string();
@@ -134,7 +142,7 @@ pub async fn quote(
 
     if ask.is_none() {
         if let Ok(row_opt) = sqlx::query(
-            "SELECT price_usd_per_1k_prompt, price_usd_per_1k_output, price_usd_per_wu, effective_from FROM current_provider_pricing WHERE provider=$1 AND model=$2",
+            "SELECT price_usd_per_1k_prompt, price_usd_per_1k_output, price_usd_per_wu, ttl_secs FROM current_provider_pricing WHERE provider=$1 AND model=$2",
         )
         .bind(&provider_id_str)
         .bind(&model)
@@ -142,12 +150,17 @@ pub async fn quote(
         .await
         {
             if let Some(row) = row_opt {
+                let ttl: u64 = row
+                    .try_get::<Option<i64>, _>("ttl_secs")
+                    .unwrap_or(None)
+                    .map(|v| v as u64)
+                    .unwrap_or(state.cfg.quote_ttl_seconds);
                 ask = Some(ProviderRate {
                     model: model.clone(),
                     price_usd_per_1k_prompt: row.get("price_usd_per_1k_prompt"),
                     price_usd_per_1k_output: row.get("price_usd_per_1k_output"),
                     price_usd_per_wu: row.get("price_usd_per_wu"),
-                    ttl_secs: Some(state.cfg.quote_ttl_seconds),
+                    ttl_secs: Some(ttl),
                 });
             }
         }
@@ -164,10 +177,8 @@ pub async fn quote(
             .await
             .unwrap_or(1.0);
 
-    let floor_prompt =
-        base.usd_per_1k_prompt * state.cfg.price_min_multiplier.max(min_multiplier);
-    let floor_output =
-        base.usd_per_1k_output * state.cfg.price_min_multiplier.max(min_multiplier);
+    let floor_prompt = base.usd_per_1k_prompt * state.cfg.price_min_multiplier.max(min_multiplier);
+    let floor_output = base.usd_per_1k_output * state.cfg.price_min_multiplier.max(min_multiplier);
     let base_wu = pricing::usd_per_wu();
     let floor_wu = base_wu * state.cfg.price_min_multiplier.max(min_multiplier);
     let cap_prompt = base.usd_per_1k_prompt * state.cfg.price_max_multiplier;
@@ -222,7 +233,9 @@ pub async fn get_pricing(
     Query(q): Query<GetPricingQuery>,
 ) -> Result<Json<Vec<ProviderPricingView>>, ApiError> {
     if !state.cfg.pricing_dynamic {
-        return Err(ApiError::Anyhow(anyhow::anyhow!("dynamic pricing disabled")));
+        return Err(ApiError::Anyhow(anyhow::anyhow!(
+            "dynamic pricing disabled"
+        )));
     }
     let provider_id = match prov {
         ProvOrAdmin::Provider(pid) => pid.to_string(),
