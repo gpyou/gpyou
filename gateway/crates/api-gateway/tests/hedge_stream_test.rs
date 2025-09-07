@@ -134,6 +134,10 @@ async fn make_gateway_state(scheduler_base: String) -> api_gateway::routes::AppS
         rate_limit_burst: 10,
         gpy_eip712_kid: None,
         gpy_eip712_privkey: None,
+        pricing_dynamic: false,
+        price_min_multiplier: 0.25,
+        price_max_multiplier: 4.0,
+        quote_ttl_seconds: 3600,
     };
     let http = reqwest::Client::builder().build().unwrap();
     let db = api_gateway::db::connect(&cfg.database_url).await.unwrap();

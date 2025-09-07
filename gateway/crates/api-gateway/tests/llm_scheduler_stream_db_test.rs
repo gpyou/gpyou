@@ -156,6 +156,10 @@ async fn scheduler_stream_lifecycle_with_ack() {
         rate_limit_burst: 10,
         gpy_eip712_kid: None,
         gpy_eip712_privkey: None,
+        pricing_dynamic: false,
+        price_min_multiplier: 0.25,
+        price_max_multiplier: 4.0,
+        quote_ttl_seconds: 3600,
     };
     let http = reqwest::Client::builder().build().unwrap();
     let redis_pool = api_gateway::redis::connect(&cfg.redis_url).await.unwrap();

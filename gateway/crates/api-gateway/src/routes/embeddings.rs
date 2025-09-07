@@ -128,6 +128,7 @@ pub async fn embeddings(
     let pricing = price_and_wu(
         &state.db,
         &state.redis,
+        &state.cfg,
         &model,
         prompt_tokens,
         0,

@@ -639,6 +639,7 @@ pub async fn chat_completions(
             let pricing = price_and_wu(
                 &db,
                 &redis,
+                &cfg,
                 &model,
                 prompt_tokens,
                 output_tokens,
@@ -855,6 +856,7 @@ async fn write_receipt_background(
         let pricing = price_and_wu(
             &db,
             &redis,
+            &cfg,
             &model,
             prompt_tokens,
             output_tokens,

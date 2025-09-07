@@ -90,6 +90,10 @@ async fn llm_job_lifecycle_direct_vllm() {
         rate_limit_burst: 10,
         gpy_eip712_kid: None,
         gpy_eip712_privkey: None,
+        pricing_dynamic: false,
+        price_min_multiplier: 0.25,
+        price_max_multiplier: 4.0,
+        quote_ttl_seconds: 3600,
     };
     let http = reqwest::Client::builder().build().unwrap();
     // Build a redis pool and client using an unreachable address; not used by this test
