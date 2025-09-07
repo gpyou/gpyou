@@ -125,8 +125,25 @@ pub async fn embeddings(
     }
 
     let output_bytes = body_vec.len() as i32;
-    let (price_usd, wu, multiplier) =
-        price_and_wu(&state.db, &state.redis, &model, prompt_tokens, 0, state.cfg.region.as_deref(), None).await;
+    let pricing = price_and_wu(
+        &state.db,
+        &state.redis,
+        &model,
+        prompt_tokens,
+        0,
+        state.cfg.region.as_deref(),
+        None,
+        None,
+        None,
+    )
+    .await;
+    let price_usd = pricing.price_usd;
+    let wu = pricing.wu;
+    let multiplier = pricing.multiplier;
+    let rate_prompt = pricing.price_usd_per_1k_prompt;
+    let rate_output = pricing.price_usd_per_1k_output;
+    let rate_wu = pricing.price_usd_per_wu;
+    let quote_id = pricing.quote_id;
 
     tokio::spawn(async move {
         let ended_at = chrono::Utc::now();
@@ -158,7 +175,15 @@ pub async fn embeddings(
                     request_sha256: request_sha,
                     response_sha256: response_sha,
                 };
-                let bill = BillingFields { price_usd, wu, multiplier };
+                let bill = BillingFields {
+                    price_usd,
+                    wu,
+                    multiplier,
+                    price_usd_per_1k_prompt: rate_prompt,
+                    price_usd_per_1k_output: rate_output,
+                    price_usd_per_wu: rate_wu,
+                    quote_id,
+                };
                 if let Err(e) =
                     insert_signed_receipt_billed(&db, &signed, &body, &extras, &bill).await
                 {

@@ -1,6 +1,6 @@
 use axum::response::{IntoResponse, Response};
 use once_cell::sync::Lazy;
-use prometheus::{Encoder, HistogramVec, IntCounterVec, TextEncoder};
+use prometheus::{Encoder, Histogram, HistogramVec, IntCounterVec, TextEncoder};
 
 pub static HEDGE_ATTEMPTS_TOTAL: Lazy<IntCounterVec> = Lazy::new(|| {
     prometheus::register_int_counter_vec!(
@@ -49,6 +49,23 @@ pub static TOKENS_PER_SEC: Lazy<HistogramVec> = Lazy::new(|| {
     .expect("register tokens_per_sec")
 });
 
+pub static GATEWAY_PRICE_RESOLUTION: Lazy<IntCounterVec> = Lazy::new(|| {
+    prometheus::register_int_counter_vec!(
+        "gateway_price_resolution",
+        "Pricing resolution source",
+        &["source"]
+    )
+    .expect("register gateway_price_resolution")
+});
+
+pub static GATEWAY_EFFECTIVE_PRICE_USD_PER_1K_OUTPUT: Lazy<Histogram> = Lazy::new(|| {
+    prometheus::register_histogram!(
+        "gateway_effective_price_usd_per_1k_output",
+        "Effective USD price per 1k output tokens"
+    )
+    .expect("register gateway_effective_price_usd_per_1k_output")
+});
+
 pub fn init() {
     // Touch statics to force registration at startup
     let _ = &*HEDGE_ATTEMPTS_TOTAL;
@@ -56,6 +73,8 @@ pub fn init() {
     let _ = &*HEDGE_CANCELS_TOTAL;
     let _ = &*TTFT_MS;
     let _ = &*TOKENS_PER_SEC;
+    let _ = &*GATEWAY_PRICE_RESOLUTION;
+    let _ = &*GATEWAY_EFFECTIVE_PRICE_USD_PER_1K_OUTPUT;
 }
 
 pub async fn scrape() -> impl IntoResponse {

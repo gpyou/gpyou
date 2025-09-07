@@ -252,6 +252,8 @@ pub async fn chat_completions(
             &body_vec,
             status.as_u16() as i32,
             "chat.completions",
+            None,
+            None,
         )
         .await;
 
@@ -623,23 +625,7 @@ pub async fn chat_completions(
             };
             let output_tokens = count_output_tokens(&model, &output_text_s).unwrap_or(0) as i32;
             let body_vec = output_text_s.as_bytes().to_vec();
-            let (price_usd, wu, multiplier) = price_and_wu(
-                &db,
-                &redis,
-                &model,
-                prompt_tokens,
-                output_tokens,
-                cfg.region.as_deref(),
-                None,
-            )
-            .await;
-            let tokens_per_sec = if latency_ms > 0 {
-                (output_tokens as f64) / ((latency_ms as f64) / 1000.0)
-            } else {
-                0.0
-            };
-            info!(winner=%winner_side, hedge_used = %matches!(winner_side, "backup"), output_tokens, latency_ms, tokens_per_sec, "stream summary");
-            // winner metrics (derive provider from winner_side)
+            // Determine winner provider before pricing
             let winner_provider_id = match winner_side {
                 "backup" => sched
                     .backup
@@ -648,6 +634,32 @@ pub async fn chat_completions(
                     .unwrap_or_else(|| sched.primary.provider_id.clone()),
                 _ => sched.primary.provider_id.clone(),
             };
+            let pricing = price_and_wu(
+                &db,
+                &redis,
+                &model,
+                prompt_tokens,
+                output_tokens,
+                cfg.region.as_deref(),
+                None,
+                Some(&winner_provider_id),
+                None,
+            )
+            .await;
+            let price_usd = pricing.price_usd;
+            let wu = pricing.wu;
+            let multiplier = pricing.multiplier;
+            let rate_prompt = pricing.price_usd_per_1k_prompt;
+            let rate_output = pricing.price_usd_per_1k_output;
+            let rate_wu = pricing.price_usd_per_wu;
+            let quote_id = pricing.quote_id;
+            let tokens_per_sec = if latency_ms > 0 {
+                (output_tokens as f64) / ((latency_ms as f64) / 1000.0)
+            } else {
+                0.0
+            };
+            info!(winner=%winner_side, hedge_used = %matches!(winner_side, "backup"), output_tokens, latency_ms, tokens_per_sec, "stream summary");
+            // winner metrics (derive provider from winner_side)
             crate::metrics::TOKENS_PER_SEC
                 .with_label_values(&[&winner_provider_id, &model, &region_label])
                 .observe(tokens_per_sec.max(0.0));
@@ -703,6 +715,10 @@ pub async fn chat_completions(
                         price_usd,
                         wu,
                         multiplier,
+                        price_usd_per_1k_prompt: rate_prompt,
+                        price_usd_per_1k_output: rate_output,
+                        price_usd_per_wu: rate_wu,
+                        quote_id,
                     };
                     if let Err(e) =
                         insert_signed_receipt_billed(&db, &signed, &body, &extras, &bill).await
@@ -818,6 +834,8 @@ async fn write_receipt_background(
     body_vec: &[u8],
     status_code: i32,
     endpoint: &'static str,
+    provider_id: Option<String>,
+    quote_id: Option<Uuid>,
 ) {
     let db = state.db.clone();
     let cfg = state.cfg.clone();
@@ -825,13 +843,14 @@ async fn write_receipt_background(
     let model = model.to_string();
     let canonical_req = canonical_req.to_vec();
     let body_vec = body_vec.to_vec();
+    let provider_id = provider_id.clone();
 
     tokio::spawn(async move {
         let ended_at = chrono::Utc::now();
         let latency_ms = started_wall.elapsed().as_millis() as i64;
         let id = Uuid::new_v4();
 
-        let (price_usd, wu, multiplier) = price_and_wu(
+        let pricing = price_and_wu(
             &db,
             &redis,
             &model,
@@ -839,8 +858,17 @@ async fn write_receipt_background(
             output_tokens,
             cfg.region.as_deref(),
             None,
+            provider_id.as_deref(),
+            quote_id,
         )
         .await;
+        let price_usd = pricing.price_usd;
+        let wu = pricing.wu;
+        let multiplier = pricing.multiplier;
+        let rate_prompt = pricing.price_usd_per_1k_prompt;
+        let rate_output = pricing.price_usd_per_1k_output;
+        let rate_wu = pricing.price_usd_per_wu;
+        let quote_id = pricing.quote_id;
 
         // Hashes of request/response
         let request_sha = {
@@ -906,6 +934,10 @@ async fn write_receipt_background(
                     price_usd,
                     wu,
                     multiplier,
+                    price_usd_per_1k_prompt: rate_prompt,
+                    price_usd_per_1k_output: rate_output,
+                    price_usd_per_wu: rate_wu,
+                    quote_id,
                 };
                 if let Err(e) =
                     insert_signed_receipt_billed(&db, &signed, &body, &extras, &bill).await
