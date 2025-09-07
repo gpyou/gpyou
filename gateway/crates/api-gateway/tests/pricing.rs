@@ -1,0 +1,120 @@
+use std::net::TcpListener;
+use std::process::{Child, Command, Stdio};
+use std::time::Duration;
+
+use api_gateway::pricing::price_and_wu;
+use api_gateway::redis::{self as app_redis};
+use redis::Client as RedisClient;
+use sqlx::postgres::PgPoolOptions;
+use uuid::Uuid;
+
+fn spawn_redis() -> std::io::Result<(Child, String)> {
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let port = listener.local_addr()?.port();
+    drop(listener);
+    let child = Command::new("redis-server")
+        .args(["--save", "", "--appendonly", "no", "--port", &port.to_string()])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let url = format!("redis://127.0.0.1:{port}/");
+    for _ in 0..50 {
+        if RedisClient::open(url.clone()).unwrap().get_connection().is_ok() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    Ok((child, url))
+}
+
+#[tokio::test]
+async fn price_and_wu_retains_quote_id_without_rates() {
+    let (mut child, url) = match spawn_redis() {
+        Ok(v) => v,
+        Err(_) => {
+            eprintln!("redis-server not available; skipping test");
+            return;
+        }
+    };
+    let redis_pool = app_redis::connect(&url).await.unwrap();
+    let db = PgPoolOptions::new()
+        .connect_lazy("postgres://unused@localhost/unused")
+        .unwrap();
+
+    let quote_id = Uuid::new_v4();
+    let res = price_and_wu(
+        &db,
+        &redis_pool,
+        "test-model",
+        1000,
+        0,
+        None,
+        None,
+        None,
+        Some(quote_id),
+    )
+    .await;
+    assert_eq!(res.quote_id, Some(quote_id));
+    assert_eq!(res.price_usd.unwrap_or(-1.0), 0.0);
+    assert_eq!(res.price_usd_per_1k_prompt, 0.0);
+
+    let _ = child.kill();
+}
+
+#[tokio::test]
+async fn quote_override_yields_correct_totals() {
+    use redis::AsyncCommands;
+
+    let (mut child, url) = match spawn_redis() {
+        Ok(v) => v,
+        Err(_) => {
+            eprintln!("redis-server not available; skipping test");
+            return;
+        }
+    };
+    let redis_pool = app_redis::connect(&url).await.unwrap();
+    let db = PgPoolOptions::new()
+        .connect_lazy("postgres://unused@localhost/unused")
+        .unwrap();
+
+    let quote_id = Uuid::new_v4();
+    {
+        let mut conn = redis_pool.get().await.unwrap();
+        let key = format!("quote:{quote_id}");
+        let val = serde_json::json!({
+            "price_usd_per_1k_prompt": 0.03,
+            "price_usd_per_1k_output": 0.06,
+            "price_usd_per_wu": 0.01,
+            "model": "test-model"
+        });
+        let _: () = redis::cmd("SET")
+            .arg(&key)
+            .arg(val.to_string())
+            .query_async(&mut *conn)
+            .await
+            .unwrap();
+    }
+
+    let res = price_and_wu(
+        &db,
+        &redis_pool,
+        "test-model",
+        2000,
+        1000,
+        None,
+        None,
+        None,
+        Some(quote_id),
+    )
+    .await;
+
+    assert_eq!(res.quote_id, Some(quote_id));
+    assert!((res.price_usd.unwrap() - 0.12).abs() < 1e-6);
+    assert!((res.wu.unwrap() - 3.5).abs() < 1e-6);
+    assert!((res.price_usd_per_1k_prompt - 0.03).abs() < 1e-6);
+    assert!((res.price_usd_per_1k_output - 0.06).abs() < 1e-6);
+    assert!((res.price_usd_per_wu - 0.01).abs() < 1e-6);
+
+    let _ = child.kill();
+}
+
