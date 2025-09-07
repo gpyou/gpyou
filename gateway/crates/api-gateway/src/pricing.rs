@@ -5,7 +5,7 @@
 use pricing as pricing_spec;
 pub use pricing_spec::ModelPricing;
 
-use crate::{db::Db, redis::RedisPool};
+use crate::{config::Config, db::Db, redis::RedisPool};
 use redis::AsyncCommands;
 use sqlx::Row;
 use uuid::Uuid;
@@ -80,6 +80,7 @@ pub struct PricingResult {
 pub async fn price_and_wu(
     db: &Db,
     cache: &RedisPool,
+    cfg: &Config,
     model: &str,
     prompt_tokens: i32,
     output_tokens: i32,
@@ -92,6 +93,26 @@ pub async fn price_and_wu(
     let base = cached_pricing_for_model(db, cache, model)
         .await
         .unwrap_or_else(|| for_model(model));
+    if !cfg.pricing_dynamic {
+        let pt = prompt_tokens.max(0) as f64 / 1000.0;
+        let ot = output_tokens.max(0) as f64 / 1000.0;
+        let price_usd = pt * base.usd_per_1k_prompt + ot * base.usd_per_1k_output;
+        let wu = pt * base.wu_per_1k_prompt + ot * base.wu_per_1k_output;
+        let r = |x: f64| (x * 1_000_000.0).round() / 1_000_000.0;
+        metrics::GATEWAY_PRICE_RESOLUTION
+            .with_label_values(&["model"])
+            .inc();
+        metrics::GATEWAY_EFFECTIVE_PRICE_USD_PER_1K_OUTPUT.observe(base.usd_per_1k_output);
+        return PricingResult {
+            price_usd: Some(r(price_usd)),
+            wu: Some(r(wu)),
+            multiplier: 1.0,
+            price_usd_per_1k_prompt: r(base.usd_per_1k_prompt),
+            price_usd_per_1k_output: r(base.usd_per_1k_output),
+            price_usd_per_wu: r(usd_per_wu()),
+            quote_id,
+        };
+    }
 
     // Start with model USD rates
     let mut usd_per_1k_prompt = base.usd_per_1k_prompt;
@@ -179,10 +200,8 @@ pub async fn price_and_wu(
     }
 
     // Clamp multiplier to provider min/max (with global floor/cap defaults)
-    const GLOBAL_FLOOR_MULT: f64 = 0.25;
-    const GLOBAL_CAP_MULT: f64 = 4.0;
-    let mut min_mult = GLOBAL_FLOOR_MULT;
-    let mut max_mult = GLOBAL_CAP_MULT;
+    let mut min_mult = cfg.price_min_multiplier;
+    let mut max_mult = cfg.price_max_multiplier;
     if let Some(pid) = provider_id {
         if let Ok(row) = sqlx::query_as::<_, (Option<f64>, Option<f64>)>(
             "SELECT min_multiplier, max_multiplier FROM providers WHERE id=$1",

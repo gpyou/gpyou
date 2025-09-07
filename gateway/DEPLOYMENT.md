@@ -5,6 +5,7 @@ Deployment
 - Scheduler: Set `SCHEDULER_BASE_URLS` to a comma-separated list of scheduler base URLs (e.g., `http://sched1:9090,http://sched2:9090`). The gateway will try each in order until one responds.
 - Logging: When a dev override is used in non-production builds, the gateway emits a warning indicating that an override matched (only the key prefix is logged).
 - Build Mode: Release builds with `ENV=production` never honor dev overrides.
+- Pricing: Set `PRICING_DYNAMIC=true` to enable provider quotes and asks. When unset or `false`, the gateway falls back to fixed model pricing. Bounds can be tuned with `PRICE_MIN_MULTIPLIER` (default `0.25`), `PRICE_MAX_MULTIPLIER` (default `4.0`), and `QUOTE_TTL_SECONDS` (default `3600`).
 - Receipts: For EIP-712 receipt signing, configure a file-backed signer in dev/staging:
   - `GPY_EIP712_KID=1`
   - `GPY_EIP712_PRIVKEY=0x<64-hex>`

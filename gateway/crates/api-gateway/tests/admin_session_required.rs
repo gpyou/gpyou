@@ -33,6 +33,10 @@ async fn admin_extractor_requires_session_cookie() {
         rate_limit_burst: 0,
         gpy_eip712_kid: None,
         gpy_eip712_privkey: None,
+        pricing_dynamic: false,
+        price_min_multiplier: 0.25,
+        price_max_multiplier: 4.0,
+        quote_ttl_seconds: 3600,
     };
 
     let http = Client::new();

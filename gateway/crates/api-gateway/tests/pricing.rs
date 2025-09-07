@@ -2,10 +2,12 @@ use std::net::TcpListener;
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
+use api_gateway::config::Config;
 use api_gateway::pricing::price_and_wu;
 use api_gateway::redis::{self as app_redis};
 use redis::Client as RedisClient;
 use sqlx::postgres::PgPoolOptions;
+use std::env;
 use uuid::Uuid;
 
 fn spawn_redis() -> std::io::Result<(Child, String)> {
@@ -40,11 +42,18 @@ async fn price_and_wu_retains_quote_id_without_rates() {
     let db = PgPoolOptions::new()
         .connect_lazy("postgres://unused@localhost/unused")
         .unwrap();
+    env::set_var("DATABASE_URL", "postgres://unused@localhost/unused");
+    env::set_var("REDIS_URL", &url);
+    env::set_var("VLLM_BASE_URL", "http://vllm");
+    env::set_var("HMAC_ACTIVE_KID", "kid");
+    env::set_var("PRICING_DYNAMIC", "true");
+    let cfg = Config::from_env().unwrap();
 
     let quote_id = Uuid::new_v4();
     let res = price_and_wu(
         &db,
         &redis_pool,
+        &cfg,
         "test-model",
         1000,
         0,
@@ -76,6 +85,12 @@ async fn quote_override_yields_correct_totals() {
     let db = PgPoolOptions::new()
         .connect_lazy("postgres://unused@localhost/unused")
         .unwrap();
+    env::set_var("DATABASE_URL", "postgres://unused@localhost/unused");
+    env::set_var("REDIS_URL", &url);
+    env::set_var("VLLM_BASE_URL", "http://vllm");
+    env::set_var("HMAC_ACTIVE_KID", "kid");
+    env::set_var("PRICING_DYNAMIC", "true");
+    let cfg = Config::from_env().unwrap();
 
     let quote_id = Uuid::new_v4();
     {
@@ -98,6 +113,7 @@ async fn quote_override_yields_correct_totals() {
     let res = price_and_wu(
         &db,
         &redis_pool,
+        &cfg,
         "test-model",
         2000,
         1000,

@@ -29,6 +29,14 @@ pub struct Config {
     // EIP-712 signer (file-backed dev key). Optional; if present, Gateway signs receipts.
     pub gpy_eip712_kid: Option<u16>,
     pub gpy_eip712_privkey: Option<String>,
+    #[serde(default = "default_pricing_dynamic")]
+    pub pricing_dynamic: bool,
+    #[serde(default = "default_price_min_multiplier")]
+    pub price_min_multiplier: f64,
+    #[serde(default = "default_price_max_multiplier")]
+    pub price_max_multiplier: f64,
+    #[serde(default = "default_quote_ttl_seconds")]
+    pub quote_ttl_seconds: u64,
 }
 
 impl Config {
@@ -57,6 +65,10 @@ fn default_rate_limit_namespace() -> String { "rl".to_string() }
 fn default_rate_limit_refill() -> u64 { 1 }
 fn default_rate_limit_burst() -> u64 { 60 }
 fn default_cookie_secure() -> bool { true }
+fn default_pricing_dynamic() -> bool { false }
+fn default_price_min_multiplier() -> f64 { 0.25 }
+fn default_price_max_multiplier() -> f64 { 4.0 }
+fn default_quote_ttl_seconds() -> u64 { 3600 }
 
 fn deserialize_urls<'de, D>(deserializer: D) -> Result<Vec<String>, D::Error>
 where

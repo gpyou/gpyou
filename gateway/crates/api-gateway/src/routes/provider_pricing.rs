@@ -12,10 +12,6 @@ use uuid::Uuid;
 use super::AppState;
 use crate::{auth::Admin, errors::ApiError, pricing, provider_auth::ProviderAuth};
 
-const DEFAULT_TTL_SECS: u64 = 3600;
-const GLOBAL_FLOOR_MULT: f64 = 0.25;
-const GLOBAL_CAP_MULT: f64 = 4.0;
-
 #[derive(Deserialize, Serialize, Clone)]
 pub struct ProviderRate {
     pub model: String,
@@ -85,9 +81,12 @@ pub async fn upsert_pricing(
     ProviderAuth(p): ProviderAuth,
     Json(payload): Json<Vec<ProviderRate>>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    if !state.cfg.pricing_dynamic {
+        return Err(ApiError::Anyhow(anyhow::anyhow!("dynamic pricing disabled")));
+    }
     for rate in payload.iter() {
         let model = rate.model.to_lowercase();
-        let ttl = rate.ttl_secs.unwrap_or(DEFAULT_TTL_SECS);
+        let ttl = rate.ttl_secs.unwrap_or(state.cfg.quote_ttl_seconds);
 
         sqlx::query(
             r#"INSERT INTO provider_pricing (provider, model, price_usd_per_1k_prompt, price_usd_per_1k_output, price_usd_per_wu, effective_from)
@@ -117,6 +116,9 @@ pub async fn quote(
     ProviderAuth(p): ProviderAuth,
     Json(req): Json<QuoteRequest>,
 ) -> Result<Json<QuoteResponse>, ApiError> {
+    if !state.cfg.pricing_dynamic {
+        return Err(ApiError::Anyhow(anyhow::anyhow!("dynamic pricing disabled")));
+    }
     let model = req.model.to_lowercase();
     let provider_id_str = p.provider_id.to_string();
 
@@ -145,7 +147,7 @@ pub async fn quote(
                     price_usd_per_1k_prompt: row.get("price_usd_per_1k_prompt"),
                     price_usd_per_1k_output: row.get("price_usd_per_1k_output"),
                     price_usd_per_wu: row.get("price_usd_per_wu"),
-                    ttl_secs: Some(DEFAULT_TTL_SECS),
+                    ttl_secs: Some(state.cfg.quote_ttl_seconds),
                 });
             }
         }
@@ -162,13 +164,15 @@ pub async fn quote(
             .await
             .unwrap_or(1.0);
 
-    let floor_prompt = base.usd_per_1k_prompt * GLOBAL_FLOOR_MULT.max(min_multiplier);
-    let floor_output = base.usd_per_1k_output * GLOBAL_FLOOR_MULT.max(min_multiplier);
+    let floor_prompt =
+        base.usd_per_1k_prompt * state.cfg.price_min_multiplier.max(min_multiplier);
+    let floor_output =
+        base.usd_per_1k_output * state.cfg.price_min_multiplier.max(min_multiplier);
     let base_wu = pricing::usd_per_wu();
-    let floor_wu = base_wu * GLOBAL_FLOOR_MULT.max(min_multiplier);
-    let cap_prompt = base.usd_per_1k_prompt * GLOBAL_CAP_MULT;
-    let cap_output = base.usd_per_1k_output * GLOBAL_CAP_MULT;
-    let cap_wu = base_wu * GLOBAL_CAP_MULT;
+    let floor_wu = base_wu * state.cfg.price_min_multiplier.max(min_multiplier);
+    let cap_prompt = base.usd_per_1k_prompt * state.cfg.price_max_multiplier;
+    let cap_output = base.usd_per_1k_output * state.cfg.price_max_multiplier;
+    let cap_wu = base_wu * state.cfg.price_max_multiplier;
 
     if ask.price_usd_per_1k_prompt < floor_prompt
         || ask.price_usd_per_1k_prompt > cap_prompt
@@ -180,7 +184,7 @@ pub async fn quote(
         return Err(ApiError::Anyhow(anyhow::anyhow!("rates out of bounds")));
     }
 
-    let ttl = ask.ttl_secs.unwrap_or(DEFAULT_TTL_SECS);
+    let ttl = ask.ttl_secs.unwrap_or(state.cfg.quote_ttl_seconds);
     let quote_id = Uuid::now_v7();
 
     sqlx::query(
@@ -217,6 +221,9 @@ pub async fn get_pricing(
     prov: ProvOrAdmin,
     Query(q): Query<GetPricingQuery>,
 ) -> Result<Json<Vec<ProviderPricingView>>, ApiError> {
+    if !state.cfg.pricing_dynamic {
+        return Err(ApiError::Anyhow(anyhow::anyhow!("dynamic pricing disabled")));
+    }
     let provider_id = match prov {
         ProvOrAdmin::Provider(pid) => pid.to_string(),
         ProvOrAdmin::Admin => q

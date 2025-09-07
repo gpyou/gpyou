@@ -34,6 +34,7 @@ pub async fn estimate_chat(
     let pricing = price_and_wu(
         &state.db,
         &state.redis,
+        &state.cfg,
         &payload.model,
         pt,
         0,
@@ -68,6 +69,7 @@ pub async fn estimate_embeddings(
     let pricing = price_and_wu(
         &state.db,
         &state.redis,
+        &state.cfg,
         &payload.model,
         pt,
         0,
