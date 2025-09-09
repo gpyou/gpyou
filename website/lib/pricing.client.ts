@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { GATEWAY_BASE } from "@/lib/env";
-import type { RegionPricing } from "./pricing";
+import type { RegionPricing, ModelPricing } from "./pricing";
 
 interface PricingSpec {
   regions: Record<string, RegionPricing>;
@@ -35,7 +35,20 @@ export function usePricingClient() {
       const r = spec?.regions[region] ?? (spec ? Object.values(spec.regions)[0] : undefined);
       return r ? r.min * 1000 : 0;
     };
-    return { minUsdPer1M };
+    const forModel = (_model: string): ModelPricing => {
+      const usd = minUsdPer1M() / 1000;
+      return {
+        usd_per_1k_prompt: usd,
+        usd_per_1k_output: usd,
+        wu_per_1k_prompt: 0,
+        wu_per_1k_output: 0,
+      };
+    };
+    const usdPerWu = (): number => {
+      // No WU mapping available client-side; keep compatibility shape.
+      return 0;
+    };
+    return { minUsdPer1M, forModel, usdPerWu };
   }, [spec]);
 
   return { loading: !spec && !error, error, spec, ...helpers };

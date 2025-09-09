@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import Image from "next/image";
 import QRCode from "qrcode";
 import Breadcrumbs from "@/app/components/Breadcrumbs";
 import { fetchJson } from "@/lib/http";
@@ -221,7 +222,14 @@ export default function AccountSecurityPage() {
             {totpSecret && (
               <div className="mt-4 rounded-lg border border-neutral-800 bg-neutral-950 p-4 text-sm">
                 {qrCodeDataUrl && (
-                  <img src={qrCodeDataUrl} alt="TOTP QR" className="mx-auto h-40 w-40" />
+                  <Image
+                    src={qrCodeDataUrl}
+                    alt="TOTP QR"
+                    width={160}
+                    height={160}
+                    className="mx-auto h-40 w-40"
+                    unoptimized
+                  />
                 )}
                 <div className="mt-3 text-neutral-300">
                   Setup code: <span className="font-mono">{totpSecret}</span>

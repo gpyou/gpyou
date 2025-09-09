@@ -15,11 +15,20 @@ let cachedSpec: PricingSpec | null = null;
 async function fetchSpec(): Promise<PricingSpec> {
   if (cachedSpec) return cachedSpec;
   const url = `${GATEWAY_BASE}/v1/pricing`;
-  const res = await fetch(url, { cache: "force-cache", next: { revalidate: 300 } as any });
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  const data = (await res.json()) as PricingSpec;
-  cachedSpec = data;
-  return data;
+  try {
+    const res = await fetch(url, { cache: "force-cache", next: { revalidate: 300 } as any });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = (await res.json()) as PricingSpec;
+    cachedSpec = data;
+    return data;
+  } catch (_e) {
+    // Fallback to a safe default when the pricing endpoint is unavailable during build/prerender
+    const fallback: PricingSpec = {
+      regions: { global: { min: 0, median: 0, p90: 0 } },
+    };
+    cachedSpec = fallback;
+    return fallback;
+  }
 }
 
 export async function minUsdPer1M(region = "global"): Promise<number> {

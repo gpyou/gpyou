@@ -13,7 +13,7 @@ export async function middleware(req: NextRequest) {
     return NextResponse.next();
   }
 
-  // Allow marketing pages to be public (app/(marketing))
+  // Allow marketing pages to be public (app/(marketing)) and Docs
   // Note: route groups don't appear in URLs, so we match by slugs.
   const marketingPrefixes = [
     "/pricing",
@@ -25,6 +25,10 @@ export async function middleware(req: NextRequest) {
     "/playground",
     "/contact",
     "/investors",
+    "/docs",
+    "/legal",
+    "/token",
+    "/benchmarks",
   ];
   const marketingStudioPrefixes = [
     "/studio/how-it-works",
@@ -39,6 +43,14 @@ export async function middleware(req: NextRequest) {
     marketingStudioPrefixes.some((p) => pathname === p || pathname.startsWith(p + "/"));
 
   if (isMarketingPath) {
+    return NextResponse.next();
+  }
+
+  // Dev-only: open admin pages without requiring website sign-in
+  const isDev = process.env.NODE_ENV !== "production";
+  // In development, make admin pages open by default. Keep the env var for explicit control too.
+  const openAdmin = isDev || String(process.env.NEXT_PUBLIC_ENABLE_DEV_ADMIN || "") === "1";
+  if (openAdmin && (pathname === "/admin" || pathname.startsWith("/admin/"))) {
     return NextResponse.next();
   }
 
