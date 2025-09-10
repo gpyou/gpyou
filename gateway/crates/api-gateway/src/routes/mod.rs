@@ -20,6 +20,7 @@ pub mod orgs;
 pub mod pricing;
 pub mod provider_pricing;
 pub mod providers;
+pub mod stripe_webhook;
 pub mod studio;
 pub mod usage;
 pub mod well_known;
@@ -105,6 +106,7 @@ pub fn routes() -> Router<AppState> {
         )
         .route("/v1/billing/balance", get(billing::credit_balance))
         .route("/v1/billing/stripe/webhook", post(billing::stripe_webhook))
+        .route("/webhooks/stripe", post(stripe_webhook::stripe_webhook))
         // Usage (for dashboard charts)
         .route("/v1/usage/daily", get(usage::daily))
         .route(
