@@ -111,6 +111,7 @@ pub struct CheckoutResp {
 #[derive(Serialize)]
 pub struct BalanceResp {
     pub balance_credits: f64,
+    pub balance_usd: f64,
 }
 
 #[derive(Deserialize)]
@@ -217,8 +218,11 @@ pub async fn credit_balance(
             .await
             .map_err(|e| anyhow!(e))?;
     let bal = row.map(|r| r.0).unwrap_or(0.0);
+    // 1 credit = $0.10 of usage value
+    let bal_usd = bal * 0.10;
     Ok(Json(BalanceResp {
         balance_credits: bal,
+        balance_usd: bal_usd,
     }))
 }
 

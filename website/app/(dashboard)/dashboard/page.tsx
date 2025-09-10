@@ -14,31 +14,44 @@ type Summary = {
 
 export default function DashboardHomePage() {
   const [s, setS] = useState<Summary | null>(null);
+  const [loadingBal, setLoadingBal] = useState(true);
+  const [balErr, setBalErr] = useState<string | null>(null);
 
   useEffect(() => {
-    // TODO: GET /api/dashboard/summary  (credits, projects, usage, region health)
-    setS({
-      creditsUSD: 42.5,
-      projects: 3,
-      usageUSD30d: 118.23,
-      tokens30d: 12_340_000,
-      regionHealth: [
-        { region: "US East", p95ms: 520, uptime: 99.97, warm: 72 },
-        { region: "EU West", p95ms: 610, uptime: 99.95, warm: 66 },
-        { region: "US West", p95ms: 560, uptime: 99.96, warm: 68 },
-      ],
-    });
+    async function load() {
+      try {
+        const res = await fetch("/api/billing/summary", { cache: "no-store" });
+        if (!res.ok) throw new Error(await res.text());
+        const data = await res.json();
+        setS({
+          creditsUSD: data.creditsUSD,
+          projects: 0,
+          usageUSD30d: 0,
+          tokens30d: 0,
+          regionHealth: [],
+        });
+      } catch (e: any) {
+        setBalErr(e?.message || "failed to load");
+        setS({ creditsUSD: 0, projects: 0, usageUSD30d: 0, tokens30d: 0, regionHealth: [] });
+      } finally {
+        setLoadingBal(false);
+      }
+    }
+    load();
   }, []);
 
   const cards = useMemo(() => {
     const d = s ?? { creditsUSD: 0, projects: 0, usageUSD30d: 0, tokens30d: 0, regionHealth: [] };
     return [
-      { label: "Credits balance", value: `$${d.creditsUSD.toFixed(2)}` },
+      {
+        label: "Credits balance",
+        value: loadingBal ? "Loading..." : balErr ? "Error" : `$${d.creditsUSD.toFixed(2)}`,
+      },
       { label: "Projects", value: d.projects },
       { label: "30-day spend (est.)", value: `$${d.usageUSD30d.toFixed(2)}` },
       { label: "30-day tokens", value: d.tokens30d.toLocaleString() },
     ];
-  }, [s]);
+  }, [s, loadingBal, balErr]);
 
   return (
     <main className="min-h-screen bg-neutral-950 text-neutral-100">
