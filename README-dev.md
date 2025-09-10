@@ -28,6 +28,10 @@ Run local stack
 - Relay: http://127.0.0.1:9090
 - Gateway: http://127.0.0.1:8787
 
+Dev login
+
+Visit http://localhost:3000/auth/dev-login and enter the master key. The page POSTs to `/api/auth/dev-login` with `Authorization: Bearer <key>` and redirects to `/dashboard` on success.
+
 Testing steps
 
 1) Start services (Gateway + Relay) and the website dev server.
