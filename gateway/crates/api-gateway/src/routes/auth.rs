@@ -634,6 +634,62 @@ pub async fn sso_callback(
     Ok((headers, body).into_response())
 }
 
+pub async fn dev_login(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<impl IntoResponse, ApiError> {
+    let allow_dev_override = cfg!(debug_assertions)
+        || std::env::var("ENV").map(|v| v != "production").unwrap_or(false);
+    if !allow_dev_override {
+        return Err(ApiError::Unauthorized);
+    }
+
+    let authz = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    let token = authz.strip_prefix("Bearer ").unwrap_or("").trim();
+    let dev_key = state.cfg.dev_override_api_key.clone().unwrap_or_default();
+    if token.is_empty() || token != dev_key {
+        return Err(ApiError::Unauthorized);
+    }
+
+    let row = sqlx::query(
+        "SELECT id, email FROM users WHERE is_admin = true ORDER BY created_at LIMIT 1",
+    )
+    .fetch_optional(&state.db)
+    .await
+    .map_err(|e| ApiError::Anyhow(e.into()))?;
+
+    let (user_id, email): (Uuid, String) = if let Some(row) = row {
+        (row.get("id"), row.get("email"))
+    } else {
+        let email = "dev-admin@example.com".to_string();
+        let user_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO users (email, is_admin) VALUES ($1, true) RETURNING id",
+        )
+        .bind(&email)
+        .fetch_one(&state.db)
+        .await
+        .map_err(|e| ApiError::Anyhow(e.into()))?;
+        (user_id, email)
+    };
+
+    let token = create_session(&state, user_id, true).await?;
+    let mut out = HeaderMap::new();
+    let secure_suffix = if state.cfg.cookie_secure { "; Secure" } else { "" };
+    out.insert(
+        header::SET_COOKIE,
+        format!(
+            "session={}; Max-Age={}; HttpOnly; Path=/; SameSite=Lax{}",
+            token, SESSION_TTL_SECS, secure_suffix
+        )
+        .parse()
+        .unwrap(),
+    );
+    Ok((out, Json(UserResponse { id: user_id, email, is_admin: true })))
+}
+
 pub async fn login(
     State(state): State<AppState>,
     Json(payload): Json<AuthRequest>,
