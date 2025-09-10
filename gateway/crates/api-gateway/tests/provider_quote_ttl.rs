@@ -61,6 +61,9 @@ async fn quote_respects_ttl_from_db() {
         price_min_multiplier: 0.25,
         price_max_multiplier: 4.0,
         quote_ttl_seconds: 3600,
+        stripe_secret_key: None,
+        stripe_publishable_key: None,
+        stripe_webhook_secret: None,
     };
 
     let http = reqwest::Client::new();

@@ -138,6 +138,9 @@ async fn make_gateway_state(scheduler_base: String) -> api_gateway::routes::AppS
         price_min_multiplier: 0.25,
         price_max_multiplier: 4.0,
         quote_ttl_seconds: 3600,
+        stripe_secret_key: None,
+        stripe_publishable_key: None,
+        stripe_webhook_secret: None,
     };
     let http = reqwest::Client::builder().build().unwrap();
     let db = api_gateway::db::connect(&cfg.database_url).await.unwrap();

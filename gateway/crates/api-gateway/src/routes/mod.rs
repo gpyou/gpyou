@@ -99,6 +99,12 @@ pub fn routes() -> Router<AppState> {
             post(billing::estimate_embeddings),
         )
         .route("/v1/billing/estimate/studio", post(studio::estimate_studio))
+        .route(
+            "/v1/billing/credits/checkout",
+            post(billing::credits_checkout),
+        )
+        .route("/v1/billing/balance", get(billing::credit_balance))
+        .route("/v1/billing/stripe/webhook", post(billing::stripe_webhook))
         // Usage (for dashboard charts)
         .route("/v1/usage/daily", get(usage::daily))
         .route(
@@ -151,7 +157,9 @@ pub fn routes() -> Router<AppState> {
         );
 
     if cfg!(debug_assertions)
-        || std::env::var("ENV").map(|v| v != "production").unwrap_or(false)
+        || std::env::var("ENV")
+            .map(|v| v != "production")
+            .unwrap_or(false)
     {
         router.route("/api/auth/dev-login", post(auth::dev_login))
     } else {

@@ -94,6 +94,9 @@ async fn llm_job_lifecycle_direct_vllm() {
         price_min_multiplier: 0.25,
         price_max_multiplier: 4.0,
         quote_ttl_seconds: 3600,
+        stripe_secret_key: None,
+        stripe_publishable_key: None,
+        stripe_webhook_secret: None,
     };
     let http = reqwest::Client::builder().build().unwrap();
     // Build a redis pool and client using an unreachable address; not used by this test
