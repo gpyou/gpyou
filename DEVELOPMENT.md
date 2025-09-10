@@ -40,6 +40,14 @@ You can also set these in the Admin UI (stored in localStorage).
 
 These are enabled only in non-production and are intended for local development. Real API/provider key auth is backed by Argon2 hashes in the DB and Redis cache.
 
+## Stripe setup
+1. `stripe login` to authenticate the Stripe CLI.
+2. Get your API keys from the Stripe Dashboard (Developers → API keys). Use test keys (`sk_test...`/`pk_test...`) for development and live keys (`sk_live...`/`pk_live...`) in production. Set them as `STRIPE_SECRET_KEY` and `STRIPE_PUBLISHABLE_KEY`.
+The publishable key is re-exposed to the browser as `NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY` via `next.config.ts`.
+3. To test webhooks, run `stripe listen --forward-to http://localhost:8787/stripe/webhook` and set the printed `STRIPE_WEBHOOK_SECRET`.
+
+Use test keys for local/staging and live keys in production. Switch modes by updating these environment variables in your deployment config.
+
 ## Services
 - Gateway: `http://127.0.0.1:8787` (health: `/health`)
 - Relay: `http://127.0.0.1:9090`
