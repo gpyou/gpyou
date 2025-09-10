@@ -12,10 +12,37 @@ const PACKS = [
 
 export default function CreditsPage() {
   const [selected, setSelected] = useState<string>("p25");
-
-  function buy() {
-    // TODO: POST /api/billing/credits/checkout { packId }
-    alert(`Checkout for ${selected} (mock)`);
+  async function buy() {
+    try {
+      const res = await fetch("/api/billing/credits/checkout", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ packId: selected }),
+      });
+      if (!res.ok) {
+        alert("Checkout failed");
+        return;
+      }
+      const { url } = await res.json();
+      if (!url) {
+        alert("Checkout failed");
+        return;
+      }
+      const sessionId = url.split("/").pop();
+      try {
+        const pk = process.env.NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY;
+        if (sessionId && typeof window !== "undefined" && (window as any).Stripe && pk) {
+          const stripe = (window as any).Stripe(pk);
+          const { error } = await stripe.redirectToCheckout({ sessionId });
+          if (!error) return;
+        }
+      } catch {
+        /* ignore */
+      }
+      window.location.href = url;
+    } catch {
+      alert("Checkout failed");
+    }
   }
 
   return (
