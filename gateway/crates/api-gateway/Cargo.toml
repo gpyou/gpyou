@@ -51,6 +51,7 @@ once_cell = "1"
 http-body-util = "0.1"
 pricing = { path = "../pricing" }
 jsonwebtoken = "9"
+stripe = { version = "0.34.3", package = "jwiesler-async-stripe", default-features = false, features = ["runtime-tokio-hyper", "checkout"] }
 
 # Optional GPT tokenization (tiktoken) — declare locally, not via workspace
 tiktoken-rs = { version = "0.7", package = "tiktoken-rs", optional = true }

@@ -37,6 +37,9 @@ pub struct Config {
     pub price_max_multiplier: f64,
     #[serde(default = "default_quote_ttl_seconds")]
     pub quote_ttl_seconds: u64,
+    pub stripe_secret_key: Option<String>,
+    pub stripe_publishable_key: Option<String>,
+    pub stripe_webhook_secret: Option<String>,
 }
 
 impl Config {
@@ -61,14 +64,30 @@ impl Config {
     }
 }
 
-fn default_rate_limit_namespace() -> String { "rl".to_string() }
-fn default_rate_limit_refill() -> u64 { 1 }
-fn default_rate_limit_burst() -> u64 { 60 }
-fn default_cookie_secure() -> bool { true }
-fn default_pricing_dynamic() -> bool { false }
-fn default_price_min_multiplier() -> f64 { 0.25 }
-fn default_price_max_multiplier() -> f64 { 4.0 }
-fn default_quote_ttl_seconds() -> u64 { 3600 }
+fn default_rate_limit_namespace() -> String {
+    "rl".to_string()
+}
+fn default_rate_limit_refill() -> u64 {
+    1
+}
+fn default_rate_limit_burst() -> u64 {
+    60
+}
+fn default_cookie_secure() -> bool {
+    true
+}
+fn default_pricing_dynamic() -> bool {
+    false
+}
+fn default_price_min_multiplier() -> f64 {
+    0.25
+}
+fn default_price_max_multiplier() -> f64 {
+    4.0
+}
+fn default_quote_ttl_seconds() -> u64 {
+    3600
+}
 
 fn deserialize_urls<'de, D>(deserializer: D) -> Result<Vec<String>, D::Error>
 where
@@ -130,6 +149,9 @@ mod tests {
         let prev_rl_ns = env::var("RATE_LIMIT_NAMESPACE").ok();
         let prev_rl_refill = env::var("RATE_LIMIT_REFILL").ok();
         let prev_rl_burst = env::var("RATE_LIMIT_BURST").ok();
+        let prev_stripe_secret = env::var("STRIPE_SECRET_KEY").ok();
+        let prev_stripe_pub = env::var("STRIPE_PUBLISHABLE_KEY").ok();
+        let prev_stripe_webhook = env::var("STRIPE_WEBHOOK_SECRET").ok();
 
         env::set_var("DATABASE_URL", "postgres://localhost/db");
         env::set_var("REDIS_URL", "redis://localhost");
@@ -140,6 +162,9 @@ mod tests {
         env::set_var("RATE_LIMIT_NAMESPACE", "rl");
         env::set_var("RATE_LIMIT_REFILL", "2");
         env::set_var("RATE_LIMIT_BURST", "10");
+        env::set_var("STRIPE_SECRET_KEY", "sk_test");
+        env::set_var("STRIPE_PUBLISHABLE_KEY", "pk_test");
+        env::set_var("STRIPE_WEBHOOK_SECRET", "whsec_test");
 
         let cfg = Config::from_env().expect("load config");
 
@@ -156,6 +181,9 @@ mod tests {
         assert_eq!(cfg.rate_limit_namespace, "rl");
         assert_eq!(cfg.rate_limit_refill, 2);
         assert_eq!(cfg.rate_limit_burst, 10);
+        assert_eq!(cfg.stripe_secret_key.as_deref(), Some("sk_test"));
+        assert_eq!(cfg.stripe_publishable_key.as_deref(), Some("pk_test"));
+        assert_eq!(cfg.stripe_webhook_secret.as_deref(), Some("whsec_test"));
 
         // Restore environment variables
         match prev_database {
@@ -193,6 +221,18 @@ mod tests {
         match prev_rl_burst {
             Some(v) => env::set_var("RATE_LIMIT_BURST", v),
             None => env::remove_var("RATE_LIMIT_BURST"),
+        };
+        match prev_stripe_secret {
+            Some(v) => env::set_var("STRIPE_SECRET_KEY", v),
+            None => env::remove_var("STRIPE_SECRET_KEY"),
+        };
+        match prev_stripe_pub {
+            Some(v) => env::set_var("STRIPE_PUBLISHABLE_KEY", v),
+            None => env::remove_var("STRIPE_PUBLISHABLE_KEY"),
+        };
+        match prev_stripe_webhook {
+            Some(v) => env::set_var("STRIPE_WEBHOOK_SECRET", v),
+            None => env::remove_var("STRIPE_WEBHOOK_SECRET"),
         };
     }
 }

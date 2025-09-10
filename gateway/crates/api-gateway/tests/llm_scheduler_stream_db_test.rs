@@ -160,6 +160,9 @@ async fn scheduler_stream_lifecycle_with_ack() {
         price_min_multiplier: 0.25,
         price_max_multiplier: 4.0,
         quote_ttl_seconds: 3600,
+        stripe_secret_key: None,
+        stripe_publishable_key: None,
+        stripe_webhook_secret: None,
     };
     let http = reqwest::Client::builder().build().unwrap();
     let redis_pool = api_gateway::redis::connect(&cfg.redis_url).await.unwrap();

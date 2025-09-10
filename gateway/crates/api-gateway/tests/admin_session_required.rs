@@ -1,15 +1,16 @@
-use axum::extract::FromRequestParts;
-use axum::http::{Request, StatusCode};
-use sqlx::postgres::PgPoolOptions;
-use api_gateway::routes::AppState;
 use api_gateway::auth::Admin;
 use api_gateway::config::Config;
+use api_gateway::routes::AppState;
+use axum::extract::FromRequestParts;
+use axum::http::{Request, StatusCode};
 use reqwest::Client;
+use sqlx::postgres::PgPoolOptions;
 
 #[tokio::test]
 async fn admin_extractor_requires_session_cookie() {
     let db = PgPoolOptions::new()
-        .connect_lazy("postgres://localhost/test").unwrap();
+        .connect_lazy("postgres://localhost/test")
+        .unwrap();
     let redis = api_gateway::redis::connect("redis://127.0.0.1:6379")
         .await
         .unwrap();
@@ -37,10 +38,19 @@ async fn admin_extractor_requires_session_cookie() {
         price_min_multiplier: 0.25,
         price_max_multiplier: 4.0,
         quote_ttl_seconds: 3600,
+        stripe_secret_key: None,
+        stripe_publishable_key: None,
+        stripe_webhook_secret: None,
     };
 
     let http = Client::new();
-    let state = AppState { db, cfg, http, redis, ws };
+    let state = AppState {
+        db,
+        cfg,
+        http,
+        redis,
+        ws,
+    };
 
     let req = Request::builder().uri("/").body(()).unwrap();
     let (mut parts, _) = req.into_parts();
