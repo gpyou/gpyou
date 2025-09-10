@@ -72,6 +72,7 @@ async fn main() -> anyhow::Result<()> {
                 .allow_origin(AllowOrigin::list(list))
                 .allow_methods([Method::GET, Method::POST, Method::OPTIONS])
                 .allow_headers([http::header::AUTHORIZATION, http::header::CONTENT_TYPE])
+                .allow_credentials(true)
         }
     };
 

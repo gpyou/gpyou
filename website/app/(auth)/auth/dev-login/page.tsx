@@ -3,6 +3,7 @@
 import { FormEvent, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useAuth } from "../../../components/AuthContext";
+import { GATEWAY_BASE } from "@/lib/env";
 import Toast from "../../../components/Toast";
 
 export default function DevLoginPage() {
@@ -16,11 +17,13 @@ export default function DevLoginPage() {
     e.preventDefault();
     setState("loading");
     try {
-      const res = await fetch("/api/auth/dev-login", {
+      const res = await fetch(`${GATEWAY_BASE}/api/auth/dev-login`, {
         method: "POST",
         headers: { Authorization: `Bearer ${key}` },
+        credentials: "include",
       });
       if (!res.ok) throw new Error(await res.text());
+      try { document.cookie = "dev_ok=1; Max-Age=604800; Path=/"; } catch {}
       await refreshUser();
       router.replace("/dashboard");
     } catch (err) {
@@ -62,4 +65,3 @@ export default function DevLoginPage() {
     </main>
   );
 }
-

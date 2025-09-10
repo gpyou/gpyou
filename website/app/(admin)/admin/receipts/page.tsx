@@ -35,7 +35,6 @@ export default function AdminReceiptsPage() {
   async function refresh() {
     const r = await fetch(`${gateway}/v1/usage/daily?days=90`, {
       headers: { "content-type": "application/json", ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}) },
-      credentials: "include",
     });
     setRows(await r.json());
   }

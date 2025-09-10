@@ -208,7 +208,7 @@ export default function AdminStudioPage() {
 
   const callJson = useCallback(async <T,>(path: string, init?: RequestInit): Promise<T> => {
     const url = settings.baseUrl.replace(/\/$/, "") + path;
-    const res = await fetch(url, { ...(init || {}), credentials: "include" });
+    const res = await fetch(url, { ...(init || {}) });
     const text = await res.text();
     let data: any = {};
     try { data = text ? JSON.parse(text) : {}; } catch { data = { raw: text }; }

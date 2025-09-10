@@ -47,7 +47,7 @@ export default function AdminMerklePage() {
   }, []);
 
   async function load() {
-    const r = await fetch(`${gateway}/v1/usage/daily?days=14`, { headers: { ...(apiKey?{Authorization:`Bearer ${apiKey}`}:{}) }, credentials: "include" });
+    const r = await fetch(`${gateway}/v1/usage/daily?days=14`, { headers: { ...(apiKey?{Authorization:`Bearer ${apiKey}`}:{}) } });
     const j = await r.json();
     setRows(j);
   }

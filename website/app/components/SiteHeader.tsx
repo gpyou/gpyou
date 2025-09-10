@@ -300,7 +300,8 @@ export default function SiteHeader() {
                   </Link>
                   <button
                     onClick={async () => {
-                      await fetch("/api/auth/logout", { method: "POST" });
+                      try { document.cookie = "dev_ok=; Max-Age=0; Path=/"; } catch {}
+                      await fetch(`${process.env.NEXT_PUBLIC_GATEWAY_BASE || "http://127.0.0.1:8787"}/api/auth/logout`, { method: "POST", credentials: "include" });
                       setUser(null);
                       setAccountOpen(false);
                     }}
@@ -425,7 +426,8 @@ export default function SiteHeader() {
                     </Link>
                     <button
                       onClick={async () => {
-                        await fetch("/api/auth/logout", { method: "POST" });
+                        try { document.cookie = "dev_ok=; Max-Age=0; Path=/"; } catch {}
+                        await fetch(`${process.env.NEXT_PUBLIC_GATEWAY_BASE || "http://127.0.0.1:8787"}/api/auth/logout`, { method: "POST", credentials: "include" });
                         setUser(null);
                         setOpen(false);
                       }}

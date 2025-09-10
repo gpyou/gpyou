@@ -10,6 +10,7 @@ import {
   ReactNode,
 } from "react";
 import { usePathname } from "next/navigation";
+import { GATEWAY_BASE } from "@/lib/env";
 
 interface AuthContextValue {
   user: any | null;
@@ -30,7 +31,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const refreshUser = useCallback(async () => {
     const mySeq = ++seqRef.current;
     try {
-      const res = await fetch("/api/auth/me");
+      const res = await fetch(`${GATEWAY_BASE}/api/auth/me`, { credentials: "include" });
       if (mySeq !== seqRef.current) return; // newer call in flight; ignore
       if (res.ok) {
         const data = await res.json();

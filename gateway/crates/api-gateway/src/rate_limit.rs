@@ -6,7 +6,7 @@ use std::{
 
 use axum::{body::Body, response::Response};
 use futures::future::BoxFuture;
-use http::{Request, StatusCode};
+use http::{Request, StatusCode, Method};
 use redis::Script;
 use tower::{Layer, Service};
 use tracing::error;
@@ -70,9 +70,23 @@ where
         let ns = self.namespace.clone();
         let refill = self.refill;
         let burst = self.burst;
-        let key = extract_prefix(&req);
+        // Evaluate bypass rules up-front (don't consume tokens for health/metrics/etc.)
+        // Also allow disabling via empty namespace or zero burst.
 
         let fut = async move {
+            let method = req.method().clone();
+            let path = req.uri().path().to_string();
+
+            let bypass = ns.is_empty()
+                || burst == 0
+                || method == Method::OPTIONS
+                || matches!(path.as_str(), "/health" | "/readyz" | "/metrics" | "/.well-known/gpy-signers.json");
+            if bypass {
+                let resp = svc.call(req).await?;
+                return Ok(resp);
+            }
+
+            let key = extract_prefix(&req);
             let allow = match check_rate_limit(&pool, &ns, &key, refill, burst).await {
                 Ok(v) => v,
                 Err(e) => {
@@ -168,4 +182,3 @@ async fn check_rate_limit(
         .await?;
     Ok(allowed == 1)
 }
-
