@@ -9,11 +9,27 @@ type PaymentMethod = { id: string; brand: string; last4: string; exp: string; de
 
 export default function BillingPage() {
   const [plan, setPlan] = useState<Plan>("Starter");
-  const [creditsUSD, setCreditsUSD] = useState<number>(25.0);
+  const [creditsUSD, setCreditsUSD] = useState<number | null>(null);
+  const [loadingBal, setLoadingBal] = useState(true);
+  const [balErr, setBalErr] = useState<string | null>(null);
   const [methods, setMethods] = useState<PaymentMethod[]>([]);
 
   useEffect(() => {
-    // TODO: GET /api/billing/summary
+    async function loadBalance() {
+      try {
+        const res = await fetch("/api/billing/summary", { cache: "no-store" });
+        if (!res.ok) throw new Error(await res.text());
+        const data = await res.json();
+        setCreditsUSD(data.creditsUSD);
+      } catch (e: any) {
+        setBalErr(e?.message || "failed to load");
+      } finally {
+        setLoadingBal(false);
+      }
+    }
+    loadBalance();
+
+    // TODO: replace with real payment methods
     setMethods([
       { id: "pm_1", brand: "visa", last4: "4242", exp: "04/27", default: true },
       { id: "pm_2", brand: "mastercard", last4: "4444", exp: "08/28", default: false },
@@ -37,7 +53,18 @@ export default function BillingPage() {
                 <Link href="/dashboard/billing/credits" className="mt-2 inline-block text-sm text-cyan-300 hover:text-cyan-200">View plans & add credits</Link>
               </>
             } />
-            <Card title="Credits balance (Studio)" body={<div className="text-xl font-semibold">${creditsUSD.toFixed(2)}</div>} />
+            <Card
+              title="Credits balance (Studio)"
+              body={
+                loadingBal ? (
+                  <div className="text-sm text-neutral-400">Loading...</div>
+                ) : balErr ? (
+                  <div className="text-sm text-red-500">{balErr}</div>
+                ) : (
+                  <div className="text-xl font-semibold">${(creditsUSD ?? 0).toFixed(2)}</div>
+                )
+              }
+            />
             <Card title="Default payment method" body={
               defaultMethod ? (
                 <div className="text-sm">
