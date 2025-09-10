@@ -34,7 +34,7 @@ pub struct AppState {
 }
 
 pub fn routes() -> Router<AppState> {
-    Router::new()
+    let router = Router::new()
         // User authentication
         .route("/api/auth/register", post(auth::register))
         .route("/api/auth/login", post(auth::login))
@@ -148,5 +148,13 @@ pub fn routes() -> Router<AppState> {
         .route(
             "/.well-known/gpy-signers.json",
             get(well_known::gpy_signers),
-        )
+        );
+
+    if cfg!(debug_assertions)
+        || std::env::var("ENV").map(|v| v != "production").unwrap_or(false)
+    {
+        router.route("/api/auth/dev-login", post(auth::dev_login))
+    } else {
+        router
+    }
 }
