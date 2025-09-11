@@ -64,6 +64,20 @@ Use test keys for local/staging and live keys in production. Switch modes by upd
 
 ./scripts/dev-down.sh
 
+## Simnet tests
+Run a smoke test against the simulated network stack:
+
+```
+make simnet-test
+```
+
+This brings up the stack via `simnet-up` and runs `scripts/simnet-test.sh`.
+To run the tests and tear everything down afterward:
+
+```
+make simnet-test-down
+```
+
 ## Notes
 - Migrations are applied by the `db-migrate` one-off service using `psql` against `gateway/migrations/*.sql` in lexical order.
 - Gateway binds to `0.0.0.0:8787` inside the container; exposed as `localhost:8787`.
