@@ -28,9 +28,39 @@ check() {
   fi
 }
 
-check gateway curl -fsS http://127.0.0.1:8787/health
+gateway_health() {
+  curl -fsS http://localhost:8787/health
+}
+
+gateway_models() {
+  local resp
+  resp=$(curl -fsS http://localhost:8787/v1/models 2>&1) || {
+    echo "$resp"
+    return 1
+  }
+  echo "$resp" | jq . || {
+    echo "$resp"
+    return 1
+  }
+}
+
+chat_completion() {
+  local resp
+  resp=$(curl -fsS -H "Authorization: Bearer sk_dev_ChangeMe" -H "Content-Type: application/json" \
+    -d '{"model":"gpt-4o-mini","messages":[{"role":"user","content":"ping"}],"max_tokens":5}' \
+    http://localhost:8787/v1/chat/completions 2>&1) || {
+    echo "$resp"
+    return 1
+  }
+  echo "$resp" | jq -e '.choices[0].message.content' >/dev/null || {
+    echo "$resp"
+    return 1
+  }
+  echo "$resp"
+}
+
+check gateway gateway_health
+check gateway gateway_models
 check relay curl -fsS http://127.0.0.1:9090/readyz
-check agent-b curl -fsS -H "Authorization: Bearer sk_dev_ChangeMe" -H "Content-Type: application/json" \
-  -d '{"model":"gpt-4o-mini","messages":[{"role":"user","content":"ping"}],"max_tokens":5}' \
-  http://127.0.0.1:8787/v1/chat/completions
+check agent-b chat_completion
 check vllm curl -fsS http://127.0.0.1:8000/v1/models
