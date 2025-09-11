@@ -44,15 +44,16 @@ gateway_models() {
   }
 }
 
-chat_completion() {
+agent_chat_completion() {
   local resp
-  resp=$(curl -fsS -H "Authorization: Bearer sk_dev_ChangeMe" -H "Content-Type: application/json" \
+  resp=$(docker compose -p gpyou-simnet exec agent-b \
+    curl -fsS -H "Content-Type: application/json" \
     -d '{"model":"gpt-4o-mini","messages":[{"role":"user","content":"ping"}],"max_tokens":5}' \
-    http://localhost:8787/v1/chat/completions 2>&1) || {
-    echo "$resp"
-    return 1
-  }
-  echo "$resp" | jq -e '.choices[0].message.content' >/dev/null || {
+    http://localhost:8000/v1/chat/completions 2>&1) || {
+      echo "$resp"
+      return 1
+    }
+  echo "$resp" | jq -e '.choices[0].message.content | length > 0' >/dev/null || {
     echo "$resp"
     return 1
   }
@@ -62,5 +63,5 @@ chat_completion() {
 check gateway gateway_health
 check gateway gateway_models
 check relay curl -fsS http://127.0.0.1:9090/readyz
-check agent-b chat_completion
-check vllm curl -fsS http://127.0.0.1:8000/v1/models
+check agent-b docker compose -p gpyou-simnet exec agent-b curl -fsS http://localhost:8000/v1/models
+check agent-b agent_chat_completion
