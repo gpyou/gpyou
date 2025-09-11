@@ -64,18 +64,25 @@ Use test keys for local/staging and live keys in production. Switch modes by upd
 
 ./scripts/dev-down.sh
 
-## Simnet tests
-Run a smoke test against the simulated network stack:
+## Simnet Testing
+Bring up the simulated network and run smoke tests:
 
 ```
-make simnet-test
+make simnet-up
+./scripts/simnet-test.sh
+# optional teardown
+make simnet-down
 ```
 
-This brings up the stack via `simnet-up` and runs `scripts/simnet-test.sh`.
-To run the tests and tear everything down afterward:
+The test script requires `jq` and `curl` to be installed. On a failure it
+prints the last 50 lines of logs for the failing service (and `vllm`) using
+`docker compose logs` so you can inspect what went wrong.
+
+Convenience targets are available:
 
 ```
-make simnet-test-down
+make simnet-test       # simnet-up + simnet-test.sh
+make simnet-test-down  # run tests then simnet-down
 ```
 
 ## Notes
