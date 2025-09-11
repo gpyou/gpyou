@@ -22,7 +22,7 @@ DC_ARGS := --env-file $(SIMNET_ENV) -f docker-compose.simnet.yml -p $(PROJECT_NA
 DC_UP_ARGS := --env-file $(SIMNET_ENV) --profile $(SIMNET_PROFILE) -f docker-compose.simnet.yml -p $(PROJECT_NAME)
 
 .PHONY: simnet-up simnet-down simnet-logs simnet-ps simnet-reup \
-        simnet-up-vllm simnet-up-gguf health
+        simnet-up-vllm simnet-up-gguf simnet-test simnet-test-down health
 
 # Keep simnet-down output clean; suppress command echos
 .SILENT: simnet-down
@@ -100,6 +100,14 @@ simnet-ps:
 
 # Tear down + bring back up with current profile/flags
 simnet-reup: simnet-down simnet-up
+
+# Run smoke tests against the simnet stack
+simnet-test: simnet-up
+	./scripts/simnet-test.sh
+
+simnet-test-down:
+	$(MAKE) simnet-test
+	$(MAKE) simnet-down
 
 # Convenience wrappers
 simnet-up-vllm:
