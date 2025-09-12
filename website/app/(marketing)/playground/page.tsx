@@ -133,6 +133,7 @@ export default function PlaygroundPage() {
         body: JSON.stringify({
           model,
           stream: true,
+          max_tokens: 512,
           messages: [
             { role: "system", content: "You are a helpful assistant." },
             { role: "user", content: userPrompt || "Hello!" },
@@ -144,7 +145,7 @@ export default function PlaygroundPage() {
         throw new Error(`${resp.status} ${resp.statusText}${txt ? ` — ${txt}` : ""}`);
       }
       const ct = resp.headers.get("content-type") || "";
-      if (!ct.includes("text/event-stream") || !resp.body) {
+      if (!resp.body) {
         try {
           const data = await resp.json();
           const content = data?.choices?.[0]?.message?.content || "";
@@ -159,24 +160,76 @@ export default function PlaygroundPage() {
       const reader = resp.body.getReader();
       const decoder = new TextDecoder("utf-8");
       let buffer = "";
+      let allRaw = "";
+      let gotVisible = false;
+      let doneSeen = false;
+      const splitEvents = (s: string) => s.split(/\r?\n\r?\n/);
+      const splitLines = (s: string) => s.split(/\r?\n/);
+      const stripThink = (t: string) => t.replace(/<think>[\s\S]*?<\/think>/g, "");
+      const appendVisible = (delta: string) => {
+        if (!delta) return;
+        setAssistant((prev) => {
+          const combined = (prev ?? "") + String(delta);
+          // Hide reasoning tags for readability
+          return stripThink(combined);
+        });
+      };
       while (true) {
         const { value, done } = await reader.read();
         if (done) break;
-        buffer += decoder.decode(value, { stream: true });
-        const parts = buffer.split("\n\n");
+        const chunkStr = decoder.decode(value);
+        buffer += chunkStr;
+        allRaw += chunkStr;
+        const parts = splitEvents(buffer);
         buffer = parts.pop() || "";
         for (const part of parts) {
-          const line = part.trim().split("\n").find((l) => l.startsWith("data:"));
-          if (!line) continue;
-          const payload = line.slice(5).trim();
-          if (!payload || payload === "[DONE]") {
-            stopStream();
-            continue;
-          }
+          const lines = splitLines(part.trim());
+          const dataLines = lines.filter((l) => l.startsWith("data:"));
+          if (!dataLines.length) continue;
+          const payload = dataLines.map((l) => l.slice(5).trim()).join("\n");
+          if (!payload || payload === "[DONE]") { doneSeen = true; break; }
           try {
             const j = JSON.parse(payload);
-            const delta = j?.choices?.[0]?.delta?.content || "";
-            if (delta) setAssistant((prev) => (prev ?? "") + delta);
+            const delta = j?.choices?.[0]?.delta?.content
+              ?? j?.choices?.[0]?.delta?.text
+              ?? j?.delta?.content
+              ?? j?.content
+              ?? "";
+            appendVisible(delta);
+            gotVisible = true;
+          } catch {
+            // Fallback: append raw payload if not JSON
+            appendVisible(payload);
+            gotVisible = true;
+          }
+        }
+        if (doneSeen) break;
+      }
+      // Fallback for non-SSE or non-delta responses: try JSON parse of entire body
+      if (!gotVisible) {
+        try {
+          const data = JSON.parse(allRaw);
+          const content = data?.choices?.[0]?.message?.content
+            ?? data?.choices?.[0]?.text
+            ?? "";
+          if (content) setAssistant(stripThink(String(content)) || content);
+        } catch {
+          // Try to extract JSONs from any 'data:' lines
+          try {
+            const re = /^data:\s*(\{[\s\S]*?\})\s*$/gm;
+            let m: RegExpExecArray | null;
+            let acc = "";
+            // eslint-disable-next-line no-cond-assign
+            while ((m = re.exec(allRaw))) {
+              try {
+                const j = JSON.parse(m[1]);
+                const delta = j?.choices?.[0]?.delta?.content
+                  ?? j?.choices?.[0]?.delta?.text
+                  ?? "";
+                if (delta) acc += String(delta);
+              } catch {}
+            }
+            if (acc) setAssistant(stripThink(acc) || acc);
           } catch {}
         }
       }
@@ -246,7 +299,7 @@ export default function PlaygroundPage() {
               {/* Assistant message */}
               <div className="mt-3 rounded-lg border border-neutral-800 bg-neutral-900 p-3 text-sm">
                 <div className="opacity-80">GPYou</div>
-                <div className="mt-1 text-neutral-300 min-h-10">
+                <div className="mt-1 text-neutral-300 min-h-10 whitespace-pre-wrap">
                   {assistant ? assistant : isStreaming ? (
                     <span className="animate-pulse">Thinking…</span>
                   ) : (
@@ -265,7 +318,7 @@ export default function PlaygroundPage() {
                 />
                 <button
                   onClick={isStreaming ? stopStream : handleGenerate}
-                  disabled={isStreaming || !gatewayBase || !apiKey}
+                  disabled={isStreaming || !gatewayBase || !apiKey || !model}
                   className="rounded-xl bg-[var(--c-copper)] px-4 py-2 text-sm font-medium text-neutral-900 hover:brightness-95 disabled:opacity-50"
                 >
                   {isStreaming ? "Stop" : "Generate"}
