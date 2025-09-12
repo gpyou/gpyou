@@ -167,9 +167,20 @@ pub async fn credits_checkout(
         client_reference_id: Option<String>,
     }
 
+    // Resolve the website base origin for redirect targets.
+    // Prefer WEB_ORIGIN, then CORS_ORIGINS (first entry), fallback to localhost.
+    let web_base = std::env::var("WEB_ORIGIN")
+        .ok()
+        .or_else(|| std::env::var("CORS_ORIGINS").ok())
+        .and_then(|v| v.split(',').map(|s| s.trim()).find(|s| !s.is_empty()).map(|s| s.to_string()))
+        .unwrap_or_else(|| "http://localhost:3000".to_string());
+    let web_base = web_base.trim_end_matches('/');
+    let success_url = format!("{}/dashboard/billing/credits/success", web_base);
+    let cancel_url = format!("{}/dashboard/billing/credits/cancel", web_base);
+
     let params = SessionParams {
-        success_url: "https://example.com/success".to_string(),
-        cancel_url: "https://example.com/cancel".to_string(),
+        success_url,
+        cancel_url,
         mode: "payment".to_string(),
         line_items: vec![LineItem {
             price_data: PriceData {
