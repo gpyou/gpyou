@@ -3,7 +3,7 @@ use axum::{
     extract::State,
     http::{HeaderMap, StatusCode},
 };
-use stripe::{EventObject, EventType, Webhook};
+use stripe::{EventObject, EventType, ListCheckoutSessions, Webhook};
 use tracing::{error, info};
 use uuid::Uuid;
 
@@ -47,21 +47,51 @@ pub async fn stripe_webhook(
         }
         EventType::PaymentIntentSucceeded => {
             if let EventObject::PaymentIntent(pi) = event.data.object {
-                if let Err(e) = credit_user(&state, pi.id.as_ref()).await {
-                    error!(error=?e, payment_intent=%pi.id, "failed to credit user");
-                    return StatusCode::INTERNAL_SERVER_ERROR;
+                match checkout_session_id_for_payment_intent(&state, &pi.id).await {
+                    Ok(Some(cs_id)) => {
+                        if let Err(e) = credit_user(&state, cs_id.as_str()).await {
+                            error!(error=?e, payment_intent=%pi.id, checkout_session=%cs_id, "failed to credit user");
+                            return StatusCode::INTERNAL_SERVER_ERROR;
+                        }
+                    }
+                    Ok(None) => {
+                        error!(payment_intent=%pi.id, "no checkout session found for payment intent");
+                        return StatusCode::INTERNAL_SERVER_ERROR;
+                    }
+                    Err(e) => {
+                        error!(error=?e, payment_intent=%pi.id, "failed to resolve checkout session for payment intent");
+                        return StatusCode::INTERNAL_SERVER_ERROR;
+                    }
                 }
             }
         }
         EventType::PaymentIntentPaymentFailed => {
-            let id = match event.data.object {
-                EventObject::PaymentIntent(pi) => pi.id.to_string(),
-                EventObject::CheckoutSession(cs) => cs.id.to_string(),
-                _ => String::new(),
-            };
-            error!(stripe_id=%id, "payment failed");
-            if let Err(e) = mark_failed(&state, &id).await {
-                error!(error=?e, stripe_id=%id, "failed to mark purchase failed");
+            match event.data.object {
+                EventObject::PaymentIntent(pi) => {
+                    match checkout_session_id_for_payment_intent(&state, &pi.id).await {
+                        Ok(Some(cs_id)) => {
+                            error!(payment_intent=%pi.id, checkout_session=%cs_id, "payment failed");
+                            if let Err(e) = mark_failed(&state, &cs_id).await {
+                                error!(error=?e, checkout_session=%cs_id, "failed to mark purchase failed");
+                            }
+                        }
+                        Ok(None) => {
+                            error!(payment_intent=%pi.id, "payment failed but no checkout session found");
+                        }
+                        Err(e) => {
+                            error!(error=?e, payment_intent=%pi.id, "failed to resolve checkout session for failed payment");
+                        }
+                    }
+                }
+                EventObject::CheckoutSession(cs) => {
+                    error!(checkout_session=%cs.id, "payment failed");
+                    if let Err(e) = mark_failed(&state, cs.id.as_ref()).await {
+                        error!(error=?e, checkout_session=%cs.id, "failed to mark purchase failed");
+                    }
+                }
+                _ => {
+                    error!("payment failed for unsupported stripe object");
+                }
             }
         }
         _ => {
@@ -97,4 +127,28 @@ async fn mark_failed(state: &AppState, stripe_id: &str) -> anyhow::Result<()> {
         .execute(&state.db)
         .await?;
     Ok(())
+}
+
+async fn checkout_session_id_for_payment_intent(
+    state: &AppState,
+    pi_id: &stripe::PaymentIntentId,
+) -> anyhow::Result<Option<String>> {
+    let Some(secret) = state.cfg.stripe_secret_key.clone() else {
+        anyhow::bail!("missing stripe secret key for Stripe API lookup");
+    };
+    let client = stripe::Client::new(secret);
+
+    let mut params = ListCheckoutSessions::new();
+    params.payment_intent = Some(pi_id.clone());
+    params.limit = Some(1);
+
+    let list = stripe::CheckoutSession::list(&client, &params)
+        .await
+        .map_err(|e| anyhow::anyhow!(e.to_string()))?;
+
+    Ok(list
+        .data
+        .into_iter()
+        .next()
+        .map(|cs| cs.id.to_string()))
 }
