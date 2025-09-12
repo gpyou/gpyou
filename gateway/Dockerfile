@@ -3,6 +3,9 @@
 # --- Build stage ---
 FROM rust:latest AS builder
 
+# Build profile: release (default) or debug
+ARG PROFILE=release
+
 WORKDIR /app
 
 # Install minimal build deps
@@ -14,24 +17,36 @@ RUN rustup toolchain install nightly --profile minimal && rustup default nightly
 # Cache deps (build context is ./gateway)
 COPY Cargo.toml Cargo.lock ./
 COPY crates/api-gateway/Cargo.toml ./crates/api-gateway/Cargo.toml
+# Pre-build dependencies for the chosen profile
 RUN mkdir -p crates/api-gateway/src && \
     echo "fn main(){}" > crates/api-gateway/src/main.rs && \
-    cargo +nightly build -p api-gateway --release || true
+    if [ "$PROFILE" = "release" ]; then \
+      cargo +nightly build -p api-gateway --release || true; \
+    else \
+      cargo +nightly build -p api-gateway || true; \
+    fi
 
 # Build full workspace
 COPY . ./
-RUN cargo +nightly build -p api-gateway --release --bins
+RUN if [ "$PROFILE" = "release" ]; then \
+      cargo +nightly build -p api-gateway --release --bins; \
+    else \
+      cargo +nightly build -p api-gateway --bins; \
+    fi
 
 # --- Runtime stage ---
 FROM debian:bookworm-slim AS runtime
+
+# Match the profile used in the builder
+ARG PROFILE=release
 
 WORKDIR /app
 RUN useradd -u 10001 -m appuser
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl && rm -rf /var/lib/apt/lists/*
 
-COPY --from=builder /app/target/release/api-gateway /usr/local/bin/api-gateway
-COPY --from=builder /app/target/release/seed_dev /usr/local/bin/seed_dev
-COPY --from=builder /app/target/release/seed_provider /usr/local/bin/seed_provider
+COPY --from=builder /app/target/${PROFILE}/api-gateway /usr/local/bin/api-gateway
+COPY --from=builder /app/target/${PROFILE}/seed_dev /usr/local/bin/seed_dev
+COPY --from=builder /app/target/${PROFILE}/seed_provider /usr/local/bin/seed_provider
 
 ENV RUST_LOG=info
 

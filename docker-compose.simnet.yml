@@ -74,6 +74,8 @@ services:
     build:
       context: ./gateway
       dockerfile: Dockerfile
+      args:
+        PROFILE: debug
     image: gpyou/gateway:simnet
     restart: unless-stopped
     environment:
@@ -259,4 +261,3 @@ services:
       timeout: 5s
       retries: 60
     networks: [simnet]
-

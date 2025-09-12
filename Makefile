@@ -28,6 +28,19 @@ DC_UP_ARGS := --env-file $(SIMNET_ENV) --profile $(SIMNET_PROFILE) -f docker-com
 .SILENT: simnet-down
 
 simnet-up:
+	@# If the selected profile is the GPU vllm profile, ensure an NVIDIA
+	@# GPU/runtime is present. Avoid starting the simnet stack and then
+	@# waiting for long healthcheck timeouts on systems without GPUs.
+	@if [ "$(SIMNET_PROFILE)" = "gpu" ]; then \
+	  if command -v nvidia-smi >/dev/null 2>&1 && nvidia-smi >/dev/null 2>&1; then \
+	    echo "NVIDIA GPU detected — starting GPU vllm profile"; \
+	  elif docker info 2>/dev/null | tr '\\n' ' ' | grep -qi nvidia; then \
+	    echo "NVIDIA runtime token found in 'docker info' — starting GPU vllm profile"; \
+	  else \
+	    echo "No NVIDIA GPU/runtime detected. To start without a GPU run: make simnet-up-gguf or set USE_GGUF=1"; \
+	    exit 1; \
+	  fi; \
+	fi
 	$(DC) $(DC_UP_ARGS) up --build -d
 
 simnet-down:
