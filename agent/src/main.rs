@@ -53,7 +53,8 @@ async fn main() -> anyhow::Result<()> {
         cfg.heartbeat_every = std::time::Duration::from_millis(ms);
     }
 
-    let http = reqwest::Client::builder().http2_prior_knowledge().build()?;
+    // Prefer HTTP/1.1 for broad compatibility (vLLM/relay do not use h2c)
+    let http = reqwest::Client::builder().http1_only().build()?;
     info!(?cfg, "agentd starting");
 
     // Relay heartbeat (LLM scheduler/registry)
