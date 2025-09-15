@@ -1,6 +1,7 @@
 
 # Generated files
 target/
+out/
 .env
 .env.example
 
