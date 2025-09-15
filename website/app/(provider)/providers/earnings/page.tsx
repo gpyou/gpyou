@@ -7,7 +7,7 @@ import { leafHash, verifyProof } from "@/lib/claims/merkle";
 import ClaimTable from "@/components/providers/ClaimTable";
 import type { EpochRow } from "@/lib/claims/types";
 import { MERKLE_PAYOUTS_ABI } from "@/lib/claims/abi";
-import { CHAIN_ID } from "@/env";
+import { CHAIN_ID, MERKLE_PAYOUTS_ADDR } from "@/env";
 import { chainName, expectedChainName } from "@/lib/claims/net";
 import { explorerAddressUrl, explorerTokenUrl } from "@/lib/claims/explorer";
 
@@ -106,6 +106,7 @@ export default function ProviderEarningsPage() {
       functionName: functionName as any,
       args: args as any,
       account: from,
+      chain: undefined,
     });
     return hash;
   }, []);
@@ -150,8 +151,9 @@ export default function ProviderEarningsPage() {
                   : `Network: ${expectedChainName()}`}
               </span>
               {/* Explorer badges */}
+              {MERKLE_PAYOUTS_ADDR && (
               <a
-                href={explorerAddressUrl(getContractAddress(), CHAIN_ID)}
+                href={explorerAddressUrl(MERKLE_PAYOUTS_ADDR, CHAIN_ID)}
                 target="_blank"
                 rel="noreferrer"
                 className="hidden sm:inline-block rounded-full border border-neutral-800 bg-neutral-900/40 px-2.5 py-1 text-xs text-neutral-200 hover:bg-neutral-800"
@@ -159,6 +161,7 @@ export default function ProviderEarningsPage() {
               >
                 Payouts ↗
               </a>
+              )}
               {tokenAddr && (
                 <a
                   href={explorerTokenUrl(tokenAddr, CHAIN_ID)}

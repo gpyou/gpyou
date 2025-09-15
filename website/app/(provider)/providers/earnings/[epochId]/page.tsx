@@ -10,7 +10,7 @@ import Breadcrumbs from "@/app/components/Breadcrumbs";
 import { CHAIN_ID } from "@/env";
 import { chainName, expectedChainName } from "@/lib/claims/net";
 import { explorerAddressUrl, explorerTokenUrl } from "@/lib/claims/explorer";
-import { getContractAddress } from "@/lib/claims/client";
+import { MERKLE_PAYOUTS_ADDR } from "@/env";
 
 export default function EpochDetailPage() {
   const params = useParams<{ epochId: string }>();
@@ -54,15 +54,17 @@ export default function EpochDetailPage() {
               <h1 className="mt-2 text-3xl font-semibold tracking-tight">Epoch {String(epochId)}</h1>
             </div>
             <div className="flex items-center gap-2">
-            <a
-              href={explorerAddressUrl(getContractAddress(), CHAIN_ID)}
-              target="_blank"
-              rel="noreferrer"
-              className="hidden sm:inline-block rounded-full border border-neutral-800 bg-neutral-900/40 px-2.5 py-1 text-xs text-neutral-200 hover:bg-neutral-800"
-              title="View MerklePayouts on explorer"
-            >
-              Payouts ↗
-            </a>
+            {MERKLE_PAYOUTS_ADDR && (
+              <a
+                href={explorerAddressUrl(MERKLE_PAYOUTS_ADDR, CHAIN_ID)}
+                target="_blank"
+                rel="noreferrer"
+                className="hidden sm:inline-block rounded-full border border-neutral-800 bg-neutral-900/40 px-2.5 py-1 text-xs text-neutral-200 hover:bg-neutral-800"
+                title="View MerklePayouts on explorer"
+              >
+                Payouts ↗
+              </a>
+            )}
             {tokenAddr && (
               <a
                 href={explorerTokenUrl(tokenAddr, CHAIN_ID)}

@@ -31,8 +31,8 @@ export default function ClaimTable({ rows, account, decimals, tokenSymbol, onCla
   const [notice, setNotice] = useState<string | null>(null);
   const [txHash, setTxHash] = useState<`0x${string}` | null>(null);
 
-  const totalClaimable = useMemo(() => rows.filter(r => r.status === "Claimable" && r.amountWei).reduce((a,b)=> a + (b.amountWei || 0n), 0n), [rows]);
-  const totalLifetime = useMemo(() => rows.filter(r => r.amountWei).reduce((a,b)=> a + (b.amountWei || 0n), 0n), [rows]);
+  const totalClaimable = useMemo(() => rows.filter(r => r.status === "Claimable" && r.amountWei).reduce((a,b)=> a + (b.amountWei || BigInt(0)), BigInt(0)), [rows]);
+  const totalLifetime = useMemo(() => rows.filter(r => r.amountWei).reduce((a,b)=> a + (b.amountWei || BigInt(0)), BigInt(0)), [rows]);
 
   return (
     <div className="space-y-4">
