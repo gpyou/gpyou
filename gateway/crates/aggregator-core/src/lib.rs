@@ -3,6 +3,7 @@ pub mod quarantine;
 pub mod storage;
 pub mod chain;
 pub mod signing;
+pub mod verify;
 #[cfg(feature = "db")] pub mod db;
 #[cfg(feature = "db")] pub mod io;
 
@@ -278,4 +279,3 @@ mod tests {
         assert!(!br.quarantine.is_empty());
     }
 }
-
