@@ -10,6 +10,10 @@ pub enum ApiError {
     #[allow(dead_code)]
     #[error("forbidden")]
     Forbidden,
+    #[error("bad request: {0}")]
+    BadRequest(String),
+    #[error("not found: {0}")]
+    NotFound(String),
     #[error(transparent)]
     Anyhow(#[from] anyhow::Error),
 }
@@ -22,11 +26,12 @@ impl IntoResponse for ApiError {
         let status = match self {
             ApiError::Unauthorized => StatusCode::UNAUTHORIZED,
             ApiError::Forbidden => StatusCode::FORBIDDEN,
+            ApiError::BadRequest(_) => StatusCode::BAD_REQUEST,
+            ApiError::NotFound(_) => StatusCode::NOT_FOUND,
             ApiError::Anyhow(_) => StatusCode::INTERNAL_SERVER_ERROR,
         };
         let body = Json(ErrorBody { error: self.to_string() });
         (status, body).into_response()
     }
 }
-
 

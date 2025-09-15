@@ -24,6 +24,7 @@ pub mod stripe_webhook;
 pub mod studio;
 pub mod usage;
 pub mod well_known;
+pub mod providers_onboard;
 
 #[derive(Clone)]
 pub struct AppState {
@@ -145,6 +146,54 @@ pub fn routes() -> Router<AppState> {
         .route(
             "/v1/studio/leases/{lease_id}/complete",
             post(providers::lease_complete),
+        )
+        // Provider Onboarding (KYC-lite)
+        .route("/v1/providers/onboard/start", post(providers_onboard::start))
+        .route(
+            "/v1/providers/onboard/verify-email",
+            post(providers_onboard::verify_email),
+        )
+        .route(
+            "/v1/providers/onboard/verify-phone",
+            post(providers_onboard::verify_phone),
+        )
+        .route(
+            "/v1/providers/onboard/wallet",
+            post(providers_onboard::set_wallet),
+        )
+        .route(
+            "/v1/providers/onboard/benchmark/init",
+            post(providers_onboard::bench_init),
+        )
+        .route(
+            "/v1/providers/onboard/benchmark/submit",
+            post(providers_onboard::bench_submit),
+        )
+        .route("/v1/providers/onboard/me", get(providers_onboard::me))
+        // Admin: provider onboarding moderation
+        .route(
+            "/v1/admin/providers",
+            get(providers_onboard::admin_list_providers),
+        )
+        .route(
+            "/v1/admin/providers/{id}",
+            get(providers_onboard::admin_get_provider),
+        )
+        .route(
+            "/v1/admin/providers/{id}/approve",
+            post(providers_onboard::admin_approve),
+        )
+        .route(
+            "/v1/admin/providers/{id}/suspend",
+            post(providers_onboard::admin_suspend),
+        )
+        .route(
+            "/v1/admin/providers/{id}/set-wallet",
+            post(providers_onboard::admin_set_wallet),
+        )
+        .route(
+            "/v1/admin/providers/{id}/set-provider-id",
+            post(providers_onboard::admin_set_provider_id),
         )
         // Provider pricing & quotes
         .route(
