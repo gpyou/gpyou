@@ -9,6 +9,7 @@ import type { EpochRow } from "@/lib/claims/types";
 import { MERKLE_PAYOUTS_ABI } from "@/lib/claims/abi";
 import { CHAIN_ID } from "@/env";
 import { chainName, expectedChainName } from "@/lib/claims/net";
+import { explorerAddressUrl, explorerTokenUrl } from "@/lib/claims/explorer";
 
 async function fetchEpochsRegistry(): Promise<(string|number)[]> {
   try {
@@ -29,6 +30,7 @@ export default function ProviderEarningsPage() {
   const [err, setErr] = useState<string | null>(null);
   const [decimals, setDecimals] = useState<number>(18);
   const [symbol, setSymbol] = useState<string>("GPY");
+  const [tokenAddr, setTokenAddr] = useState<`0x${string}` | null>(null);
   const [manualEpoch, setManualEpoch] = useState<string>("");
 
   const connect = useCallback(async () => {
@@ -41,7 +43,7 @@ export default function ProviderEarningsPage() {
   }, []);
 
   useEffect(()=>{(async ()=>{
-    try { const meta = await getTokenMeta(); setDecimals(meta.decimals); setSymbol(meta.symbol);} catch {}
+    try { const meta = await getTokenMeta(); setDecimals(meta.decimals); setSymbol(meta.symbol); setTokenAddr(meta.address as `0x${string}`);} catch {}
   })()},[]);
 
   useEffect(()=>{(async ()=>{
@@ -147,6 +149,27 @@ export default function ProviderEarningsPage() {
                     : `Wrong network: ${chainName(chainId)}`
                   : `Network: ${expectedChainName()}`}
               </span>
+              {/* Explorer badges */}
+              <a
+                href={explorerAddressUrl(getContractAddress(), CHAIN_ID)}
+                target="_blank"
+                rel="noreferrer"
+                className="hidden sm:inline-block rounded-full border border-neutral-800 bg-neutral-900/40 px-2.5 py-1 text-xs text-neutral-200 hover:bg-neutral-800"
+                title="View MerklePayouts on explorer"
+              >
+                Payouts ↗
+              </a>
+              {tokenAddr && (
+                <a
+                  href={explorerTokenUrl(tokenAddr, CHAIN_ID)}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="hidden sm:inline-block rounded-full border border-neutral-800 bg-neutral-900/40 px-2.5 py-1 text-xs text-neutral-200 hover:bg-neutral-800"
+                  title={`View ${symbol} token on explorer`}
+                >
+                  {symbol} ↗
+                </a>
+              )}
               {account ? (
                 <div className="rounded-xl border border-neutral-800/70 bg-neutral-900/40 px-3 py-2 text-sm font-mono">{account}</div>
               ) : (
@@ -166,7 +189,7 @@ export default function ProviderEarningsPage() {
           {loading && <div className="rounded-2xl border border-neutral-800 bg-neutral-900/40 p-4 text-sm text-neutral-300">Loading epochs…</div>}
 
           {account && rows.length > 0 && (
-            <ClaimTable rows={rows} account={account} decimals={decimals} tokenSymbol={symbol} onClaim={onClaim} />
+            <ClaimTable rows={rows} account={account} decimals={decimals} tokenSymbol={symbol} onClaim={onClaim} chainId={chainId} />
           )}
 
           {!account && (

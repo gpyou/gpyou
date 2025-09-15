@@ -4,6 +4,8 @@ import type { Address, Hex } from "viem";
 import { formatAmount } from "@/lib/claims/format";
 import { leafHash, verifyProof } from "@/lib/claims/merkle";
 import ClaimDialog from "./ClaimDialog";
+import { explorerTxUrl } from "@/lib/claims/explorer";
+import { CHAIN_ID } from "@/env";
 
 export interface ClaimRowProps {
   rows: Array<{
@@ -20,12 +22,14 @@ export interface ClaimRowProps {
   decimals: number;
   tokenSymbol: string;
   onClaim: (epochId: bigint, amountWei: bigint, proof: Hex[], to?: Address) => Promise<`0x${string}`>;
+  chainId?: number | null;
 }
 
-export default function ClaimTable({ rows, account, decimals, tokenSymbol, onClaim }: ClaimRowProps) {
+export default function ClaimTable({ rows, account, decimals, tokenSymbol, onClaim, chainId }: ClaimRowProps) {
   const [dialog, setDialog] = useState<null | { epochId: bigint; amountWei: bigint; proof: Hex[]; root: Hex }>(null);
   const [busyEpoch, setBusyEpoch] = useState<bigint | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [txHash, setTxHash] = useState<`0x${string}` | null>(null);
 
   const totalClaimable = useMemo(() => rows.filter(r => r.status === "Claimable" && r.amountWei).reduce((a,b)=> a + (b.amountWei || 0n), 0n), [rows]);
   const totalLifetime = useMemo(() => rows.filter(r => r.amountWei).reduce((a,b)=> a + (b.amountWei || 0n), 0n), [rows]);
@@ -37,7 +41,24 @@ export default function ClaimTable({ rows, account, decimals, tokenSymbol, onCla
         <div className="rounded-2xl border border-neutral-800 bg-neutral-900/40 p-4"><div className="text-sm text-neutral-400">Claimable Now</div><div className="mt-1 text-xl font-semibold">{formatAmount(totalClaimable, decimals)} {tokenSymbol}</div></div>
         <div className="rounded-2xl border border-neutral-800 bg-neutral-900/40 p-4"><div className="text-sm text-neutral-400">Connected</div><div className="mt-1 font-mono text-sm">{account}</div></div>
       </div>
-      {notice && <div className="rounded-2xl border border-yellow-800 bg-yellow-900/30 p-3 text-yellow-200">{notice}</div>}
+      {notice && (
+        <div className="rounded-2xl border border-yellow-800 bg-yellow-900/30 p-3 text-yellow-200">
+          {notice}
+          {txHash ? (
+            <>
+              {" "}
+              <a
+                href={explorerTxUrl(txHash, chainId ?? CHAIN_ID)}
+                target="_blank"
+                rel="noreferrer"
+                className="underline underline-offset-4 hover:text-yellow-100"
+              >
+                View on explorer ↗
+              </a>
+            </>
+          ) : null}
+        </div>
+      )}
       <div className="overflow-hidden rounded-2xl border border-neutral-800">
         <div className="sticky top-0 grid grid-cols-12 gap-2 border-b border-neutral-800 bg-neutral-900/40 px-3 py-2 text-xs uppercase text-neutral-400">
           <div className="col-span-2">Epoch</div>
@@ -67,9 +88,11 @@ export default function ClaimTable({ rows, account, decimals, tokenSymbol, onCla
                     setNotice(null);
                     try {
                       const tx = await onClaim(r.epochId, r.amountWei, r.proof);
-                      setNotice(`Claim sent: ${tx}`);
+                      setTxHash(tx);
+                      setNotice(`Claim sent:`);
                     } catch (e:any) {
                       setNotice(e?.message || String(e));
+                      setTxHash(null);
                     } finally { setBusyEpoch(null);} }}>Claim</button>
                 </div>
               </div>
@@ -92,10 +115,12 @@ export default function ClaimTable({ rows, account, decimals, tokenSymbol, onCla
           onConfirm={async (to)=>{
             try {
               const tx = await onClaim(dialog.epochId, dialog.amountWei, dialog.proof, to);
-              setNotice(`Claim sent: ${tx}`);
+              setTxHash(tx);
+              setNotice(`Claim sent:`);
               setDialog(null);
             } catch(e:any){
               setNotice(e?.message || String(e));
+              setTxHash(null);
             }
           }}
         />

@@ -9,6 +9,8 @@ import Link from "next/link";
 import Breadcrumbs from "@/app/components/Breadcrumbs";
 import { CHAIN_ID } from "@/env";
 import { chainName, expectedChainName } from "@/lib/claims/net";
+import { explorerAddressUrl, explorerTokenUrl } from "@/lib/claims/explorer";
+import { getContractAddress } from "@/lib/claims/client";
 
 export default function EpochDetailPage() {
   const params = useParams<{ epochId: string }>();
@@ -16,12 +18,13 @@ export default function EpochDetailPage() {
   const [account, setAccount] = useState<Address | null>(null);
   const [decimals, setDecimals] = useState(18);
   const [symbol, setSymbol] = useState("GPY");
+  const [tokenAddr, setTokenAddr] = useState<`0x${string}` | null>(null);
   const [state, setState] = useState<any>(null);
   const [err, setErr] = useState<string | null>(null);
   const [chainId, setChainId] = useState<number | null>(null);
 
   useEffect(()=>{(async()=>{ try{ const wc = await getWalletClient(); if (!wc) return; const [acc] = await wc.requestAccounts(); const cid = await wc.getChainId(); setAccount(acc); setChainId(cid);} catch{}})()},[]);
-  useEffect(()=>{(async()=>{ try { const meta = await getTokenMeta(); setDecimals(meta.decimals); setSymbol(meta.symbol);} catch{}})()},[]);
+  useEffect(()=>{(async()=>{ try { const meta = await getTokenMeta(); setDecimals(meta.decimals); setSymbol(meta.symbol); setTokenAddr(meta.address as `0x${string}`);} catch{}})()},[]);
   useEffect(()=>{(async()=>{
     try {
       const on = await getEpochOnchain(epochId);
@@ -50,6 +53,27 @@ export default function EpochDetailPage() {
               <Link href="/providers/earnings" className="text-sm text-neutral-400 hover:text-neutral-200">← Back to Earnings</Link>
               <h1 className="mt-2 text-3xl font-semibold tracking-tight">Epoch {String(epochId)}</h1>
             </div>
+            <div className="flex items-center gap-2">
+            <a
+              href={explorerAddressUrl(getContractAddress(), CHAIN_ID)}
+              target="_blank"
+              rel="noreferrer"
+              className="hidden sm:inline-block rounded-full border border-neutral-800 bg-neutral-900/40 px-2.5 py-1 text-xs text-neutral-200 hover:bg-neutral-800"
+              title="View MerklePayouts on explorer"
+            >
+              Payouts ↗
+            </a>
+            {tokenAddr && (
+              <a
+                href={explorerTokenUrl(tokenAddr, CHAIN_ID)}
+                target="_blank"
+                rel="noreferrer"
+                className="hidden sm:inline-block rounded-full border border-neutral-800 bg-neutral-900/40 px-2.5 py-1 text-xs text-neutral-200 hover:bg-neutral-800"
+                title={`View ${symbol} token on explorer`}
+              >
+                {symbol} ↗
+              </a>
+            )}
             <span
               className={[
                 "rounded-full border px-2.5 py-1 text-xs",
@@ -65,6 +89,7 @@ export default function EpochDetailPage() {
                   : `Wrong network: ${chainName(chainId)}`
                 : `Network: ${expectedChainName()}`}
             </span>
+            </div>
           </div>
           {err && <div className="mt-4 rounded-2xl border border-red-800 bg-red-900/30 p-3 text-red-200">{err}</div>}
           {state && (
