@@ -1,0 +1,48 @@
+[package]
+name = "gpy-aggregator"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+name = "aggregator"
+path = "src/lib.rs"
+
+[[bin]]
+name = "gpy-agg"
+path = "src/bin/gpy-agg.rs"
+
+[dependencies]
+anyhow = { workspace = true }
+clap = { workspace = true, features = ["derive"] }
+chrono = { workspace = true }
+dotenvy = { workspace = true }
+hex = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "fs", "io-util"] }
+tracing = { workspace = true }
+sha2 = { workspace = true }
+bytes = { workspace = true }
+futures = "0.3"
+glob = "0.3"
+rand = { workspace = true }
+
+# ethers
+ethers-core = { workspace = true }
+ethers-signers = { workspace = true }
+ethers-providers = "2"
+ethers-contract = "2"
+ethers-middleware = "2"
+
+# storage
+reqwest = { workspace = true }
+
+# dir walking
+walkdir = "2"
+toml = "0.8"
+
+[dev-dependencies]
+tempfile = "3"
+rand = { workspace = true }

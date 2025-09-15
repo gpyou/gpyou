@@ -1,0 +1,28 @@
+# Aggregator configuration
+
+[chain]
+rpc_url = "https://arb-sepolia.g.alchemy.com/v2/your-key"
+chain_id = 421614
+
+[contracts]
+merkle_payouts_addr = "0x0000000000000000000000000000000000000000"
+
+[wallet]
+# submitter_key = "0x..."  # or set ETH_PRIVATE_KEY in env
+
+[storage]
+kind = "s3"
+bucket = "gpynet-epochs"
+region = "us-east-1"
+base_url = "https://gpynet-epochs.s3.us-east-1.amazonaws.com"
+prefix = "artifacts"
+
+[policy]
+rounding = "floor"
+min_payout_wei = "100000000000000" # 0.0001 ETH
+max_zscore = 5.0
+max_receipt_age_days = 30
+
+[inputs]
+receipts_glob = "data/receipts/*/*.jsonl"
+

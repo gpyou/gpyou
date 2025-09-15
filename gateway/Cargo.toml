@@ -3,6 +3,7 @@ members = [
   "crates/api-gateway",
   "crates/pricing",
   "crates/epoch-aggregator",
+  "tools/aggregator",
 ]
 resolver = "2"
 
