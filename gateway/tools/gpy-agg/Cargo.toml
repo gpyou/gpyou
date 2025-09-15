@@ -1,0 +1,23 @@
+[package]
+name = "gpy-agg"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[[bin]]
+name = "gpy-agg"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = { workspace = true }
+clap = { workspace = true, features = ["derive"] }
+chrono = { workspace = true }
+dotenvy = { workspace = true }
+hex = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
+tracing = { workspace = true }
+sha2 = { workspace = true }
+aggregator-core = { path = "../../crates/aggregator-core" }
+ethers-core = { workspace = true }

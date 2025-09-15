@@ -2,7 +2,6 @@ use ethers_core::types::{Address, U256};
 use ethers_core::utils::keccak256;
 
 pub fn hash_leaf(account: Address, amount: U256) -> [u8; 32] {
-    // abi.encodePacked(address, uint256)
     let mut buf = Vec::with_capacity(52);
     buf.extend_from_slice(account.as_bytes());
     let mut amt_be = [0u8; 32];
@@ -38,7 +37,6 @@ pub fn build_proof(leaves: &[[u8; 32]], index: usize) -> Vec<[u8; 32]> {
     while level.len() > 1 {
         let sib = if idx % 2 == 0 { idx + 1 } else { idx - 1 };
         if sib < level.len() { proof.push(level[sib]); }
-        // ascend
         let mut next = Vec::with_capacity((level.len()+1)/2);
         for pair in level.chunks(2) {
             let h = if pair.len() == 2 {
@@ -90,9 +88,8 @@ mod tests {
         let mut leaves = vec![l1, l2, l3];
         leaves.sort();
         let root = build_merkle(&leaves);
-        // manual
-        let n12 = keccak256([leaves[0], leaves[1]].concat());
-        let expected = keccak256([n12, leaves[2]].concat());
+        let n12 = ethers_core::utils::keccak256([leaves[0], leaves[1]].concat());
+        let expected = ethers_core::utils::keccak256([n12, leaves[2]].concat());
         assert_eq!(root, expected);
         let p0 = build_proof(&leaves, 0);
         assert!(verify_proof(leaves[0], &p0, 0, leaves.len(), root));
