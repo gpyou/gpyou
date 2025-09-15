@@ -33,13 +33,13 @@ export default function ClaimTable({ rows, account, decimals, tokenSymbol, onCla
   return (
     <div className="space-y-4">
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-        <div className="rounded-xl border border-neutral-800 bg-neutral-950 p-4"><div className="text-neutral-400 text-sm">Total Lifetime</div><div className="mt-1 text-xl font-semibold">{formatAmount(totalLifetime, decimals)} {tokenSymbol}</div></div>
-        <div className="rounded-xl border border-neutral-800 bg-neutral-950 p-4"><div className="text-neutral-400 text-sm">Claimable Now</div><div className="mt-1 text-xl font-semibold">{formatAmount(totalClaimable, decimals)} {tokenSymbol}</div></div>
-        <div className="rounded-xl border border-neutral-800 bg-neutral-950 p-4"><div className="text-neutral-400 text-sm">Connected</div><div className="mt-1 font-mono text-sm">{account}</div></div>
+        <div className="rounded-2xl border border-neutral-800 bg-neutral-900/40 p-4"><div className="text-sm text-neutral-400">Total Lifetime</div><div className="mt-1 text-xl font-semibold">{formatAmount(totalLifetime, decimals)} {tokenSymbol}</div></div>
+        <div className="rounded-2xl border border-neutral-800 bg-neutral-900/40 p-4"><div className="text-sm text-neutral-400">Claimable Now</div><div className="mt-1 text-xl font-semibold">{formatAmount(totalClaimable, decimals)} {tokenSymbol}</div></div>
+        <div className="rounded-2xl border border-neutral-800 bg-neutral-900/40 p-4"><div className="text-sm text-neutral-400">Connected</div><div className="mt-1 font-mono text-sm">{account}</div></div>
       </div>
-      {notice && <div className="rounded-md border border-yellow-800 bg-yellow-950/30 p-3 text-yellow-200">{notice}</div>}
-      <div className="rounded-xl border border-neutral-800">
-        <div className="sticky top-0 grid grid-cols-12 gap-2 border-b border-neutral-800 bg-neutral-950 px-3 py-2 text-xs uppercase text-neutral-400">
+      {notice && <div className="rounded-2xl border border-yellow-800 bg-yellow-900/30 p-3 text-yellow-200">{notice}</div>}
+      <div className="overflow-hidden rounded-2xl border border-neutral-800">
+        <div className="sticky top-0 grid grid-cols-12 gap-2 border-b border-neutral-800 bg-neutral-900/40 px-3 py-2 text-xs uppercase text-neutral-400">
           <div className="col-span-2">Epoch</div>
           <div className="col-span-3">Submitted (UTC)</div>
           <div className="col-span-3">Amount</div>
@@ -60,8 +60,8 @@ export default function ClaimTable({ rows, account, decimals, tokenSymbol, onCla
                   <span className={{"Claimed":"text-green-400","Claimable":"text-emerald-400","No Entry":"text-neutral-400","Blocked":"text-red-400","Manifest Unavailable":"text-yellow-400"}[r.status]}>{r.status}{verified?" • verified":""}</span>
                 </div>
                 <div className="col-span-2 text-right">
-                  <button className="mr-2 rounded-md border border-neutral-700 px-3 py-1 text-xs hover:bg-neutral-900" onClick={()=> setDialog(r.amountWei && r.proof ? { epochId: r.epochId, amountWei: r.amountWei, proof: r.proof, root: r.merkleRoot } : null)}>View</button>
-                  <button disabled={!canClaim || busyEpoch === r.epochId} className="rounded-md bg-white/90 px-3 py-1 text-xs font-semibold text-neutral-900 hover:bg-white disabled:opacity-50" onClick={async ()=>{
+                  <button className="mr-2 rounded-xl border border-neutral-800 bg-neutral-900 px-3 py-1.5 text-xs font-medium text-neutral-100 hover:bg-neutral-800" onClick={()=> setDialog(r.amountWei && r.proof ? { epochId: r.epochId, amountWei: r.amountWei, proof: r.proof, root: r.merkleRoot } : null)}>View</button>
+                  <button disabled={!canClaim || busyEpoch === r.epochId} className="rounded-xl bg-[var(--c-copper)] px-3 py-1.5 text-xs font-semibold text-black hover:opacity-90 disabled:opacity-50" onClick={async ()=>{
                     if (!r.amountWei || !r.proof) return;
                     setBusyEpoch(r.epochId);
                     setNotice(null);
@@ -103,4 +103,3 @@ export default function ClaimTable({ rows, account, decimals, tokenSymbol, onCla
     </div>
   );
 }
-

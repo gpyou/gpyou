@@ -6,6 +6,9 @@ import { getWalletClient, getTokenMeta } from "@/lib/claims/client";
 import { getEpochOnchain, getManifestFromUri, getAccountProof, isClaimed } from "@/lib/claims/fetchers";
 import { leafHash, verifyProof } from "@/lib/claims/merkle";
 import Link from "next/link";
+import Breadcrumbs from "@/app/components/Breadcrumbs";
+import { CHAIN_ID } from "@/env";
+import { chainName, expectedChainName } from "@/lib/claims/net";
 
 export default function EpochDetailPage() {
   const params = useParams<{ epochId: string }>();
@@ -15,8 +18,9 @@ export default function EpochDetailPage() {
   const [symbol, setSymbol] = useState("GPY");
   const [state, setState] = useState<any>(null);
   const [err, setErr] = useState<string | null>(null);
+  const [chainId, setChainId] = useState<number | null>(null);
 
-  useEffect(()=>{(async()=>{ try{ const wc = await getWalletClient(); if (!wc) return; const [acc] = await wc.requestAccounts(); setAccount(acc);} catch{}})()},[]);
+  useEffect(()=>{(async()=>{ try{ const wc = await getWalletClient(); if (!wc) return; const [acc] = await wc.requestAccounts(); const cid = await wc.getChainId(); setAccount(acc); setChainId(cid);} catch{}})()},[]);
   useEffect(()=>{(async()=>{ try { const meta = await getTokenMeta(); setDecimals(meta.decimals); setSymbol(meta.symbol);} catch{}})()},[]);
   useEffect(()=>{(async()=>{
     try {
@@ -37,29 +41,57 @@ export default function EpochDetailPage() {
   })()}, [account, epochId]);
 
   return (
-    <div className="mx-auto max-w-3xl px-4 py-10 text-neutral-100">
-      <Link href="/providers/earnings" className="text-sm text-neutral-400 hover:text-neutral-200">← Back to Earnings</Link>
-      <h1 className="mt-2 text-xl font-bold">Epoch {String(epochId)}</h1>
-      {err && <div className="mt-4 rounded-md border border-red-800 bg-red-950/40 p-3 text-red-200">{err}</div>}
-      {state && (
-        <div className="mt-4 space-y-3 text-sm">
-          <div className="rounded-xl border border-neutral-800 bg-neutral-950 p-4">
-            <div>Merkle root</div>
-            <div className="font-mono text-xs text-neutral-300 break-all">{state.on.merkleRoot}</div>
+    <main className="min-h-screen bg-[var(--c-carbon)] text-neutral-100">
+      <Breadcrumbs baseHref="/providers" baseLabel="Providers" />
+      <section className="px-6 pt-8">
+        <div className="mx-auto max-w-6xl">
+          <div className="flex items-center justify-between gap-3">
+            <div>
+              <Link href="/providers/earnings" className="text-sm text-neutral-400 hover:text-neutral-200">← Back to Earnings</Link>
+              <h1 className="mt-2 text-3xl font-semibold tracking-tight">Epoch {String(epochId)}</h1>
+            </div>
+            <span
+              className={[
+                "rounded-full border px-2.5 py-1 text-xs",
+                account && chainId && chainId !== CHAIN_ID
+                  ? "border-red-800 bg-red-900/30 text-red-200"
+                  : "border-neutral-800 bg-neutral-900/40 text-neutral-200",
+              ].join(" ")}
+              title={account && chainId && chainId !== CHAIN_ID ? `Connected: ${chainName(chainId)} • Expected: ${expectedChainName()}` : `Expected: ${expectedChainName()}`}
+            >
+              {account && chainId
+                ? chainId === CHAIN_ID
+                  ? `Network: ${expectedChainName()}`
+                  : `Wrong network: ${chainName(chainId)}`
+                : `Network: ${expectedChainName()}`}
+            </span>
           </div>
-          <div className="rounded-xl border border-neutral-800 bg-neutral-950 p-4">
-            <div>Manifest</div>
-            <div className="font-mono text-xs text-neutral-300 break-all">{state.on.manifestUri}</div>
-          </div>
-          <div className="rounded-xl border border-neutral-800 bg-neutral-950 p-4">
-            <div>Your allocation</div>
-            <div className="font-mono text-sm">{state.amountWei ? `${(Number(state.amountWei) / 10**decimals).toLocaleString()} ${symbol}` : "No Entry"}</div>
-            <div className="text-neutral-400">Proof items: {state.proof?.length || 0} • {state.verified? "Verified" : "Unverified"}</div>
-            <div className="text-neutral-400">Claimed: {state.claimed? "Yes" : "No"}</div>
-          </div>
+          {err && <div className="mt-4 rounded-2xl border border-red-800 bg-red-900/30 p-3 text-red-200">{err}</div>}
+          {state && (
+            <div className="mt-4 grid grid-cols-1 gap-4 md:grid-cols-2">
+              <div className="rounded-2xl border border-neutral-800 bg-neutral-900/40 p-4">
+                <div className="text-sm text-neutral-300">Merkle root</div>
+                <div className="break-all font-mono text-xs text-neutral-300">{state.on.merkleRoot}</div>
+              </div>
+              <div className="rounded-2xl border border-neutral-800 bg-neutral-900/40 p-4">
+                <div className="text-sm text-neutral-300">Manifest</div>
+                <div className="break-all font-mono text-xs text-neutral-300">{state.on.manifestUri}</div>
+              </div>
+              <div className="rounded-2xl border border-neutral-800 bg-neutral-900/40 p-4 md:col-span-2">
+                <div className="text-sm text-neutral-300">Your allocation</div>
+                <div className="font-mono text-sm">
+                  {state.amountWei ? `${(Number(state.amountWei) / 10**decimals).toLocaleString()} ${symbol}` : "No Entry"}
+                </div>
+                <div className="text-neutral-400">Proof items: {state.proof?.length || 0} • {state.verified? "Verified" : "Unverified"}</div>
+                <div className="text-neutral-400">Claimed: {state.claimed? "Yes" : "No"}</div>
+              </div>
+            </div>
+          )}
         </div>
-      )}
-    </div>
+      </section>
+      <section className="px-6 pb-16">
+        <div className="mx-auto max-w-6xl text-xs text-neutral-400">Local verification must succeed before any claims are allowed.</div>
+      </section>
+    </main>
   );
 }
-

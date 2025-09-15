@@ -78,6 +78,7 @@ export default function SiteHeader() {
     href: "/providers",
     items: [
       { href: "/provider", label: "Provider Console" },
+      { href: "/providers/earnings", label: "Earnings & Claims" },
       { href: "/providers/join", label: "Join (how to start)" },
       { href: "/providers/earnings-calculator", label: "Earnings calculator" },
       { href: "/providers/download", label: "Download" },

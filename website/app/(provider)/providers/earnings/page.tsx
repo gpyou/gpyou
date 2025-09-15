@@ -7,6 +7,8 @@ import { leafHash, verifyProof } from "@/lib/claims/merkle";
 import ClaimTable from "@/components/providers/ClaimTable";
 import type { EpochRow } from "@/lib/claims/types";
 import { MERKLE_PAYOUTS_ABI } from "@/lib/claims/abi";
+import { CHAIN_ID } from "@/env";
+import { chainName, expectedChainName } from "@/lib/claims/net";
 
 async function fetchEpochsRegistry(): Promise<(string|number)[]> {
   try {
@@ -15,6 +17,8 @@ async function fetchEpochsRegistry(): Promise<(string|number)[]> {
     return (await res.json()) as (string|number)[];
   } catch { return []; }
 }
+
+import Breadcrumbs from "@/app/components/Breadcrumbs";
 
 export default function ProviderEarningsPage() {
   const [account, setAccount] = useState<Address| null>(null);
@@ -116,39 +120,66 @@ export default function ProviderEarningsPage() {
   }, [manualEpoch, epochs]);
 
   return (
-    <div className="mx-auto max-w-6xl px-4 py-10 text-neutral-100">
-      <div className="mb-6 flex items-center justify-between">
-        <div>
-          <h1 className="text-2xl font-bold">Earnings & Claims</h1>
-          <div className="mt-1 text-sm text-neutral-400">Claim weekly Merkle distributions safely.</div>
-        </div>
-        <div>
-          {account ? (
-            <div className="rounded-md border border-neutral-800 bg-neutral-950 px-3 py-2 text-sm font-mono">{account}</div>
-          ) : (
-            <button onClick={connect} className="rounded-md bg-white/90 px-4 py-2 text-sm font-semibold text-neutral-900 hover:bg-white">Connect Wallet</button>
+    <main className="min-h-screen bg-[var(--c-carbon)] text-neutral-100">
+      <Breadcrumbs baseHref="/providers" baseLabel="Providers" />
+
+      <section className="px-6 pt-8">
+        <div className="mx-auto max-w-6xl">
+          <div className="mb-6 flex items-center justify-between">
+            <div>
+              <h1 className="text-3xl font-semibold tracking-tight">Earnings & Claims</h1>
+              <div className="mt-1 text-sm text-neutral-300">Claim weekly Merkle distributions with local verification.</div>
+            </div>
+            <div className="flex items-center gap-3">
+              {/* Network badge */}
+              <span
+                className={[
+                  "rounded-full border px-2.5 py-1 text-xs",
+                  account && chainId && chainId !== CHAIN_ID
+                    ? "border-red-800 bg-red-900/30 text-red-200"
+                    : "border-neutral-800 bg-neutral-900/40 text-neutral-200",
+                ].join(" ")}
+                title={account && chainId && chainId !== CHAIN_ID ? `Connected: ${chainName(chainId)} • Expected: ${expectedChainName()}` : `Expected: ${expectedChainName()}`}
+              >
+                {account && chainId
+                  ? chainId === CHAIN_ID
+                    ? `Network: ${expectedChainName()}`
+                    : `Wrong network: ${chainName(chainId)}`
+                  : `Network: ${expectedChainName()}`}
+              </span>
+              {account ? (
+                <div className="rounded-xl border border-neutral-800/70 bg-neutral-900/40 px-3 py-2 text-sm font-mono">{account}</div>
+              ) : (
+                <button onClick={connect} className="rounded-xl bg-[var(--c-copper)] px-4 py-2 text-sm font-semibold text-black hover:opacity-90">Connect Wallet</button>
+              )}
+            </div>
+          </div>
+
+          {account && (
+            <div className="mb-4 flex items-center gap-3">
+              <input className="w-56 rounded-xl border border-neutral-800 bg-neutral-900/40 px-3 py-2 text-sm font-mono outline-none placeholder:text-neutral-500 focus:border-neutral-600" placeholder="Add epoch id (e.g. 2025_37)" value={manualEpoch} onChange={(e)=>setManualEpoch(e.target.value)} />
+              <button onClick={addEpoch} className="rounded-xl border border-neutral-800 bg-neutral-900 px-3 py-2 text-sm font-semibold text-neutral-100 hover:bg-neutral-800">Add Epoch</button>
+            </div>
+          )}
+
+          {err && <div className="mb-4 rounded-2xl border border-red-800 bg-red-900/30 p-3 text-red-200">{err}</div>}
+          {loading && <div className="rounded-2xl border border-neutral-800 bg-neutral-900/40 p-4 text-sm text-neutral-300">Loading epochs…</div>}
+
+          {account && rows.length > 0 && (
+            <ClaimTable rows={rows} account={account} decimals={decimals} tokenSymbol={symbol} onClaim={onClaim} />
+          )}
+
+          {!account && (
+            <div className="rounded-2xl border border-neutral-800 bg-neutral-900/40 p-6 text-neutral-300">Connect your wallet to see claimable epochs.</div>
           )}
         </div>
-      </div>
+      </section>
 
-      {account && (
-        <div className="mb-4 flex items-center gap-3">
-          <input className="w-48 rounded-md border border-neutral-800 bg-neutral-950 px-3 py-2 text-sm font-mono outline-none focus:border-neutral-600" placeholder="Add epoch id" value={manualEpoch} onChange={(e)=>setManualEpoch(e.target.value)} />
-          <button onClick={addEpoch} className="rounded-md border border-neutral-700 px-3 py-2 text-sm hover:bg-neutral-900">Add Epoch</button>
+      <section className="px-6 pb-16">
+        <div className="mx-auto max-w-6xl text-xs text-neutral-400">
+          Safety first: claims are enabled only after local proof verification and not previously claimed.
         </div>
-      )}
-
-      {err && <div className="mb-4 rounded-md border border-red-800 bg-red-950/40 p-3 text-red-200">{err}</div>}
-      {loading && <div className="rounded-md border border-neutral-800 bg-neutral-950 p-4 text-sm text-neutral-300">Loading epochs…</div>}
-
-      {account && rows.length > 0 && (
-        <ClaimTable rows={rows} account={account} decimals={decimals} tokenSymbol={symbol} onClaim={onClaim} />
-      )}
-
-      {!account && (
-        <div className="rounded-xl border border-neutral-800 bg-neutral-950 p-6 text-neutral-300">Connect your wallet to see claimable epochs.</div>
-      )}
-    </div>
+      </section>
+    </main>
   );
 }
-
