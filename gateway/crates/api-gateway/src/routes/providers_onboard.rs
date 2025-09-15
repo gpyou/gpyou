@@ -61,6 +61,13 @@ fn verify_ed25519_sig(pubkey_hex: &str, msg: &[u8], sig_hex: &str) -> bool {
     false
 }
 
+async fn rl_bump(redis: &crate::redis::RedisPool, key: &str, window_secs: usize, max: i64) -> anyhow::Result<bool> {
+    let mut conn = redis.get().await?;
+    let n: i64 = conn.incr(key, 1).await?;
+    if n == 1 { let _: () = conn.expire(key, window_secs as i64).await?; }
+    Ok(n <= max)
+}
+
 async fn get_jwt_keys(state: &AppState) -> Result<(EncodingKey, DecodingKey, String), ApiError> {
     // Use active HMAC key for HS256 JWTs
     let kid = state.cfg.hmac_active_kid.clone();
@@ -133,6 +140,13 @@ pub async fn start(State(state): State<AppState>, Json(req): Json<StartReq>) -> 
     if !is_e164(&req.phone_e164) { return Err(ApiError::BadRequest("invalid phone".into())); }
     let phone = req.phone_e164.trim();
 
+    // Rate limit: per email and phone (window 10m)
+    let allow_email = rl_bump(&state.redis, &format!("onb:rl:email:{}", email), 600, 5).await.map_err(|e| ApiError::Anyhow(e.into()))?;
+    let allow_phone = rl_bump(&state.redis, &format!("onb:rl:phone:{}", phone), 600, 5).await.map_err(|e| ApiError::Anyhow(e.into()))?;
+    if !(allow_email && allow_phone) {
+        return Err(ApiError::TooMany("verification start rate limited".into()));
+    }
+
     // Upsert provider by email OR phone
     let row = sqlx::query(
         r#"
@@ -186,6 +200,9 @@ pub struct VerifyResp { pub ok: bool, pub onboarding_token: Option<String> }
 
 pub async fn verify_email(State(state): State<AppState>, Json(req): Json<VerifyEmailReq>) -> Result<Json<VerifyResp>, ApiError> {
     let email = normalize_email(&req.email);
+    // Rate limit per email (window 10m)
+    let allow = rl_bump(&state.redis, &format!("onb:rl:verify_email:{}", email), 600, 15).await.map_err(|e| ApiError::Anyhow(e.into()))?;
+    if !allow { return Err(ApiError::TooMany("verify email rate limited".into())); }
     let row = sqlx::query("SELECT id FROM providers WHERE email=$1")
         .bind(&email)
         .fetch_optional(&state.db)
@@ -214,6 +231,9 @@ pub async fn verify_email(State(state): State<AppState>, Json(req): Json<VerifyE
 pub struct VerifyPhoneReq { pub phone_e164: String, pub code: String }
 pub async fn verify_phone(State(state): State<AppState>, Json(req): Json<VerifyPhoneReq>) -> Result<Json<VerifyResp>, ApiError> {
     if !is_e164(&req.phone_e164) { return Err(ApiError::BadRequest("invalid phone".into())); }
+    // Rate limit per phone (window 10m)
+    let allow = rl_bump(&state.redis, &format!("onb:rl:verify_phone:{}", req.phone_e164.trim()), 600, 15).await.map_err(|e| ApiError::Anyhow(e.into()))?;
+    if !allow { return Err(ApiError::TooMany("verify phone rate limited".into())); }
     let row = sqlx::query("SELECT id FROM providers WHERE phone_e164=$1")
         .bind(req.phone_e164.trim())
         .fetch_optional(&state.db)

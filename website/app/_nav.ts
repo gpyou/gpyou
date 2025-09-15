@@ -63,7 +63,7 @@ export const PRIMARY_NAV: NavItem[] = [
     href: "/providers",
     audience: "provider",
     children: [
-      { label: "Provider Console", href: "/provider" },
+      { label: "Dashboard", href: "/providers/dashboard" },
       { label: "Overview", href: "/providers" },
       { label: "Join", href: "/providers/join" },
       { label: "Earnings calculator", href: "/providers/earnings-calculator" },

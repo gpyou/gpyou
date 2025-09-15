@@ -35,12 +35,12 @@ export default function ProvidersJoinPage() {
   async function verifyEmail() {
     const r = await fetchJson<VerifyResp>("/v1/providers/onboard/verify-email", { base: GATEWAY_BASE, body: { email, code: codeEmail } });
     if (!r.ok) { alert("Invalid code or expired (email)"); return; }
-    if (r.data?.onboarding_token) { setOnbToken(r.data.onboarding_token); setStep(2); }
+    if (r.data?.onboarding_token) { setOnbToken(r.data.onboarding_token); try { localStorage.setItem("provider.onboardToken", r.data.onboarding_token); } catch {} setStep(2); }
   }
   async function verifyPhone() {
     const r = await fetchJson<VerifyResp>("/v1/providers/onboard/verify-phone", { base: GATEWAY_BASE, body: { phone_e164: phone, code: codePhone } });
     if (!r.ok) { alert("Invalid code or expired (phone)"); return; }
-    if (r.data?.onboarding_token) { setOnbToken(r.data.onboarding_token); setStep(2); }
+    if (r.data?.onboarding_token) { setOnbToken(r.data.onboarding_token); try { localStorage.setItem("provider.onboardToken", r.data.onboarding_token); } catch {} setStep(2); }
   }
 
   // Step 2: wallet
@@ -140,11 +140,10 @@ export default function ProvidersJoinPage() {
             <h2 className="text-xl font-semibold">4. Under Review</h2>
             <p className="text-neutral-300">Thanks! Your submission is queued for a quick review. You’ll be approved once your contact is verified, wallet set, and benchmark accepted.</p>
             <div className="text-sm text-neutral-400">Benchmark accepted: {String(benchAccepted)} • score: {benchScore ?? "-"}</div>
-            <a href="/providers/earnings" className="inline-block rounded-lg border border-neutral-800 px-4 py-2 text-sm hover:bg-neutral-900/60">Go to Providers</a>
+            <a href="/providers/dashboard" className="inline-block rounded-lg border border-neutral-800 px-4 py-2 text-sm hover:bg-neutral-900/60">Go to Dashboard</a>
           </div>
         )}
       </section>
     </main>
   );
 }
-
