@@ -32,6 +32,7 @@ mod relay;
 mod ws;
 mod crypto;
 mod metrics;
+mod llm_queue;
 use crate::rate_limit::RateLimitLayer;
 
 use crate::routes::AppState;
@@ -103,6 +104,18 @@ async fn main() -> anyhow::Result<()> {
         tokio::spawn(async move {
             let _ = webhooks::run_dispatcher(st, c).await;
         });
+    }
+
+    // spawn LLM queue tasks: metrics + lease expiry
+    {
+        let st = app_state.clone();
+        let c = cancel.clone();
+        tokio::spawn(async move { llm_queue::run_llm_metrics(st, c).await; });
+    }
+    {
+        let st = app_state.clone();
+        let c = cancel.clone();
+        tokio::spawn(async move { llm_queue::expire_llm_leases(st, c).await; });
     }
 
     let listener = TcpListener::bind(addr).await?;

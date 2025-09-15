@@ -1,6 +1,6 @@
 use axum::response::{IntoResponse, Response};
 use once_cell::sync::Lazy;
-use prometheus::{Encoder, HistogramVec, IntCounterVec, TextEncoder};
+use prometheus::{Encoder, HistogramVec, IntCounterVec, IntGaugeVec, TextEncoder};
 
 pub static HEDGE_ATTEMPTS_TOTAL: Lazy<IntCounterVec> = Lazy::new(|| {
     prometheus::register_int_counter_vec!(
@@ -49,6 +49,54 @@ pub static TOKENS_PER_SEC: Lazy<HistogramVec> = Lazy::new(|| {
     .expect("register tokens_per_sec")
 });
 
+// LLM queue + job metrics
+pub static GPY_LLM_QUEUE_DEPTH: Lazy<IntGaugeVec> = Lazy::new(|| {
+    prometheus::register_int_gauge_vec!(
+        "gpy_llm_queue_depth",
+        "Pending LLM jobs depth",
+        &["region", "model"],
+    )
+    .expect("register gpy_llm_queue_depth")
+});
+
+pub static GPY_LLM_QUEUE_AGE_SECONDS: Lazy<HistogramVec> = Lazy::new(|| {
+    prometheus::register_histogram_vec!(
+        "gpy_llm_queue_age_seconds",
+        "Age of pending jobs (created_at → now)",
+        &["bucket"],
+        vec![0.5, 1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 60.0, 120.0, 300.0]
+    )
+    .expect("register gpy_llm_queue_age_seconds")
+});
+
+pub static GPY_LLM_JOBS_TOTAL: Lazy<IntCounterVec> = Lazy::new(|| {
+    prometheus::register_int_counter_vec!(
+        "gpy_llm_jobs_total",
+        "LLM jobs by final status",
+        &["status", "model", "region"],
+    )
+    .expect("register gpy_llm_jobs_total")
+});
+
+pub static GPY_LLM_LEASES_TOTAL: Lazy<IntCounterVec> = Lazy::new(|| {
+    prometheus::register_int_counter_vec!(
+        "gpy_llm_leases_total",
+        "LLM leases lifecycle count",
+        &["status"],
+    )
+    .expect("register gpy_llm_leases_total")
+});
+
+pub static GPY_LLM_JOB_LATENCY_SECONDS: Lazy<HistogramVec> = Lazy::new(|| {
+    prometheus::register_histogram_vec!(
+        "gpy_llm_job_latency_seconds",
+        "End-to-end LLM job latency (created → completed)",
+        &["model", "region"],
+        vec![0.25, 0.5, 1.0, 2.0, 4.0, 8.0, 16.0, 30.0, 60.0]
+    )
+    .expect("register gpy_llm_job_latency_seconds")
+});
+
 pub static GATEWAY_PRICE_RESOLUTION: Lazy<IntCounterVec> = Lazy::new(|| {
     prometheus::register_int_counter_vec!(
         "gateway_price_resolution",
@@ -76,6 +124,11 @@ pub fn init() {
     let _ = &*TOKENS_PER_SEC;
     let _ = &*GATEWAY_PRICE_RESOLUTION;
     let _ = &*GATEWAY_EFFECTIVE_PRICE_USD_PER_1K_OUTPUT;
+    let _ = &*GPY_LLM_QUEUE_DEPTH;
+    let _ = &*GPY_LLM_QUEUE_AGE_SECONDS;
+    let _ = &*GPY_LLM_JOBS_TOTAL;
+    let _ = &*GPY_LLM_LEASES_TOTAL;
+    let _ = &*GPY_LLM_JOB_LATENCY_SECONDS;
 }
 
 pub async fn scrape() -> impl IntoResponse {
@@ -94,4 +147,3 @@ pub async fn scrape() -> impl IntoResponse {
         .body(axum::body::Body::from(buf))
         .unwrap()
 }
-

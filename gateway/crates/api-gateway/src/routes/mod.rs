@@ -20,6 +20,7 @@ pub mod orgs;
 pub mod pricing;
 pub mod provider_pricing;
 pub mod providers;
+pub mod internal_gateway;
 pub mod stripe_webhook;
 pub mod studio;
 pub mod usage;
@@ -92,6 +93,10 @@ pub fn routes() -> Router<AppState> {
         .route("/v1/embeddings", post(embeddings::embeddings))
         .route("/v1/models", get(models::models))
         .route("/v1/pricing", get(pricing::spec))
+        // Public job status (alias non-llm prefix, minimal view)
+        .route("/v1/jobs/{id}", get(llm::job_status_public))
+        .route("/v1/jobs/{id}", delete(llm::job_cancel))
+        .route("/v1/jobs/{id}/events", get(llm::job_events))
         // Health
         .route("/health", get(health::healthz))
         // Billing / Estimates
@@ -130,6 +135,10 @@ pub fn routes() -> Router<AppState> {
         .route("/v1/llm/jobs/{id}", get(llm::job_status))
         .route("/v1/llm/jobs/{id}/events", get(llm::job_events))
         .route("/v1/llm/jobs/{id}/start", post(providers::llm_job_start))
+        // Admin: job listing and control
+        .route("/admin/jobs", get(admin::admin_list_llm_jobs))
+        .route("/admin/jobs/{id}", get(admin::admin_get_llm_job))
+        .route("/admin/jobs/{id}/cancel", post(admin::admin_cancel_llm_job))
         // Admin (key management + pricing)
         .route(
             "/v1/api-keys",
@@ -147,6 +156,11 @@ pub fn routes() -> Router<AppState> {
             "/v1/studio/leases/{lease_id}/complete",
             post(providers::lease_complete),
         )
+        // Internal (Relay ↔ Gateway): Lease lifecycle for LLM hedging
+        .route("/internal/gateway/lease/create", post(internal_gateway::lease_create))
+        .route("/internal/gateway/lease/:id/ack", post(internal_gateway::lease_ack))
+        .route("/internal/gateway/lease/:id/winner", post(internal_gateway::lease_winner))
+        .route("/internal/gateway/lease/:id/end", post(internal_gateway::lease_end))
         // Provider Onboarding (KYC-lite)
         .route("/v1/providers/onboard/start", post(providers_onboard::start))
         .route(

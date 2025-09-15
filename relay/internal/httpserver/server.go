@@ -75,6 +75,9 @@ func New(log *slog.Logger, cfg config.Config, reg registry.Store, sch *scheduler
 	r.Post("/v1/schedule/chat", s.scheduleChat)
 	r.Post("/v1/decisions/{id}/finish", s.jobsRelease)
 
+    // Internal assignment endpoint: Relay selects providers and persists leases in Gateway DB
+    r.Post("/internal/relay/assign", s.internalAssign)
+
     s.router = r
     return s
 }
@@ -253,6 +256,113 @@ func (s *Server) jobsRelease(w http.ResponseWriter, r *http.Request) {
 	}
 	s.sch.OnRelease(rr)
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// ——— Internal: Gateway → Relay assignment with centralized leases in Gateway DB ———
+type internalAssignReq struct {
+    JobID      string  `json:"job_id"`
+    Model      string  `json:"model"`
+    Region     string  `json:"region,omitempty"`
+    Priority   string  `json:"priority,omitempty"`
+    GPUCount   int     `json:"gpu_count,omitempty"`
+    AllowHedge bool    `json:"allow_hedge,omitempty"`
+}
+type leaseCreateReq struct {
+    JobID   string        `json:"job_id"`
+    RelayID string        `json:"relay_id"`
+    Leases  []leaseCreate `json:"leases"`
+}
+type leaseCreate struct {
+    ProviderID string `json:"provider_id"`
+    TTLSeconds int    `json:"ttl_seconds"`
+}
+type leaseCreateResp struct { LeaseIDs []string `json:"lease_ids"` }
+type internalAssignResp struct {
+    DecisionID   string           `json:"decision_id"`
+    HedgeAfterMS int              `json:"hedge_after_ms"`
+    Primary      types.ProviderTarget `json:"primary"`
+    Backup       *types.ProviderTarget `json:"backup,omitempty"`
+    LeaseIDs     []string         `json:"lease_ids"`
+}
+
+func (s *Server) internalAssign(w http.ResponseWriter, r *http.Request) {
+    if s.Readonly() {
+        metrics.DecisionTotal.WithLabelValues("error", "false").Inc()
+        http.Error(w, "scheduler in read-only mode", http.StatusServiceUnavailable)
+        return
+    }
+    var req internalAssignReq
+    if !s.decode(w, r, &req) {
+        metrics.DecisionTotal.WithLabelValues("bad", "false").Inc()
+        return
+    }
+    if req.JobID == "" || req.Model == "" {
+        http.Error(w, "missing job_id/model", http.StatusBadRequest)
+        return
+    }
+    // Schedule
+    // default priority if empty
+    prio := req.Priority
+    if prio == "" { prio = "standard" }
+    resp, ok := s.sch.ScheduleChat(types.ScheduleChatRequest{
+        JobID: req.JobID, Region: req.Region, Kind: "llm.chat", Model: req.Model,
+        Priority: prio, GPUCount: req.GPUCount, AllowHedge: req.AllowHedge,
+    })
+    if !ok {
+        metrics.DecisionTotal.WithLabelValues("none", "false").Inc()
+        http.Error(w, "no providers", http.StatusServiceUnavailable)
+        return
+    }
+    hedged := "false"
+    if resp.Backup != nil { hedged = "true" }
+    metrics.DecisionTotal.WithLabelValues("ok", hedged).Inc()
+
+    // Call Gateway to persist leases
+    if s.cfg.GatewayBaseURL == "" {
+        http.Error(w, "gateway base url not configured", http.StatusFailedDependency)
+        return
+    }
+    // Build lease list: primary + optional backup
+    lc := leaseCreateReq{ JobID: req.JobID, RelayID: s.cfg.Region }
+    ttl := int(s.cfg.LeaseTTL.Seconds())
+    lc.Leases = append(lc.Leases, leaseCreate{ ProviderID: resp.Primary.ProviderID, TTLSeconds: ttl })
+    if resp.Backup != nil {
+        lc.Leases = append(lc.Leases, leaseCreate{ ProviderID: resp.Backup.ProviderID, TTLSeconds: ttl })
+    }
+    // POST to Gateway
+    gwURL := strings.TrimRight(s.cfg.GatewayBaseURL, "/") + "/internal/gateway/lease/create"
+    ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+    defer cancel()
+    buf, _ := json.Marshal(lc)
+    httpReq, _ := http.NewRequestWithContext(ctx, http.MethodPost, gwURL, strings.NewReader(string(buf)))
+    httpReq.Header.Set("content-type", "application/json")
+    if s.cfg.GatewayInternalKey != "" {
+        httpReq.Header.Set("Authorization", "Bearer "+s.cfg.GatewayInternalKey)
+    }
+    httpResp, err := http.DefaultClient.Do(httpReq)
+    if err != nil || httpResp.StatusCode >= 300 {
+        http.Error(w, "gateway lease create failed", http.StatusBadGateway)
+        return
+    }
+    var lr leaseCreateResp
+    if e := json.NewDecoder(httpResp.Body).Decode(&lr); e != nil {
+        http.Error(w, "bad gateway response", http.StatusBadGateway)
+        return
+    }
+
+    // Fanout metrics
+    fanout := float64(len(lc.Leases))
+    metrics.HedgeFanoutGauge.WithLabelValues(req.Model).Set(fanout)
+    metrics.HedgeFanoutHistogram.WithLabelValues(req.Model).Observe(fanout)
+
+    out := internalAssignResp{
+        DecisionID: resp.DecisionID,
+        HedgeAfterMS: resp.HedgeAfterMS,
+        Primary: resp.Primary,
+        Backup: resp.Backup,
+        LeaseIDs: lr.LeaseIDs,
+    }
+    s.write(w, http.StatusOK, out)
 }
 
 // ---- URL validation helpers ----

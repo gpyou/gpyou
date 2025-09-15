@@ -48,10 +48,43 @@ var (
                         Help: "Resolved provider price per 1k output tokens (USD) for the selected provider",
                 },
                 []string{"model", "region"},
-        )
+	)
+
+	// Hedging fanout (leases per job)
+	HedgeFanoutGauge = prometheus.NewGaugeVec(
+		prometheus.GaugeOpts{
+			Name: "gpy_hedge_fanout",
+			Help: "Concurrent leases per job (fanout)",
+		},
+		[]string{"model"},
+	)
+
+	HedgeFanoutHistogram = prometheus.NewHistogramVec(
+		prometheus.HistogramOpts{
+			Name: "gpy_hedge_fanout_hist",
+			Help: "Distribution of concurrent leases per job",
+		},
+		[]string{"model"},
+	)
+
+	LeaseCanceledTotal = prometheus.NewCounter(
+		prometheus.CounterOpts{Name: "gpy_lease_canceled_total", Help: "Total canceled leases"},
+	)
+	LeaseExpiredTotal = prometheus.NewCounter(
+		prometheus.CounterOpts{Name: "gpy_lease_expired_total", Help: "Total expired leases"},
+	)
+
+	FirstTokenLatencyMS = prometheus.NewHistogramVec(
+		prometheus.HistogramOpts{
+			Name: "gpy_first_token_latency_ms",
+			Help: "Latency from assignment to first token",
+		},
+		[]string{"provider","model"},
+	)
 )
 
 func init() {
 	prometheus.MustRegister(HeartbeatTotal, DecisionTotal, LeasesActive, ProvidersGauge,
-		SchedulerCandidatePriceUSDPer1kOutput, SchedulerSelectedPriceUSDPer1kOutput)
+		SchedulerCandidatePriceUSDPer1kOutput, SchedulerSelectedPriceUSDPer1kOutput,
+		HedgeFanoutGauge, HedgeFanoutHistogram, LeaseCanceledTotal, LeaseExpiredTotal, FirstTokenLatencyMS)
 }

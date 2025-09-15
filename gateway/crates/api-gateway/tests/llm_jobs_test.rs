@@ -60,10 +60,11 @@ async fn llm_job_lifecycle_direct_vllm() {
         .await
         .unwrap();
     let api_key_id = Uuid::new_v4();
+    let key_prefix = format!("testprefix_{}", Uuid::new_v4().to_string().chars().take(6).collect::<String>());
     sqlx::query("INSERT INTO api_keys (id, project_id, prefix, hash) VALUES ($1,$2,$3,$4)")
         .bind(api_key_id)
         .bind(project_id)
-        .bind("testprefix")
+        .bind(&key_prefix)
         .bind(vec![0u8; 32])
         .execute(&db)
         .await

@@ -18,6 +18,7 @@ pub mod relay;
 pub mod ws;
 pub mod crypto;
 pub mod metrics;
+pub mod llm_queue;
 
 pub use axum::extract::State;
 pub use routes::AppState;

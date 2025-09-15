@@ -1,0 +1,96 @@
+{
+  "annotations": {"list": []},
+  "editable": true,
+  "gnetId": null,
+  "graphTooltip": 0,
+  "id": null,
+  "iteration": 1,
+  "links": [],
+  "panels": [
+    {
+      "type": "stat",
+      "title": "Queue Depth (by Model)",
+      "gridPos": {"h": 6, "w": 12, "x": 0, "y": 0},
+      "targets": [
+        {
+          "expr": "sum by(model) (gpy_llm_queue_depth)",
+          "legendFormat": "{{model}}"
+        }
+      ]
+    },
+    {
+      "type": "stat",
+      "title": "Queue Depth (by Region)",
+      "gridPos": {"h": 6, "w": 12, "x": 12, "y": 0},
+      "targets": [
+        {
+          "expr": "sum by(region) (gpy_llm_queue_depth)",
+          "legendFormat": "{{region}}"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "Queue Age (PENDING)",
+      "gridPos": {"h": 8, "w": 24, "x": 0, "y": 6},
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.95, sum by (le, model) (rate(gpy_llm_queue_age_seconds_bucket[5m])))",
+          "legendFormat": "p95 age by model"
+        },
+        {
+          "expr": "histogram_quantile(0.50, sum by (le) (rate(gpy_llm_queue_age_seconds_bucket[5m])))",
+          "legendFormat": "p50 age"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "Jobs by Status",
+      "gridPos": {"h": 8, "w": 24, "x": 0, "y": 14},
+      "targets": [
+        {"expr": "sum by(status) (rate(gpy_llm_jobs_total[5m]))", "legendFormat": "{{status}}"}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "Leases by Status",
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 22},
+      "targets": [
+        {"expr": "sum by(status) (rate(gpy_llm_leases_total[5m]))", "legendFormat": "{{status}}"}
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "TTFT (ms)",
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 22},
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.95, sum by (le, model) (rate(ttft_ms_bucket[5m])))",
+          "legendFormat": "p95 by model"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "Job Latency (s)",
+      "gridPos": {"h": 8, "w": 24, "x": 0, "y": 30},
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.95, sum by (le, model) (rate(gpy_llm_job_latency_seconds_bucket[5m])))",
+          "legendFormat": "p95 by model"
+        }
+      ]
+    }
+  ],
+  "refresh": "10s",
+  "schemaVersion": 38,
+  "style": "dark",
+  "tags": ["llm", "queue"],
+  "templating": {"list": []},
+  "time": {"from": "now-6h", "to": "now"},
+  "timepicker": {},
+  "timezone": "browser",
+  "title": "LLM Queue & Hedging"
+}
+

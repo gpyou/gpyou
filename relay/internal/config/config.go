@@ -73,7 +73,11 @@ type Config struct {
 	// Leader election (Redis-backed)
 	LeaderElection bool
 	LeaderTTL      time.Duration
-	LeaderKey      string
+    LeaderKey      string
+
+    // Gateway integration (for centralized lease persistence)
+    GatewayBaseURL     string // e.g. http://gateway:8080
+    GatewayInternalKey string // optional shared secret for internal calls
 }
 
 func FromEnv() Config {
@@ -109,7 +113,7 @@ func FromEnv() Config {
 	}
 	leaderTTL := getenvInt("LEADER_TTL_SECONDS", 10)
 	leaderKey := getenv("LEADER_KEY", "")
-	return Config{
+    return Config{
 		Bind:            getenv("GO_BIND", "0.0.0.0"),
 		Port:            port,
 		Region:          getenv("GO_REGION", "auto"),
@@ -130,8 +134,10 @@ func FromEnv() Config {
 		Readonly:        ro,
 		LeaderElection:  leaderEnabled,
 		LeaderTTL:       time.Duration(leaderTTL) * time.Second,
-		LeaderKey:       leaderKey,
-	}
+        LeaderKey:       leaderKey,
+        GatewayBaseURL:  getenv("GATEWAY_BASE_URL", ""),
+        GatewayInternalKey: getenv("GATEWAY_INTERNAL_TOKEN", ""),
+    }
 }
 
 func getenv(k, d string) string {

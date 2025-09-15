@@ -383,7 +383,7 @@ pub async fn llm_job_start(
 ) -> Result<String, ApiError> {
     // Best-effort: advance job to RUNNING
     let _ = sqlx::query(
-        "UPDATE llm_jobs SET status='RUNNING', started_at=COALESCE(started_at, now()) WHERE id=$1",
+        "UPDATE llm_jobs SET status='RUNNING', started_at=COALESCE(started_at, now()), updated_at=now() WHERE id=$1 AND status IN ('PENDING','ASSIGNED','RUNNING')",
     )
     .bind(job_id)
     .execute(&state.db)
@@ -401,14 +401,14 @@ pub async fn llm_job_start(
 
     if let Some(r) = lease_row {
         let lease_id: Uuid = r.get("id");
-        let _ = sqlx::query("UPDATE llm_leases SET status='RUNNING' WHERE id=$1")
+        let _ = sqlx::query("UPDATE llm_leases SET status='RUNNING', acked_at=now() WHERE id=$1")
             .bind(lease_id)
             .execute(&state.db)
             .await;
     } else {
         // Create an on-the-fly lease and mark RUNNING
         let lease_id = Uuid::now_v7();
-        let _ = sqlx::query("INSERT INTO llm_leases (id, job_id, provider_id, status, leased_at) VALUES ($1,$2,$3,'RUNNING', now())")
+        let _ = sqlx::query("INSERT INTO llm_leases (id, job_id, provider_id, status, leased_at, acked_at) VALUES ($1,$2,$3,'RUNNING', now(), now())")
             .bind(lease_id)
             .bind(job_id)
             .bind(p.provider_id)

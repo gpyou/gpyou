@@ -136,3 +136,119 @@ pub async fn upsert_pricing_model(
 
     Ok(Json(serde_json::json!({"status": "ok"})))
 }
+
+// -------- LLM Jobs Admin --------
+
+#[derive(Serialize)]
+pub struct AdminJobRow {
+    pub id: Uuid,
+    pub project_id: Uuid,
+    pub api_key_id: Option<Uuid>,
+    pub model: String,
+    pub region: Option<String>,
+    pub status: String,
+    pub priority: i16,
+    pub created_at: chrono::DateTime<chrono::Utc>,
+    pub scheduled_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub dequeued_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub started_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub completed_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+#[derive(Deserialize, Default)]
+pub struct Q { status: Option<String>, model: Option<String>, region: Option<String>, since: Option<chrono::DateTime<chrono::Utc>> }
+
+pub async fn admin_list_llm_jobs(
+    State(state): State<AppState>,
+    _admin: Admin,
+    ApiAuth(p): ApiAuth,
+    axum::extract::Query(q): axum::extract::Query<Q>,
+) -> Result<Json<Vec<AdminJobRow>>, ApiError> {
+    // Optional filters via query string; latest 200 rows
+
+    let mut base = String::from(
+        "SELECT id, project_id, api_key_id, model, region, status::text AS status, priority, created_at, scheduled_at, dequeued_at, started_at, COALESCE(completed_at, ended_at) AS completed_at FROM llm_jobs WHERE project_id=$1",
+    );
+    let mut args: Vec<(usize, String)> = vec![];
+    let mut bind_count = 1usize;
+    if let Some(ref s) = q.status { bind_count+=1; base.push_str(&format!(" AND status::text = ${}", bind_count)); args.push((bind_count, s.clone())); }
+    if let Some(ref m) = q.model { bind_count+=1; base.push_str(&format!(" AND model = ${}", bind_count)); args.push((bind_count, m.clone())); }
+    if let Some(ref r) = q.region { bind_count+=1; base.push_str(&format!(" AND region = ${}", bind_count)); args.push((bind_count, r.clone())); }
+    if let Some(since) = q.since { bind_count+=1; base.push_str(&format!(" AND created_at >= ${}", bind_count)); }
+    base.push_str(" ORDER BY created_at DESC LIMIT 200");
+
+    let mut qx = sqlx::query(&base).bind(p.project_id);
+    for (idx, val) in args { qx = qx.bind(val); }
+    if q.since.is_some() { qx = qx.bind(q.since.unwrap()); }
+
+    let rows = qx.fetch_all(&state.db).await.map_err(|e| ApiError::Anyhow(e.into()))?;
+    let out = rows.into_iter().map(|r| AdminJobRow {
+        id: r.get("id"),
+        project_id: r.get("project_id"),
+        api_key_id: r.try_get("api_key_id").ok().flatten(),
+        model: r.get("model"),
+        region: r.try_get("region").ok().flatten(),
+        status: r.get("status"),
+        priority: r.get("priority"),
+        created_at: r.get("created_at"),
+        scheduled_at: r.try_get("scheduled_at").ok().flatten(),
+        dequeued_at: r.try_get("dequeued_at").ok().flatten(),
+        started_at: r.try_get("started_at").ok().flatten(),
+        completed_at: r.try_get("completed_at").ok().flatten(),
+    }).collect();
+    Ok(Json(out))
+}
+
+#[derive(Serialize)]
+pub struct AdminJobDetail {
+    pub job: serde_json::Value,
+    pub leases: Vec<serde_json::Value>,
+}
+
+pub async fn admin_get_llm_job(
+    State(state): State<AppState>,
+    _admin: Admin,
+    ApiAuth(p): ApiAuth,
+    axum::extract::Path(id): axum::extract::Path<Uuid>,
+) -> Result<Json<AdminJobDetail>, ApiError> {
+    let job = sqlx::query(
+        "SELECT to_jsonb(j) AS job FROM llm_jobs j WHERE j.id=$1 AND j.project_id=$2",
+    )
+    .bind(id)
+    .bind(p.project_id)
+    .fetch_optional(&state.db)
+    .await
+    .map_err(|e| ApiError::Anyhow(e.into()))?
+    .and_then(|r| r.try_get::<serde_json::Value,_>("job").ok())
+    .ok_or_else(|| ApiError::Anyhow(anyhow::anyhow!("not found")))?;
+    let leases_rows = sqlx::query(
+        "SELECT to_jsonb(l) AS lease FROM llm_leases l WHERE l.job_id=$1 ORDER BY leased_at",
+    )
+    .bind(id)
+    .fetch_all(&state.db)
+    .await
+    .map_err(|e| ApiError::Anyhow(e.into()))?;
+    let leases = leases_rows.into_iter().filter_map(|r| r.try_get::<serde_json::Value,_>("lease").ok()).collect();
+    Ok(Json(AdminJobDetail { job, leases }))
+}
+
+pub async fn admin_cancel_llm_job(
+    State(state): State<AppState>,
+    _admin: Admin,
+    ApiAuth(p): ApiAuth,
+    axum::extract::Path(id): axum::extract::Path<Uuid>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    // Soft cancel job and mark active leases canceled
+    let mut tx = state.db.begin().await.map_err(|e| ApiError::Anyhow(e.into()))?;
+    // Verify belongs to project
+    let row = sqlx::query("SELECT 1 FROM llm_jobs WHERE id=$1 AND project_id=$2")
+        .bind(id).bind(p.project_id)
+        .fetch_optional(&mut *tx).await.map_err(|e| ApiError::Anyhow(e.into()))?;
+    if row.is_none() { return Err(ApiError::Anyhow(anyhow::anyhow!("not found"))); }
+    sqlx::query("UPDATE llm_jobs SET status='CANCELED', completed_at=now(), updated_at=now() WHERE id=$1")
+        .bind(id).execute(&mut *tx).await.map_err(|e| ApiError::Anyhow(e.into()))?;
+    sqlx::query("UPDATE llm_leases SET status='CANCELED', ended_at=now() WHERE job_id=$1 AND status IN ('ASSIGNED','RUNNING')")
+        .bind(id).execute(&mut *tx).await.map_err(|e| ApiError::Anyhow(e.into()))?;
+    tx.commit().await.map_err(|e| ApiError::Anyhow(e.into()))?;
+    Ok(Json(serde_json::json!({"status":"ok"})))
+}

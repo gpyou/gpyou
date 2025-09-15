@@ -4,6 +4,7 @@ use std::time::{Duration, Instant};
 use axum::{extract::State, http::HeaderMap, response::Response, Json};
 use bytes::Bytes;
 use futures::StreamExt;
+use sqlx::Row;
 use tokio::sync::{mpsc, Mutex};
 use tokio_stream::wrappers::ReceiverStream;
 use tracing::{error, info, instrument, warn};
@@ -53,11 +54,26 @@ pub async fn chat_completions(
         .join("\n");
     let prompt_tokens = count_prompt_tokens(&payload.model, &prompt_text).unwrap_or(0) as i32;
 
-    // Idempotency for non-stream
+    // Prefer incoming Idempotency-Key header
     let idem_key = headers
         .get("Idempotency-Key")
         .and_then(|v| v.to_str().ok())
         .map(|s| s.to_owned());
+    // Compute a bucketed fallback idempotency key (10s window) to avoid accidental dupes
+    let bucketed_idem = {
+        let bucket = (started_at.timestamp() / 10) * 10; // 10s floor
+        let mut s = sha2::Sha256::new();
+        use sha2::Digest;
+        s.update(principal.api_key_id.as_bytes());
+        s.update(b"|");
+        s.update(payload.model.as_bytes());
+        s.update(b"|");
+        s.update(&serde_json::to_vec(&payload).unwrap_or_default());
+        s.update(b"|");
+        s.update(bucket.to_be_bytes());
+        let digest = s.finalize();
+        format!("auto:{}", hex::encode(digest))
+    };
     if !want_stream {
         let dedup_sha = compute_dedup_sha(
             "POST",
@@ -79,14 +95,35 @@ pub async fn chat_completions(
         }
     }
 
-    // Persist LLM job lifecycle: insert QUEUED
-    let job_id = Uuid::now_v7();
+    // Resolve idempotent job if an active/completed one exists
+    let chosen_idem = idem_key.clone().unwrap_or(bucketed_idem);
+    let prior_job_opt = sqlx::query(
+        r#"SELECT id FROM llm_jobs
+            WHERE project_id=$1 AND idempotency_key=$2
+              AND status IN ('COMPLETED','RUNNING','ASSIGNED')
+            ORDER BY created_at DESC LIMIT 1"#,
+    )
+    .bind(principal.project_id)
+    .bind(&chosen_idem)
+    .fetch_optional(&state.db)
+    .await
+    .ok()
+    .and_then(|r| r.map(|row| row.get::<Uuid,_>("id")));
+
+    // Persist LLM job lifecycle: insert PENDING (or reuse existing)
+    let job_id = prior_job_opt.unwrap_or_else(Uuid::now_v7);
     let job_id_str = job_id.to_string();
     let spec_val = upstream.clone();
+    // Derive params subset (temperature, max_tokens, etc.)
+    let mut params = serde_json::Map::new();
+    if let Some(t) = payload.temperature { params.insert("temperature".into(), serde_json::json!(t)); }
+    if let Some(mt) = payload.max_tokens { params.insert("max_tokens".into(), serde_json::json!(mt)); }
+    if let Some(tp) = payload.top_p { params.insert("top_p".into(), serde_json::json!(tp)); }
+    let params_val = serde_json::Value::Object(params);
     let _ = sqlx::query(
         r#"
-        INSERT INTO llm_jobs (id, project_id, api_key_id, model, spec, status, created_at, queued_at)
-        VALUES ($1,$2,$3,$4,$5,'QUEUED', now(), now())
+        INSERT INTO llm_jobs (id, project_id, api_key_id, model, region, spec, params, status, created_at, queued_at, scheduled_at, idempotency_key)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,'PENDING', now(), now(), now(), $8)
         ON CONFLICT (id) DO NOTHING
         "#,
     )
@@ -94,7 +131,10 @@ pub async fn chat_completions(
     .bind(principal.project_id)
     .bind(principal.api_key_id)
     .bind(&payload.model)
+    .bind(state.cfg.region.as_deref())
     .bind(spec_val)
+    .bind(params_val)
+    .bind(&chosen_idem)
     .execute(&state.db)
     .await;
 
@@ -118,7 +158,7 @@ pub async fn chat_completions(
                 schedule = Some(s);
                 sched_base = Some(base);
                 // Mark ASSIGNED; best-effort. Also insert a lease if UUIDs parse.
-                let _ = sqlx::query("UPDATE llm_jobs SET status='ASSIGNED' WHERE id=$1")
+                let _ = sqlx::query("UPDATE llm_jobs SET status='ASSIGNED', dequeued_at=now(), updated_at=now() WHERE id=$1")
                     .bind(job_id)
                     .execute(&state.db)
                     .await;
@@ -161,7 +201,7 @@ pub async fn chat_completions(
             });
 
         // Mark RUNNING just before contacting provider (best-effort)
-        let _ = sqlx::query("UPDATE llm_jobs SET status='RUNNING', started_at=now() WHERE id=$1")
+        let _ = sqlx::query("UPDATE llm_jobs SET status='RUNNING', started_at=now(), updated_at=now() WHERE id=$1")
             .bind(job_id)
             .execute(&state.db)
             .await;
@@ -178,7 +218,7 @@ pub async fn chat_completions(
             Err(e) => {
                 // Mark FAILED
                 let _ = sqlx::query(
-                    "UPDATE llm_jobs SET status='FAILED', ended_at=now(), error=$2 WHERE id=$1",
+                    "UPDATE llm_jobs SET status='FAILED', ended_at=now(), completed_at=now(), updated_at=now(), error=$2, error_code='UPSTREAM' WHERE id=$1",
                 )
                 .bind(job_id)
                 .bind(format!("{e:?}"))
@@ -195,7 +235,7 @@ pub async fn chat_completions(
             Ok(b) => b.to_vec(),
             Err(e) => {
                 let _ = sqlx::query(
-                    "UPDATE llm_jobs SET status='FAILED', ended_at=now(), error=$2 WHERE id=$1",
+                    "UPDATE llm_jobs SET status='FAILED', ended_at=now(), completed_at=now(), updated_at=now(), error=$2, error_code='UPSTREAM' WHERE id=$1",
                 )
                 .bind(job_id)
                 .bind(format!("{e:?}"))
@@ -259,11 +299,17 @@ pub async fn chat_completions(
         )
         .await;
 
-        // Mark COMPLETED
-        let _ = sqlx::query("UPDATE llm_jobs SET status='COMPLETED', ended_at=now() WHERE id=$1")
+        // Mark COMPLETED and record tokens (best-effort)
+        let _ = sqlx::query("UPDATE llm_jobs SET status='COMPLETED', ended_at=now(), completed_at=now(), updated_at=now(), output_tokens = COALESCE($2, output_tokens) WHERE id=$1")
             .bind(job_id)
+            .bind(Some(output_tokens))
             .execute(&state.db)
             .await;
+        // Metrics: job completed
+        let region_label = state.cfg.region.as_deref().unwrap_or("");
+        crate::metrics::GPY_LLM_JOBS_TOTAL
+            .with_label_values(&["COMPLETED", &payload.model, region_label])
+            .inc();
         // Mark lease COMPLETE if we have a lease id (best-effort)
         if let Some(s) = &schedule {
             if let Ok(lease_id) = Uuid::parse_str(&s.lease_id) {
@@ -736,11 +782,23 @@ pub async fn chat_completions(
             }
 
             // Mark COMPLETED (best-effort)
-            let _ =
-                sqlx::query("UPDATE llm_jobs SET status='COMPLETED', ended_at=now() WHERE id=$1")
-                    .bind(job_id)
-                    .execute(&db)
-                    .await;
+            let _ = sqlx::query(
+                "UPDATE llm_jobs SET status='COMPLETED', ended_at=now(), completed_at=now(), updated_at=now(), output_tokens = COALESCE($2, output_tokens) WHERE id=$1",
+            )
+            .bind(job_id)
+            .bind(Some(output_tokens))
+            .execute(&db)
+            .await;
+            // Metrics: job completed
+            if let Some(region) = cfg.region.as_deref() {
+                crate::metrics::GPY_LLM_JOBS_TOTAL
+                    .with_label_values(&["COMPLETED", &model, region])
+                    .inc();
+            } else {
+                crate::metrics::GPY_LLM_JOBS_TOTAL
+                    .with_label_values(&["COMPLETED", &model, ""])
+                    .inc();
+            }
             if let Ok(lease_uuid) = Uuid::parse_str(&sched.lease_id) {
                 let _ = sqlx::query(
                     "UPDATE llm_leases SET status='COMPLETED', completed_at=now() WHERE id=$1",
@@ -814,10 +872,10 @@ pub async fn chat_completions(
                         crate::metrics::HEDGE_CANCELS_TOTAL
                             .with_label_values(&["hedge_loser"])
                             .inc();
-                    }
                 }
             }
-        });
+        }
+    });
     }
 
     Ok(response)
