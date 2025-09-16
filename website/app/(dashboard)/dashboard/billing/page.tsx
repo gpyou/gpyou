@@ -10,6 +10,7 @@ type PaymentMethod = { id: string; brand: string; last4: string; exp: string; de
 export default function BillingPage() {
   const [plan, setPlan] = useState<Plan>("Starter");
   const [creditsUSD, setCreditsUSD] = useState<number | null>(null);
+  const [tx, setTx] = useState<{ id: string; kind: string; amount: number; balance_after: number; reference?: string; created_at: string }[]>([]);
   const [loadingBal, setLoadingBal] = useState(true);
   const [balErr, setBalErr] = useState<string | null>(null);
   const [methods, setMethods] = useState<PaymentMethod[]>([]);
@@ -17,10 +18,11 @@ export default function BillingPage() {
   useEffect(() => {
     async function loadBalance() {
       try {
-        const res = await fetch("/api/billing/summary", { cache: "no-store" });
+        const res = await fetch("/api/billing/credits/summary", { cache: "no-store" });
         if (!res.ok) throw new Error(await res.text());
         const data = await res.json();
-        setCreditsUSD(data.creditsUSD);
+        setCreditsUSD(data.balance_usd);
+        setTx(data.recent || []);
       } catch (e: any) {
         setBalErr(e?.message || "failed to load");
       } finally {
@@ -82,6 +84,43 @@ export default function BillingPage() {
             <h2 className="text-base font-semibold text-neutral-200">Invoices</h2>
             <p className="mt-1 text-sm text-neutral-400">Download receipts and view details.</p>
             <Link href="/dashboard/billing/invoices" className="mt-3 inline-block rounded-lg border border-neutral-700 bg-neutral-100/5 px-3 py-2 text-sm hover:border-neutral-500 hover:bg-neutral-100/10">Open invoices</Link>
+          </div>
+
+          <div className="mt-8 rounded-2xl border border-neutral-800 bg-neutral-900/40 p-5">
+            <h2 className="text-base font-semibold text-neutral-200">Recent credits activity</h2>
+            <p className="mt-1 text-sm text-neutral-400">Purchases and debits (latest 25).</p>
+            {loadingBal ? (
+              <div className="mt-3 text-sm text-neutral-400">Loading...</div>
+            ) : tx.length === 0 ? (
+              <div className="mt-3 text-sm text-neutral-400">No recent activity.</div>
+            ) : (
+              <div className="mt-3 overflow-x-auto">
+                <table className="min-w-full text-sm">
+                  <thead className="text-neutral-400">
+                    <tr>
+                      <th className="py-2 pr-4 text-left font-normal">When</th>
+                      <th className="py-2 pr-4 text-left font-normal">Type</th>
+                      <th className="py-2 pr-4 text-right font-normal">Amount</th>
+                      <th className="py-2 pr-4 text-right font-normal">Balance</th>
+                      <th className="py-2 pr-4 text-left font-normal">Ref</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {tx.map((t) => (
+                      <tr key={t.id} className="border-t border-neutral-800">
+                        <td className="py-2 pr-4 text-neutral-300">{new Date(t.created_at).toLocaleString()}</td>
+                        <td className="py-2 pr-4 text-neutral-300">{t.kind}</td>
+                        <td className="py-2 pr-4 text-right font-medium {t.amount >= 0 ? 'text-emerald-300' : 'text-red-300'}">
+                          {t.amount >= 0 ? '+' : ''}{t.amount}
+                        </td>
+                        <td className="py-2 pr-4 text-right text-neutral-300">{t.balance_after}</td>
+                        <td className="py-2 pr-4 text-neutral-400 truncate max-w-[240px]">{t.reference || ''}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </div>
         </div>
       </section>
