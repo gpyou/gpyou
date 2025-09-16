@@ -116,6 +116,75 @@ pub async fn public_pricing(State(state): State<AppState>) -> (HeaderMap, Json<P
     (headers, Json(body))
 }
 
+// A variant that includes a TTL hint per (model,region) based on the median provider's bid expiry.
+#[derive(Serialize, Clone)]
+pub struct PublicModelPriceWithTTL {
+    #[serde(rename = "modelId")]
+    model_id: String,
+    region: String,
+    #[serde(rename = "per1kTokensCredits")]
+    per_1k_tokens_credits: f64,
+    #[serde(rename = "ttlSecs", skip_serializing_if = "Option::is_none")]
+    ttl_secs: Option<i64>,
+}
+
+#[derive(Serialize, Clone)]
+pub struct PublicPricingModelsResponse {
+    #[serde(rename = "updatedAt")]
+    updated_at: chrono::DateTime<chrono::Utc>,
+    models: Vec<PublicModelPriceWithTTL>,
+}
+
+/// GET /v1/pricing/models → effective model prices in credits with TTL hints
+pub async fn public_pricing_models(State(state): State<AppState>) -> Json<PublicPricingModelsResponse> {
+    // Gather current bids including expiry
+    let rows = sqlx::query(
+        "SELECT model, COALESCE(region,'global') AS region, price_usd_per_1k_output, expires_at FROM current_provider_pricing",
+    )
+    .fetch_all(&state.db)
+    .await
+    .unwrap_or_default();
+
+    // Group by (model, region)
+    let mut groups: BTreeMap<(String, String), Vec<(f64, Option<chrono::DateTime<chrono::Utc>>)>> = BTreeMap::new();
+    for row in rows {
+        let model: String = row.get("model");
+        let region: String = row.get("region");
+        let price: f64 = row.get("price_usd_per_1k_output");
+        let expires_at: Option<chrono::DateTime<chrono::Utc>> = row.try_get("expires_at").ok().flatten();
+        groups.entry((model, region)).or_default().push((price, expires_at));
+    }
+
+    // Compute median price and the TTL of that median bid
+    let usd_per_credit = state.cfg.usd_per_credit.max(1e-9);
+    let step = pricing::EngineConfig::default().round_step_per_1k;
+    let now = chrono::Utc::now();
+    let mut models: Vec<PublicModelPriceWithTTL> = groups
+        .into_iter()
+        .map(|((model, region), mut rows)| {
+            rows.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+            let mid = if rows.is_empty() { 0 } else { rows.len() / 2 };
+            let (median_price, median_exp) = if rows.is_empty() { (0.0, None) } else { rows[mid].clone() };
+            let raw_credits = median_price / usd_per_credit;
+            let per1k = pricing::round_ceil_credits(raw_credits, step);
+            let ttl_secs = median_exp.map(|t| (t - now).num_seconds().max(0));
+            PublicModelPriceWithTTL { model_id: model, region, per_1k_tokens_credits: per1k, ttl_secs }
+        })
+        .collect();
+
+    // Fallback if no bids
+    if models.is_empty() {
+        for base in ["nano", "small", "large"] {
+            let spec = pricing::for_model(base);
+            let raw_credits = spec.usd_per_1k_output / usd_per_credit;
+            let per1k = pricing::round_ceil_credits(raw_credits, step);
+            models.push(PublicModelPriceWithTTL { model_id: base.to_string(), region: "global".into(), per_1k_tokens_credits: per1k, ttl_secs: None });
+        }
+    }
+
+    Json(PublicPricingModelsResponse { updated_at: now, models })
+}
+
 // --- Admin overrides ---
 
 #[derive(serde::Deserialize, serde::Serialize)]
