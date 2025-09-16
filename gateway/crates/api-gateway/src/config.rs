@@ -109,6 +109,58 @@ impl Config {
     }
 }
 
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            bind_addr: "0.0.0.0:8080".into(),
+            database_url: String::new(),
+            redis_url: String::new(),
+            vllm_base_url: String::new(),
+            dev_override_api_key: None,
+            hmac_active_kid: "kid1".into(),
+            comfy_direct_url: None,
+            dev_override_provider_key: None,
+            cookie_secure: false,
+            scheduler_base_urls: Vec::new(),
+            region: None,
+            rate_limit_namespace: default_rate_limit_namespace(),
+            rate_limit_refill: default_rate_limit_refill(),
+            rate_limit_burst: default_rate_limit_burst(),
+            gpy_eip712_kid: None,
+            gpy_eip712_privkey: None,
+            pricing_dynamic: default_pricing_dynamic(),
+            price_min_multiplier: default_price_min_multiplier(),
+            price_max_multiplier: default_price_max_multiplier(),
+            quote_ttl_seconds: default_quote_ttl_seconds(),
+            stripe_secret_key: None,
+            stripe_publishable_key: None,
+            stripe_webhook_secret: None,
+            hedge_enabled: default_hedging_enabled(),
+            hedge_base_delay_ms: default_hedge_base_delay_ms(),
+            hedge_ack_ttl_ms: default_hedge_ack_ttl_ms(),
+            hedge_ttfb_p95_ms: std::collections::HashMap::new(),
+            hedge_max_fanout: default_hedge_max_fanout(),
+            hedge_jitter_pct: default_hedge_jitter_pct(),
+            lease_assigned_ttl_ms: default_lease_assigned_ttl_ms(),
+            lease_running_idle_ttl_ms: default_lease_running_idle_ttl_ms(),
+            ws_idle_seconds: default_ws_idle_seconds(),
+            usd_per_credit: default_usd_per_credit(),
+            s3_endpoint: None,
+            s3_access_key: None,
+            s3_secret_key: None,
+            s3_region: None,
+            s3_bucket_inputs: None,
+            s3_bucket_outputs: None,
+            s3_sign_ttl_seconds: default_s3_sign_ttl_seconds(),
+            studio_input_ttl_days: default_studio_input_ttl_days(),
+            studio_output_ttl_days: default_studio_output_ttl_days(),
+            studio_moderation_mode: default_studio_moderation_mode(),
+            studio_require_watermark: default_studio_require_watermark(),
+            ffmpeg_path: None,
+        }
+    }
+}
+
 fn default_rate_limit_namespace() -> String {
     "rl".to_string()
 }
