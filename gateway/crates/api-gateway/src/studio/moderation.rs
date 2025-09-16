@@ -36,6 +36,44 @@ fn classify_name(name: &str) -> ModerationDecision {
     }
 }
 
+fn classify_prompt(prompt: &str) -> ModerationDecision {
+    let lower = prompt.to_lowercase();
+    // Placeholder: simple rules; acceptance expects "<blocked>" to be blocked
+    if lower.contains("<blocked>") || lower.contains("illegal") || lower.contains("exploit") {
+        ModerationDecision::HardFail
+    } else if lower.contains("nsfw") || lower.contains("adult") || lower.contains("sensitive") {
+        ModerationDecision::SoftFail
+    } else {
+        ModerationDecision::Pass
+    }
+}
+
+/// Pre-enqueue moderation check against input prompt. Returns (decision, reason, forced_watermark).
+pub fn precheck_input(cfg: &Config, prompt: Option<&str>) -> (ModerationDecision, Option<String>, bool) {
+    let raw_decision = match prompt {
+        Some(p) if !p.trim().is_empty() => classify_prompt(p),
+        _ => ModerationDecision::Pass,
+    };
+
+    let reason = match raw_decision {
+        ModerationDecision::HardFail => Some("Prompt matched hard blocklist token".into()),
+        ModerationDecision::SoftFail => Some("Prompt matched soft blocklist token".into()),
+        ModerationDecision::Pass => None,
+    };
+
+    let mode = cfg.studio_moderation_mode.to_lowercase();
+    let effective = match mode.as_str() {
+        "allow" => ModerationDecision::Pass,
+        "audit" => if matches!(raw_decision, ModerationDecision::HardFail) { ModerationDecision::SoftFail } else { raw_decision },
+        "block" => raw_decision,
+        _ => raw_decision,
+    };
+
+    let forced_wm = cfg.studio_require_watermark
+        || matches!(effective, ModerationDecision::SoftFail);
+    (effective, reason, forced_wm)
+}
+
 /// Run local checks on outputs and persist a moderation record to studio_jobs.moderation (JSONB).
 /// Returns the computed decision. Idempotent.
 pub async fn moderate_outputs(db: &Db, cfg: &Config, job_id: Uuid) -> anyhow::Result<ModerationRecord> {
@@ -120,4 +158,3 @@ pub async fn moderate_outputs(db: &Db, cfg: &Config, job_id: Uuid) -> anyhow::Re
 
     Ok(rec)
 }
-

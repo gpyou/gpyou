@@ -134,6 +134,7 @@ pub fn routes() -> Router<AppState> {
         )
         // Studio
         .route("/v1/studio/jobs", post(studio::create_job))
+        .route("/v1/studio/image.generate", post(studio::image_generate))
         .route("/v1/studio/jobs/{id}", get(studio::job_status))
         .route("/v1/studio/jobs/{id}", delete(studio::job_cancel))
         .route("/v1/studio/jobs/{id}/events", get(studio::job_events))

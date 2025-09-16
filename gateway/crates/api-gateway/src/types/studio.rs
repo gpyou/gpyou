@@ -17,6 +17,10 @@ pub struct StudioJobSpec {
     /// Model name hint, used for WU coefficient mapping (e.g., "sdxl", "flux", "svd").
     pub model: String,
 
+    /// Optional natural-language prompt (used for moderation precheck).
+    #[serde(default)]
+    pub prompt: Option<String>,
+
     /// Canvas size.
     pub width: u32,
     pub height: u32,
@@ -52,5 +56,4 @@ pub struct CreateStudioJobResp {
     pub status: String,
     pub estimate: StudioEstimate,
 }
-
 

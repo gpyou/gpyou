@@ -15,6 +15,7 @@ use crate::idempotency::{compute_dedup_sha, get as idem_get, put as idem_put};
 use crate::receipts::{UsageReceiptBody, load_hmac_key, sign_receipt_body, insert_signed_receipt_billed, ReceiptExtras, BillingFields};
 use crate::types::studio::{StudioJobSpec, StudioEstimate, CreateStudioJobResp};
 use crate::studio::wu::estimate_wu;
+use crate::studio::moderation::{precheck_input, ModerationDecision, ModerationRecord};
 
 #[derive(Serialize)]
 pub struct JobStatusResp {
@@ -56,6 +57,14 @@ pub async fn create_job(
         }
     }
 
+    // ——— Moderation precheck on input prompt ———
+    let (mod_decision, mod_reason, mod_forced_wm) = precheck_input(&state.cfg, spec.prompt.as_deref());
+    if matches!(mod_decision, ModerationDecision::HardFail)
+        && state.cfg.studio_moderation_mode.to_lowercase() == "block"
+    {
+        return Err(ApiError::BadRequest("blocked_by_moderation".into()));
+    }
+
     let wu = estimate_wu(&spec);
     let price = wu * crate::pricing::usd_per_wu();
     let job_id = Uuid::now_v7();
@@ -80,6 +89,21 @@ pub async fn create_job(
     .execute(&state.db)
     .await
     .map_err(|e| ApiError::Anyhow(e.into()))?;
+
+    // Persist moderation record for inputs (idempotent best-effort)
+    let mod_record = ModerationRecord {
+        job_id,
+        mode: state.cfg.studio_moderation_mode.to_lowercase(),
+        decision: mod_decision,
+        reason: mod_reason,
+        forced_watermark: mod_forced_wm,
+        ts: chrono::Utc::now(),
+    };
+    let _ = sqlx::query("UPDATE studio_jobs SET moderation=$2 WHERE id=$1")
+        .bind(job_id)
+        .bind(serde_json::to_value(&mod_record).unwrap_or(serde_json::json!({})))
+        .execute(&state.db)
+        .await;
 
     // If a session cookie is present and valid, reserve estimated credits and store reservation tx id.
     if let Some(cookie) = headers.get(axum::http::header::COOKIE).and_then(|v| v.to_str().ok()) {
@@ -246,6 +270,42 @@ pub async fn create_job(
     }
 
     Ok(Json(resp))
+}
+
+// Convenience endpoint: POST /v1/studio/image.generate — accepts minimal payload with prompt
+#[derive(Deserialize)]
+pub struct ImageGenerateReq {
+    pub prompt: String,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub width: Option<u32>,
+    #[serde(default)]
+    pub height: Option<u32>,
+    #[serde(default)]
+    pub steps: Option<u32>,
+}
+
+pub async fn image_generate(
+    State(state): State<AppState>,
+    ApiAuth(principal): ApiAuth,
+    headers: HeaderMap,
+    Json(req): Json<ImageGenerateReq>,
+) -> Result<Json<CreateStudioJobResp>, ApiError> {
+    // Map to StudioJobSpec
+    let spec = StudioJobSpec {
+        kind: crate::types::studio::StudioKind::ImageGenerate,
+        model: req.model.unwrap_or_else(|| "sdxl-1.0".to_string()),
+        prompt: Some(req.prompt),
+        width: req.width.unwrap_or(1024),
+        height: req.height.unwrap_or(1024),
+        steps: req.steps,
+        batch: None,
+        upscale_factor: None,
+        graph_json: None,
+    };
+    // reuse create handler
+    create_job(State(state), ApiAuth(principal), headers, Json(spec)).await
 }
 
 /// Server-sent events: live job updates (status/progress) with heartbeats.
@@ -505,8 +565,8 @@ pub async fn download_url(
                             // Insert new asset row best-effort (with same expiry policy)
                             let expires_at = chrono::Utc::now() + chrono::Duration::days(state.cfg.studio_output_ttl_days as i64);
                             let _ = sqlx::query(
-                                r#"INSERT INTO studio_assets (id, job_id, kind, bucket, object_key, bytes, content_type, expires_at)
-                                   VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+                                r#"INSERT INTO studio_assets (id, job_id, kind, bucket, object_key, bytes, content_type, expires_at, watermarked)
+                                   VALUES ($1,$2,$3,$4,$5,$6,$7,$8,true)
                                    ON CONFLICT (id) DO NOTHING"#
                             )
                             .bind(Uuid::now_v7())
