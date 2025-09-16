@@ -74,17 +74,28 @@ var (
 		prometheus.CounterOpts{Name: "gpy_lease_expired_total", Help: "Total expired leases"},
 	)
 
-	FirstTokenLatencyMS = prometheus.NewHistogramVec(
-		prometheus.HistogramOpts{
-			Name: "gpy_first_token_latency_ms",
-			Help: "Latency from assignment to first token",
-		},
-		[]string{"provider", "model"},
-	)
+    FirstTokenLatencyMS = prometheus.NewHistogramVec(
+        prometheus.HistogramOpts{
+            Name: "gpy_first_token_latency_ms",
+            Help: "Latency from assignment to first token",
+        },
+        []string{"provider", "model"},
+    )
+
+    // Provider churn
+    ProviderJoinTotal = prometheus.NewCounterVec(
+        prometheus.CounterOpts{Name: "relay_provider_join_total", Help: "Providers added to registry"},
+        []string{"region"},
+    )
+    ProviderLeaveTotal = prometheus.NewCounterVec(
+        prometheus.CounterOpts{Name: "relay_provider_leave_total", Help: "Providers removed from registry"},
+        []string{"region", "reason"}, // reason: expired
+    )
 )
 
 func init() {
-	prometheus.MustRegister(HeartbeatTotal, DecisionTotal, LeasesActive, ProvidersGauge,
-		SchedulerCandidatePriceUSDPer1kOutput, SchedulerSelectedPriceUSDPer1kOutput,
-		HedgeFanoutGauge, HedgeFanoutHistogram, LeaseCanceledTotal, LeaseExpiredTotal, FirstTokenLatencyMS)
+    prometheus.MustRegister(HeartbeatTotal, DecisionTotal, LeasesActive, ProvidersGauge,
+        SchedulerCandidatePriceUSDPer1kOutput, SchedulerSelectedPriceUSDPer1kOutput,
+        HedgeFanoutGauge, HedgeFanoutHistogram, LeaseCanceledTotal, LeaseExpiredTotal, FirstTokenLatencyMS,
+        ProviderJoinTotal, ProviderLeaveTotal)
 }
