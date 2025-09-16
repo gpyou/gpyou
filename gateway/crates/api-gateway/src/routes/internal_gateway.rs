@@ -5,6 +5,7 @@ use uuid::Uuid;
 
 use super::AppState;
 use crate::errors::ApiError;
+use crate::studio::events as studio_events;
 
 // POST /internal/gateway/lease/create
 #[derive(Deserialize)]
@@ -277,5 +278,47 @@ pub async fn lease_end(
     }
 
     tx.commit().await.map_err(|e| ApiError::Anyhow(e.into()))?;
+    Ok(Json(serde_json::json!({"status":"ok"})))
+}
+
+// POST /internal/gateway/studio/:lease_id/progress
+#[derive(Deserialize)]
+pub struct StudioProgressReq {
+    pub pct: Option<f32>,
+    pub stage: Option<String>,
+    pub message: Option<String>,
+    pub preview: Option<String>,
+}
+
+pub async fn studio_progress(
+    State(state): State<AppState>,
+    Path(lease_id): Path<Uuid>,
+    Json(pg): Json<StudioProgressReq>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    // Resolve lease → job
+    let row = sqlx::query("SELECT job_id FROM studio_leases WHERE id=$1")
+        .bind(lease_id)
+        .fetch_optional(&state.db)
+        .await
+        .map_err(|e| ApiError::Anyhow(e.into()))?;
+    let Some(r) = row else { return Err(ApiError::Anyhow(anyhow::anyhow!("lease not found"))); };
+    let job_id: Uuid = r.get("job_id");
+
+    // Update last_progress + progress_note (best effort)
+    let _ = sqlx::query("UPDATE studio_leases SET last_progress=now(), progress_note=$2 WHERE id=$1")
+        .bind(lease_id)
+        .bind(pg.message.as_deref())
+        .execute(&state.db)
+        .await;
+
+    // Fan-out to SSE subscribers
+    studio_events::publish_progress(
+        job_id,
+        pg.pct,
+        pg.stage.as_deref(),
+        pg.message.as_deref(),
+        pg.preview.as_deref(),
+    );
+
     Ok(Json(serde_json::json!({"status":"ok"})))
 }

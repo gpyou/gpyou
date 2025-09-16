@@ -174,9 +174,11 @@ pub async fn heartbeat(
             job_id,
             spec,
         });
+
+        // Fan out status change to SSE listeners
+        crate::studio::events::publish_status(job_id, "ASSIGNED");
     }
     tx.commit().await.map_err(|e| ApiError::Anyhow(e.into()))?;
-
     Ok(Json(HeartbeatResp { assigned }))
 }
 
@@ -217,6 +219,16 @@ pub async fn lease_progress(
     .execute(&state.db)
     .await
     .map_err(|e| ApiError::Anyhow(e.into()))?;
+
+    // Fan out SSE progress (best effort)
+    if let Ok(Some(r)) = sqlx::query("SELECT job_id FROM studio_leases WHERE id=$1")
+        .bind(lease_id)
+        .fetch_optional(&state.db)
+        .await
+    {
+        let job_id: Uuid = r.get("job_id");
+        crate::studio::events::publish_progress(job_id, None, pg.stage.as_deref(), pg.note.as_deref(), None);
+    }
     Ok("ok".into())
 }
 
@@ -385,6 +397,38 @@ pub async fn lease_complete(
     }
 
     Ok("ok".into())
+}
+
+#[derive(Serialize)]
+pub struct LeaseStatusResp { pub lease_id: Uuid, pub status: String, pub job_status: String }
+
+/// Provider can poll lease/job status to react to cancel promptly.
+pub async fn lease_get(
+    State(state): State<AppState>,
+    ProviderAuth(p): ProviderAuth,
+    Path(lease_id): Path<Uuid>,
+) -> Result<Json<LeaseStatusResp>, ApiError> {
+    let row = sqlx::query(
+        r#"
+        SELECT l.status::text AS lease_status, j.status::text AS job_status
+        FROM studio_leases l
+        JOIN studio_jobs j ON j.id = l.job_id
+        WHERE l.id=$1 AND l.provider_id=$2
+        "#,
+    )
+    .bind(lease_id)
+    .bind(p.provider_id)
+    .fetch_optional(&state.db)
+    .await
+    .map_err(|e| ApiError::Anyhow(e.into()))?;
+
+    if let Some(r) = row {
+        let lease_status: String = r.get("lease_status");
+        let job_status: String = r.get("job_status");
+        Ok(Json(LeaseStatusResp { lease_id, status: lease_status, job_status }))
+    } else {
+        Err(ApiError::Anyhow(anyhow::anyhow!("not found")))
+    }
 }
 
 // —— LLM: provider ACK start — marks job RUNNING and flips/creates lease to RUNNING for this provider

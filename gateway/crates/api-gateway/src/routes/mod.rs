@@ -131,6 +131,8 @@ pub fn routes() -> Router<AppState> {
         // Studio
         .route("/v1/studio/jobs", post(studio::create_job))
         .route("/v1/studio/jobs/{id}", get(studio::job_status))
+        .route("/v1/studio/jobs/{id}", delete(studio::job_cancel))
+        .route("/v1/studio/jobs/{id}/events", get(studio::job_events))
         .route("/v1/studio/upload-url", post(studio::upload_url))
         .route("/v1/studio/download-url", get(studio::download_url))
         // LLM job status
@@ -158,11 +160,17 @@ pub fn routes() -> Router<AppState> {
             "/v1/studio/leases/{lease_id}/complete",
             post(providers::lease_complete),
         )
+        .route(
+            "/v1/studio/leases/{lease_id}",
+            get(providers::lease_get),
+        )
         // Internal (Relay ↔ Gateway): Lease lifecycle for LLM hedging
         .route("/internal/gateway/lease/create", post(internal_gateway::lease_create))
         .route("/internal/gateway/lease/:id/ack", post(internal_gateway::lease_ack))
         .route("/internal/gateway/lease/:id/winner", post(internal_gateway::lease_winner))
         .route("/internal/gateway/lease/:id/end", post(internal_gateway::lease_end))
+        // Internal: Studio progress fanout (Relay → Gateway)
+        .route("/internal/gateway/studio/:lease_id/progress", post(internal_gateway::studio_progress))
         // Provider Onboarding (KYC-lite)
         .route("/v1/providers/onboard/start", post(providers_onboard::start))
         .route(

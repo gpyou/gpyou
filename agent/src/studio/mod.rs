@@ -32,7 +32,12 @@ struct StudioSpec {
 }
 
 #[derive(Serialize)]
-struct ProgressReq<'a> { #[serde(skip_serializing_if = "Option::is_none")] stage: Option<&'a str>, #[serde(skip_serializing_if = "Option::is_none")] note: Option<&'a str> }
+struct ProgressReq<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")] pct: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")] stage: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")] message: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")] preview: Option<&'a str>,
+}
 
 #[derive(Serialize)]
 struct CompleteReq<'a> {
@@ -61,12 +66,14 @@ impl StudioRunner for DefaultStudioRunner {
             .context("invalid Studio spec")?;
 
         // Start progress loop (simple milestones)
-        let base = cfg.gateway_base.clone().ok_or_else(|| anyhow!("GATEWAY_BASE required"))?;
-        let progress_url = format!("{}/v1/studio/leases/{}/progress", base.trim_end_matches('/'), lease_id);
-        let complete_url = format!("{}/v1/studio/leases/{}/complete", base.trim_end_matches('/'), lease_id);
+        let gbase = cfg.gateway_base.clone().ok_or_else(|| anyhow!("GATEWAY_BASE required"))?;
+        // Progress posts go to Relay (forwarded/debounced)
+        let progress_url = format!("{}/v1/studio/leases/{}/progress", cfg.relay_base.trim_end_matches('/'), lease_id);
+        // Completion posts go to Gateway
+        let complete_url = format!("{}/v1/studio/leases/{}/complete", gbase.trim_end_matches('/'), lease_id);
 
         // Optimistically mark RUNNING
-        let _ = post_progress(http, &progress_url, Some("started"), Some("accepted"), cfg).await;
+        let _ = post_progress(http, lease_id, &progress_url, None, Some("started"), Some("accepted"), None, cfg).await;
 
         // If Comfy direct mode available and spec includes a graph, run it end-to-end
         if let (Some(comfy), Some(graph)) = (cfg.comfy_direct_url.as_deref(), spec.graph_json.as_ref()) {
@@ -87,14 +94,41 @@ impl StudioRunner for DefaultStudioRunner {
     }
 }
 
-async fn post_progress(http: &reqwest::Client, url: &str, stage: Option<&str>, note: Option<&str>, _cfg: &Config) -> Result<()> {
-    let body = ProgressReq { stage, note };
-    let _ = http
-        .post(url)
-        .header("X-Provider-Key", std::env::var("PROVIDER_KEY").unwrap_or_default())
-        .json(&body)
-        .send()
-        .await?;
+async fn post_progress(
+    http: &reqwest::Client,
+    lease_id: Uuid,
+    url_relay: &str,
+    pct: Option<f32>,
+    stage: Option<&str>,
+    message: Option<&str>,
+    preview: Option<&str>,
+    cfg: &Config,
+) -> Result<()> {
+    let body = ProgressReq { pct, stage, message, preview };
+    let mut forwarded = false;
+    // Try Relay first
+    if !url_relay.is_empty() {
+        if let Ok(resp) = http
+            .post(url_relay)
+            .header("X-Provider-Key", std::env::var("PROVIDER_KEY").unwrap_or_default())
+            .json(&body)
+            .send()
+            .await
+        {
+            if resp.status().is_success() { forwarded = true; }
+        }
+    }
+    if !forwarded {
+        if let Some(base) = cfg.gateway_base.as_deref() {
+            let url_gateway = format!("{}/v1/studio/leases/{}/progress", base.trim_end_matches('/'), lease_id);
+            let _ = http
+            .post(&url_gateway)
+            .header("X-Provider-Key", std::env::var("PROVIDER_KEY").unwrap_or_default())
+            .json(&body)
+            .send()
+            .await;
+        }
+    }
     // ignore errors on progress
     Ok(())
 }
@@ -107,10 +141,26 @@ fn cancel_flag_path(lease_id: Uuid) -> PathBuf {
     p
 }
 
-async fn is_canceled(lease_id: Uuid) -> bool {
+async fn is_canceled_local(lease_id: Uuid) -> bool {
     tokio::task::spawn_blocking(move || cancel_flag_path(lease_id).exists())
         .await
         .unwrap_or(false)
+}
+
+async fn is_canceled_remote(http: &reqwest::Client, cfg: &Config, lease_id: Uuid) -> bool {
+    let base = match cfg.gateway_base.as_deref() { Some(b) => b, None => return false };
+    let url = format!("{}/v1/studio/leases/{}", base.trim_end_matches('/'), lease_id);
+    let res = http
+        .get(&url)
+        .header("X-Provider-Key", std::env::var("PROVIDER_KEY").unwrap_or_default())
+        .send()
+        .await;
+    let Ok(resp) = res else { return false };
+    if !resp.status().is_success() { return false }
+    let v: serde_json::Value = match resp.json().await { Ok(v) => v, Err(_) => return false };
+    let st = v.get("status").and_then(|s| s.as_str()).unwrap_or("").to_string();
+    let job = v.get("job_status").and_then(|s| s.as_str()).unwrap_or("").to_string();
+    st.eq_ignore_ascii_case("CANCELED") || job.eq_ignore_ascii_case("CANCELED")
 }
 
 async fn complete_canceled(
@@ -140,14 +190,14 @@ async fn synthetic_run(
     let interval = cfg.progress_interval;
     let mut last_percent = 0u32;
     // Basic milestones
-    post_progress(http, progress_url, Some("queued"), Some("scheduled"), cfg).await.ok();
+    post_progress(http, lease_id, progress_url, Some(0.0), Some("queued"), Some("scheduled"), None, cfg).await.ok();
     sleep(Duration::from_millis(300)).await;
-    post_progress(http, progress_url, Some("generating"), Some("starting sampler"), cfg).await.ok();
+    post_progress(http, lease_id, progress_url, None, Some("generating"), Some("starting sampler"), None, cfg).await.ok();
 
     for i in 1..=steps {
         // Early cancel check (hedge loser / user cancel)
-        if is_canceled(lease_id).await {
-            post_progress(http, progress_url, Some("canceled"), Some("stopping pipeline"), cfg).await.ok();
+        if is_canceled_local(lease_id).await || is_canceled_remote(http, cfg, lease_id).await {
+            post_progress(http, lease_id, progress_url, None, Some("canceled"), Some("stopping pipeline"), None, cfg).await.ok();
             complete_canceled(http, complete_url, &spec.model).await.ok();
             return Ok(());
         }
@@ -155,7 +205,7 @@ async fn synthetic_run(
         if pct >= last_percent.saturating_add(10) || i == steps / 2 || i == steps {
             let stage = format!("denoise:step_{}/{}", i, steps);
             let note = if i == steps / 2 { Some("halfway; preview soon") } else { None };
-            let _ = post_progress(http, progress_url, Some(&stage), note, cfg).await;
+            let _ = post_progress(http, lease_id, progress_url, Some(pct as f32), Some(&stage), note, None, cfg).await;
             last_percent = pct;
         }
         // Mid-run preview
@@ -163,15 +213,15 @@ async fn synthetic_run(
             let preview_data_url = make_placeholder_png(spec.width.min(512), spec.height.min(512), 0x66)
                 .unwrap_or_default()
                 .0;
-            let _ = post_progress(http, progress_url, Some("preview"), Some(&preview_data_url), cfg).await;
+            let _ = post_progress(http, lease_id, progress_url, None, Some("preview"), None, Some(&preview_data_url), cfg).await;
             if matches!(spec.kind, StudioKind::ImageUpscale) || spec.upscale_factor.unwrap_or(1) > 1 {
-                let _ = post_progress(http, progress_url, Some("upscaling"), Some("refining details"), cfg).await;
+                let _ = post_progress(http, lease_id, progress_url, None, Some("upscaling"), Some("refining details"), None, cfg).await;
             }
         }
         sleep(interval.min(Duration::from_millis(2500))).await;
     }
 
-    post_progress(http, progress_url, Some("finishing"), Some("assembling assets"), cfg).await.ok();
+    post_progress(http, lease_id, progress_url, None, Some("finishing"), Some("assembling assets"), None, cfg).await.ok();
     // Final image
     let (final_url, final_bytes) = make_placeholder_png(spec.width, spec.height, 0xAA).unwrap_or_default();
     let assets = vec![AssetIn {
@@ -240,7 +290,7 @@ async fn run_comfy(
     // Submit graph
     let prompt_url = format!("{}/prompt", comfy_base.trim_end_matches('/'));
     let body = serde_json::json!({ "prompt": graph, "client_id": lease_id.to_string() });
-    post_progress(http, progress_url, Some("queued"), Some("submitted to Comfy"), cfg).await.ok();
+    post_progress(http, lease_id, progress_url, Some(0.0), Some("queued"), Some("submitted to Comfy"), None, cfg).await.ok();
     let res = http.post(&prompt_url).json(&body).send().await?;
     if !res.status().is_success() {
         return Err(anyhow!("comfy submit failed: {}", res.status()));
@@ -258,13 +308,13 @@ async fn run_comfy(
 
     loop {
         // Early cancel check
-        if is_canceled(lease_id).await {
-            post_progress(http, progress_url, Some("canceled"), Some("stopping pipeline"), cfg).await.ok();
+        if is_canceled_local(lease_id).await || is_canceled_remote(http, cfg, lease_id).await {
+            post_progress(http, lease_id, progress_url, None, Some("canceled"), Some("stopping pipeline"), None, cfg).await.ok();
             complete_canceled(http, complete_url, &spec.model).await.ok();
             return Ok(());
         }
         if !posted_generating && start.elapsed() > Duration::from_millis(800) {
-            post_progress(http, progress_url, Some("generating"), Some("running graph"), cfg).await.ok();
+            post_progress(http, lease_id, progress_url, None, Some("generating"), Some("running graph"), None, cfg).await.ok();
             posted_generating = true;
         }
 
@@ -286,15 +336,15 @@ async fn run_comfy(
                             _ => {}
                         }
                         if let Some(p) = preview_data_url.as_deref() {
-                            post_progress(http, progress_url, Some("preview"), Some(p), cfg).await.ok();
+                            post_progress(http, lease_id, progress_url, None, Some("preview"), None, Some(p), cfg).await.ok();
                             posted_preview = true;
                             if matches!(spec.kind, StudioKind::ImageUpscale) || spec.upscale_factor.unwrap_or(1) > 1 {
-                                post_progress(http, progress_url, Some("upscaling"), Some("refining details"), cfg).await.ok();
+                                post_progress(http, lease_id, progress_url, None, Some("upscaling"), Some("refining details"), None, cfg).await.ok();
                             }
                         }
                     }
 
-                    post_progress(http, progress_url, Some("finishing"), Some("assembling assets"), cfg).await.ok();
+                    post_progress(http, lease_id, progress_url, None, Some("finishing"), Some("assembling assets"), None, cfg).await.ok();
                     // Complete with assets
                     let assets: Vec<AssetIn> = final_urls
                         .iter()
@@ -400,12 +450,12 @@ async fn run_diffusers_fallback(
     cfg: &Config,
     lease_id: Uuid,
 ) -> Result<()> {
-    post_progress(http, progress_url, Some("queued"), Some("starting local fallback"), cfg).await.ok();
-    post_progress(http, progress_url, Some("generating"), Some("python child running"), cfg).await.ok();
+    post_progress(http, lease_id, progress_url, Some(0.0), Some("queued"), Some("starting local fallback"), None, cfg).await.ok();
+    post_progress(http, lease_id, progress_url, None, Some("generating"), Some("python child running"), None, cfg).await.ok();
 
     // Early cancel check before doing heavy work
-    if is_canceled(lease_id).await {
-        post_progress(http, progress_url, Some("canceled"), Some("stopping pipeline"), cfg).await.ok();
+    if is_canceled_local(lease_id).await || is_canceled_remote(http, cfg, lease_id).await {
+        post_progress(http, lease_id, progress_url, None, Some("canceled"), Some("stopping pipeline"), None, cfg).await.ok();
         complete_canceled(http, complete_url, &spec.model).await.ok();
         return Ok(());
     }
@@ -467,8 +517,8 @@ if __name__ == '__main__':
     };
 
     // Cancel check after generation
-    if is_canceled(lease_id).await {
-        post_progress(http, progress_url, Some("canceled"), Some("stopping pipeline"), cfg).await.ok();
+    if is_canceled_local(lease_id).await || is_canceled_remote(http, cfg, lease_id).await {
+        post_progress(http, lease_id, progress_url, None, Some("canceled"), Some("stopping pipeline"), None, cfg).await.ok();
         complete_canceled(http, complete_url, &spec.model).await.ok();
         return Ok(());
     }
@@ -476,16 +526,16 @@ if __name__ == '__main__':
     // Preview
     if !bytes.is_empty() {
         if let Ok(preview) = make_preview_data_url(&bytes, spec.width.min(512), spec.height.min(512)) {
-            post_progress(http, progress_url, Some("preview"), Some(&preview), cfg).await.ok();
+            post_progress(http, lease_id, progress_url, None, Some("preview"), None, Some(&preview), cfg).await.ok();
         }
     } else {
         let preview = make_placeholder_png(spec.width.min(512), spec.height.min(512), 0x77)
             .unwrap_or_default()
             .0;
-        post_progress(http, progress_url, Some("preview"), Some(&preview), cfg).await.ok();
+        post_progress(http, lease_id, progress_url, None, Some("preview"), None, Some(&preview), cfg).await.ok();
     }
 
-    post_progress(http, progress_url, Some("finishing"), Some("assembling assets"), cfg).await.ok();
+    post_progress(http, lease_id, progress_url, None, Some("finishing"), Some("assembling assets"), None, cfg).await.ok();
 
     // Final asset as data URL + bytes
     let (final_url, final_bytes) = if !bytes.is_empty() {

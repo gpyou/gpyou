@@ -1,5 +1,9 @@
 // crates/api-gateway/src/routes/studio.rs
 use axum::{extract::{Path, State}, http::HeaderMap, Json};
+use axum::response::Response;
+use bytes::Bytes;
+use tokio::sync::mpsc;
+use tokio_stream::wrappers::ReceiverStream;
 use serde::{Serialize, Deserialize};
 use tracing::{error, info};
 use uuid::Uuid;
@@ -205,6 +209,9 @@ pub async fn create_job(
         estimate: StudioEstimate { wu_estimate: wu, price_usd: Some(price) },
     };
 
+    // Notify SSE listeners (early)
+    crate::studio::events::publish_status(job_id, "PENDING");
+
     // Notify connected providers over WebSocket (hybrid push/pull)
     {
         let kind = match spec.kind { crate::types::studio::StudioKind::ImageGenerate => "image.generate",
@@ -229,6 +236,91 @@ pub async fn create_job(
     }
 
     Ok(Json(resp))
+}
+
+/// Server-sent events: live job updates (status/progress) with heartbeats.
+pub async fn job_events(
+    State(state): State<AppState>,
+    ApiAuth(principal): ApiAuth,
+    Path(job_id): Path<Uuid>,
+    ) -> Result<Response, ApiError> {
+    // Authorize job belongs to project
+    let row = sqlx::query("SELECT id, status::text AS status FROM studio_jobs WHERE id=$1 AND project_id=$2")
+        .bind(job_id)
+        .bind(principal.project_id)
+        .fetch_optional(&state.db)
+        .await
+        .map_err(|e| ApiError::Anyhow(e.into()))?;
+
+    if row.is_none() {
+        // Not found or forbidden
+        return Err(ApiError::Anyhow(anyhow::anyhow!("not found")));
+    }
+
+    let (tx, rx) = mpsc::channel::<Result<Bytes, reqwest::Error>>(32);
+
+    // Spawn bridge task: subscribe to hub + periodically ping + initial status
+    tokio::spawn({
+        let db = state.db.clone();
+        async move {
+            let mut first = true;
+            let mut last_status: Option<String> = None;
+            // Initial status emit
+            if let Ok(Some(r)) = sqlx::query("SELECT status::text AS status FROM studio_jobs WHERE id=$1")
+                .bind(job_id)
+                .fetch_optional(&db)
+                .await
+            {
+                let status: String = r.get("status");
+                last_status = Some(status.clone());
+                let payload = serde_json::json!({"job_id": job_id, "status": status, "ts": chrono::Utc::now()});
+                let _ = tx.send(Ok(Bytes::from(format!("event: status\ndata: {}\n\n", payload.to_string())))).await;
+            }
+
+            let mut rx_b = crate::studio::events::subscribe(job_id);
+            let mut hb = tokio::time::interval(std::time::Duration::from_secs(3));
+            hb.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+
+            loop {
+                tokio::select! {
+                    _ = hb.tick() => {
+                        let _ = tx.send(Ok(Bytes::from("event: ping\ndata: {}\n\n")) ).await;
+                        // Also poll job status until terminal state as a fallback in case of missed events
+                        if let Ok(Some(r)) = sqlx::query("SELECT status::text AS status, ended_at FROM studio_jobs WHERE id=$1")
+                            .bind(job_id).fetch_optional(&db).await
+                        {
+                            let status: String = r.get("status");
+                            if first || last_status.as_deref() != Some(&status) {
+                                let payload = serde_json::json!({"job_id": job_id, "status": status, "ts": chrono::Utc::now()});
+                                let _ = tx.send(Ok(Bytes::from(format!("event: status\ndata: {}\n\n", payload.to_string())))).await;
+                                last_status = Some(status);
+                                first = false;
+                            }
+                            let ended_at: Option<chrono::DateTime<chrono::Utc>> = r.try_get("ended_at").ok().flatten();
+                            if ended_at.is_some() { break; }
+                        }
+                    }
+                    msg = rx_b.recv() => {
+                        match msg {
+                            Ok(b) => { let _ = tx.send(Ok(b)).await; }
+                            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => { /* drop lagged */ }
+                            Err(tokio::sync::broadcast::error::RecvError::Closed) => { break; }
+                        }
+                    }
+                }
+            }
+        }
+    });
+
+    let body = axum::body::Body::from_stream(ReceiverStream::new(rx));
+    let response = Response::builder()
+        .status(200)
+        .header("content-type", "text/event-stream")
+        .header("cache-control", "no-cache")
+        .header("x-accel-buffering", "no")
+        .body(body)
+        .map_err(|e| ApiError::Anyhow(e.into()))?;
+    Ok(response)
 }
 
 pub async fn job_status(
@@ -363,4 +455,37 @@ pub async fn download_url(
     let presigned = crate::storage::s3::presign_get(&state.cfg, &bucket, &key).await
         .map_err(|e| ApiError::Anyhow(e.into()))?;
     Ok(Json(DownloadUrlResp { url: presigned.url }))
+}
+
+pub async fn job_cancel(
+    State(state): State<AppState>,
+    ApiAuth(principal): ApiAuth,
+    Path(job_id): Path<Uuid>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let mut tx = state.db.begin().await.map_err(|e| ApiError::Anyhow(e.into()))?;
+    // Ensure ownership
+    let row = sqlx::query("SELECT 1 FROM studio_jobs WHERE id=$1 AND project_id=$2")
+        .bind(job_id)
+        .bind(principal.project_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|e| ApiError::Anyhow(e.into()))?;
+    if row.is_none() { return Err(ApiError::Anyhow(anyhow::anyhow!("not found"))); }
+
+    sqlx::query("UPDATE studio_jobs SET status='CANCELED', ended_at=now() WHERE id=$1 AND status IN ('PENDING','ASSIGNED','RUNNING')")
+        .bind(job_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| ApiError::Anyhow(e.into()))?;
+    sqlx::query("UPDATE studio_leases SET status='CANCELED', completed_at=now() WHERE job_id=$1 AND status IN ('ASSIGNED','RUNNING')")
+        .bind(job_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| ApiError::Anyhow(e.into()))?;
+    tx.commit().await.map_err(|e| ApiError::Anyhow(e.into()))?;
+
+    // Fan out status update
+    crate::studio::events::publish_status(job_id, "CANCELED");
+
+    Ok(Json(serde_json::json!({"status":"ok"})))
 }

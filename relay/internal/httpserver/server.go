@@ -21,6 +21,7 @@ import (
 	"github.com/gpyou/relay/internal/leases"
 	"github.com/gpyou/relay/internal/metrics"
 	"github.com/gpyou/relay/internal/registry"
+	"github.com/gpyou/relay/internal/studio"
 	"github.com/gpyou/relay/internal/scheduler"
 	"github.com/gpyou/relay/internal/types"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
@@ -36,6 +37,7 @@ type Server struct {
 	// readonly is dynamic; can be toggled by leader election
 	readonly atomic.Bool
 	router   http.Handler
+	prog     *studio.ProgressDebouncer
 }
 
 func New(log *slog.Logger, cfg config.Config, reg registry.Store, sch *scheduler.Scheduler, ls leases.StoreIface) *Server {
@@ -46,6 +48,7 @@ func New(log *slog.Logger, cfg config.Config, reg registry.Store, sch *scheduler
 		sch:  sch,
 		ls:   ls,
 		pkey: auth.NewProviderKeyAuthFromEnv(),
+		prog: studio.NewProgressDebouncer(),
 	}
 	s.readonly.Store(cfg.Readonly)
 	r := chi.NewRouter()
@@ -74,6 +77,9 @@ func New(log *slog.Logger, cfg config.Config, reg registry.Store, sch *scheduler
 	// Back-compat aliases used by current Gateway
 	r.Post("/v1/schedule/chat", s.scheduleChat)
 	r.Post("/v1/decisions/{id}/finish", s.jobsRelease)
+
+	// Studio progress forwarder (Agent -> Relay -> Gateway)
+	r.Post("/v1/studio/leases/{lease_id}/progress", s.studioProgress)
 
 	// Internal assignment endpoint: Relay selects providers and persists leases in Gateway DB
 	r.Post("/internal/relay/assign", s.internalAssign)
@@ -118,6 +124,48 @@ func (s *Server) write(w http.ResponseWriter, code int, v any) {
 			s.log.Warn("failed to encode response", "err", err)
 		}
 	}
+}
+
+type studioProgressReq struct {
+    Pct     *float32 `json:"pct,omitempty"`
+    Stage   *string  `json:"stage,omitempty"`
+    Message *string  `json:"message,omitempty"`
+    Preview *string  `json:"preview,omitempty"`
+}
+
+// Accepts agent progress and forwards (debounced) to Gateway internal endpoint.
+func (s *Server) studioProgress(w http.ResponseWriter, r *http.Request) {
+    leaseID := chi.URLParam(r, "lease_id")
+    var req studioProgressReq
+    if !s.decode(w, r, &req) { return }
+
+    // Debounce to reduce chatter
+    if !s.prog.Allow(leaseID, 500*time.Millisecond) {
+        w.WriteHeader(http.StatusNoContent)
+        return
+    }
+
+    if s.cfg.GatewayBaseURL == "" {
+        http.Error(w, "gateway base url not configured", http.StatusFailedDependency)
+        return
+    }
+    // Forward to Gateway internal
+    gwURL := strings.TrimRight(s.cfg.GatewayBaseURL, "/") + "/internal/gateway/studio/" + leaseID + "/progress"
+    ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+    defer cancel()
+    buf, _ := json.Marshal(req)
+    httpReq, _ := http.NewRequestWithContext(ctx, http.MethodPost, gwURL, strings.NewReader(string(buf)))
+    httpReq.Header.Set("content-type", "application/json")
+    if s.cfg.GatewayInternalKey != "" {
+        httpReq.Header.Set("Authorization", "Bearer "+s.cfg.GatewayInternalKey)
+    }
+    resp, err := http.DefaultClient.Do(httpReq)
+    if err != nil {
+        http.Error(w, "gateway forward failed", http.StatusBadGateway)
+        return
+    }
+    defer resp.Body.Close()
+    w.WriteHeader(resp.StatusCode)
 }
 
 // corsMiddleware sets permissive CORS headers suitable for local development
