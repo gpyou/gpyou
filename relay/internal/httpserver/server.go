@@ -25,6 +25,8 @@ import (
 	"github.com/gpyou/relay/internal/scheduler"
 	"github.com/gpyou/relay/internal/types"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
+	"github.com/gorilla/websocket"
+	"sync"
 )
 
 type Server struct {
@@ -38,6 +40,13 @@ type Server struct {
 	readonly atomic.Bool
 	router   http.Handler
 	prog     *studio.ProgressDebouncer
+
+	// WS hub: providerID -> client
+	wsMu    sync.RWMutex
+	wsConns map[string]*wsClient
+	// Assignment queue per provider for WS push / pull fallback
+	qMu     sync.Mutex
+	assignQ map[string][]types.WSAssignment
 }
 
 func New(log *slog.Logger, cfg config.Config, reg registry.Store, sch *scheduler.Scheduler, ls leases.StoreIface) *Server {
@@ -50,6 +59,8 @@ func New(log *slog.Logger, cfg config.Config, reg registry.Store, sch *scheduler
 		pkey: auth.NewProviderKeyAuthFromEnv(),
 		prog: studio.NewProgressDebouncer(),
 	}
+	s.wsConns = make(map[string]*wsClient)
+	s.assignQ = make(map[string][]types.WSAssignment)
 	s.readonly.Store(cfg.Readonly)
 	r := chi.NewRouter()
 
@@ -71,6 +82,7 @@ func New(log *slog.Logger, cfg config.Config, reg registry.Store, sch *scheduler
 
 	// v0 endpoints
 	r.Post("/v1/provider/heartbeat", s.providerHeartbeat)
+	r.Get("/v1/provider/ws", s.providerWS)
 	r.Post("/v1/jobs/assign", s.jobsAssign)
     r.Post("/v1/jobs/release", s.jobsRelease)
     // Pull fallback: providers may poll for assignments
