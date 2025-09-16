@@ -73,3 +73,26 @@ func TestRegistryCandidates(t *testing.T) {
 		t.Fatalf("expected no 2-GPU candidates, got %+v", c2)
 	}
 }
+
+func TestCacheTTLNormalization(t *testing.T) {
+    logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+    r := &Registry{byID: make(map[string]*Provider), logger: logger, ttl: 50 * time.Millisecond}
+    r.ticker = time.NewTicker(10 * time.Millisecond)
+    r.done = make(chan struct{})
+    go r.gc()
+    defer r.Close()
+
+    // First heartbeat advertises model A
+    r.Upsert(types.Heartbeat{ProviderID: "p1", ProviderURL: "http://p1", MaxConcurrency: 1, Cache: types.CacheInfo{BaseModels: []string{"A"}}})
+    snap := r.Snapshot()
+    if got := snap["p1"].HB.Cache.BaseModels; len(got) != 1 || strings.ToLower(got[0]) != "a" {
+        t.Fatalf("expected cache [a], got %+v", got)
+    }
+    // Wait past TTL without re-advertising; cache entry should drop
+    time.Sleep(60 * time.Millisecond)
+    r.Upsert(types.Heartbeat{ProviderID: "p1", ProviderURL: "http://p1", MaxConcurrency: 1})
+    snap2 := r.Snapshot()
+    if got := snap2["p1"].HB.Cache.BaseModels; len(got) != 0 {
+        t.Fatalf("expected cache to expire, got %+v", got)
+    }
+}

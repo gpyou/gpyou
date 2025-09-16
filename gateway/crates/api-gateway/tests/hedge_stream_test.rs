@@ -213,11 +213,7 @@ async fn hedge_backup_wins_and_loser_finished() {
         top_p: None,
         gpu_count: None,
     };
-    let principal = api_gateway::auth::ApiPrincipal {
-        project_id: uuid::Uuid::new_v4(),
-        api_key_id: uuid::Uuid::new_v4(),
-        prefix: "test".into(),
-    };
+    let principal = api_gateway::auth::ApiPrincipal { project_id: uuid::Uuid::new_v4(), api_key_id: uuid::Uuid::new_v4(), rl_refill: 1, rl_burst: 10, prefix: "test".into() };
     let headers = HeaderMap::new();
     let resp = chat::chat_completions(
         State(state),
@@ -303,11 +299,7 @@ async fn hedge_primary_wins_and_backup_never_starts() {
         top_p: None,
         gpu_count: None,
     };
-    let principal = api_gateway::auth::ApiPrincipal {
-        project_id: uuid::Uuid::new_v4(),
-        api_key_id: uuid::Uuid::new_v4(),
-        prefix: "test".into(),
-    };
+    let principal = api_gateway::auth::ApiPrincipal { project_id: uuid::Uuid::new_v4(), api_key_id: uuid::Uuid::new_v4(), rl_refill: 1, rl_burst: 10, prefix: "test".into() };
     let headers = HeaderMap::new();
     let resp = chat::chat_completions(
         State(state),

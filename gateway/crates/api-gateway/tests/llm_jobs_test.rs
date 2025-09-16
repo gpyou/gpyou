@@ -134,11 +134,7 @@ async fn llm_job_lifecycle_direct_vllm() {
         top_p: None,
         gpu_count: None,
     };
-    let principal = api_gateway::auth::ApiPrincipal {
-        project_id,
-        api_key_id,
-        prefix: "test".into(),
-    };
+    let principal = api_gateway::auth::ApiPrincipal { project_id, api_key_id, rl_refill: 1, rl_burst: 10, prefix: "test".into() };
     let headers = HeaderMap::new();
     let resp = chat::chat_completions(
         axum::extract::State(state),
