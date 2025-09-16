@@ -2,15 +2,16 @@
 package registry
 
 import (
-	"context"
-	"log/slog"
-	"maps"
-	"slices"
-	"strings"
-	"sync"
-	"time"
+    "context"
+    "log/slog"
+    "maps"
+    "slices"
+    "strings"
+    "sync"
+    "time"
 
-	"github.com/gpyou/relay/internal/types"
+    "github.com/gpyou/relay/internal/types"
+    "github.com/gpyou/relay/internal/metrics"
 )
 
 type Provider struct {
@@ -51,6 +52,8 @@ func (r *Registry) Upsert(hb types.Heartbeat) {
     p := r.byID[hb.ProviderID]
     if p == nil {
         p = &Provider{cacheLast: make(map[string]time.Time)}
+        // Count provider joins
+        metrics.ProviderJoinTotal.WithLabelValues(strings.ToLower(hb.Region)).Inc()
     }
 	// Seed EWMA if provided and not set
 	if p.EWMAms <= 0 && hb.P95ms > 0 {
@@ -86,8 +89,10 @@ func (r *Registry) gc() {
 			r.mu.Lock()
 			for id, p := range r.byID {
 				if p.LastSeen.Before(exp) {
-					r.logger.Warn("provider expired", "provider_id", id)
-					delete(r.byID, id)
+            		r.logger.Warn("provider expired", "provider_id", id)
+                    // Count provider leaves with reason=expired
+                    metrics.ProviderLeaveTotal.WithLabelValues(strings.ToLower(p.HB.Region), "expired").Inc()
+            		delete(r.byID, id)
 				}
 			}
 			r.mu.Unlock()
