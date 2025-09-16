@@ -1,0 +1,29 @@
+groups:
+  - name: gateway-alerts
+    rules:
+      - alert: GatewayHighErrorRate
+        expr: sum(rate(gpy_llm_jobs_total{status=~"FAILED|EXPIRED|CANCELED"}[5m])) / clamp_min(sum(rate(gpy_llm_jobs_total[5m])), 1) > 0.2
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High LLM job error rate (>20%)"
+          description: "Investigate providers and queue health."
+      - alert: GatewayDeepQueue
+        expr: sum(gpy_llm_queue_depth) > 50
+        for: 10m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Deep LLM queue (sum > 50)"
+          description: "Scale providers or reduce ingress."
+  - name: relay-alerts
+    rules:
+      - alert: LowProvidersOnline
+        expr: relay_registry_providers < 1
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Low providers online (<1)"
+          description: "Heartbeat/reg connectivity problem or empty pool."
