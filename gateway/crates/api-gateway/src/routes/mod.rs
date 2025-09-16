@@ -93,6 +93,7 @@ pub fn routes() -> Router<AppState> {
         .route("/v1/embeddings", post(embeddings::embeddings))
         .route("/v1/models", get(models::models))
         .route("/v1/pricing", get(pricing::public_pricing))
+        .route("/v1/pricing/models", get(pricing::public_pricing_models))
         // Public job status (alias non-llm prefix, minimal view)
         .route("/v1/jobs/{id}", get(llm::job_status_public))
         .route("/v1/jobs/{id}", delete(llm::job_cancel))
@@ -240,6 +241,11 @@ pub fn routes() -> Router<AppState> {
         .route(
             "/v1/internal/providers/{id}/pricing",
             get(provider_pricing::get_pricing_internal).post(provider_pricing::upsert_pricing_internal),
+        )
+        // Back-compat: simple internal endpoint to ingest a single provider quote
+        .route(
+            "/internal/provider_pricing",
+            post(provider_pricing::upsert_pricing_compat_single),
         )
         // Well-known signer registry
         .route(

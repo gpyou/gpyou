@@ -228,6 +228,97 @@ func (s *Server) providerHeartbeat(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// ——— Provider WebSocket (agent NAT path) ———
+
+type wsClient struct {
+    id   string
+    conn *websocket.Conn
+}
+
+func (s *Server) providerWS(w http.ResponseWriter, r *http.Request) {
+    // provider id from query param
+    id := r.URL.Query().Get("id")
+    if id == "" {
+        http.Error(w, "missing provider id (query id)", http.StatusBadRequest)
+        return
+    }
+    // Optional provider key check
+    if s.pkey.Enabled() {
+        if !s.pkey.Check(id, r.Header.Get("X-Provider-Key")) {
+            http.Error(w, "unauthorized provider", http.StatusUnauthorized)
+            return
+        }
+    }
+    // Upgrade
+    up := websocket.Upgrader{
+        CheckOrigin: func(r *http.Request) bool { return true },
+        EnableCompression: true,
+    }
+    c, err := up.Upgrade(w, r, nil)
+    if err != nil { return }
+
+    // Replace any existing connection
+    s.wsMu.Lock()
+    if prev, ok := s.wsConns[id]; ok {
+        _ = prev.conn.Close()
+    }
+    s.wsConns[id] = &wsClient{id: id, conn: c}
+    s.wsMu.Unlock()
+
+    // Send hello
+    _ = c.WriteJSON(types.WSRelayMsg{Type: "hello", Role: "provider"})
+
+    // Attempt to drain any queued assignments immediately
+    s.pushQueuedAssignments(id)
+
+    // Heartbeat/idle management
+    idle := 60 * time.Second
+    _ = c.SetReadDeadline(time.Now().Add(idle))
+    c.SetPongHandler(func(string) error {
+        return c.SetReadDeadline(time.Now().Add(idle))
+    })
+
+    // Read loop: provider -> relay messages
+    for {
+        var msg types.WSProviderMsg
+        if err := c.ReadJSON(&msg); err != nil {
+            break
+        }
+        switch strings.ToLower(msg.Type) {
+        case "keepalive":
+            if msg.LeaseID != "" {
+                s.ls.Refresh(msg.LeaseID)
+            }
+        default:
+            // ignore
+        }
+    }
+
+    // cleanup
+    s.wsMu.Lock()
+    if cur, ok := s.wsConns[id]; ok && cur.conn == c {
+        delete(s.wsConns, id)
+    }
+    s.wsMu.Unlock()
+    _ = c.Close()
+}
+
+// pushQueuedAssignments flushes any queued assignments to a connected client.
+func (s *Server) pushQueuedAssignments(providerID string) {
+    s.wsMu.RLock()
+    cli, ok := s.wsConns[providerID]
+    s.wsMu.RUnlock()
+    if !ok { return }
+    // Pop snapshot of queue under lock
+    s.qMu.Lock()
+    items := s.assignQ[providerID]
+    if len(items) > 0 { s.assignQ[providerID] = nil }
+    s.qMu.Unlock()
+    if len(items) == 0 { return }
+    // Send in a single envelope
+    _ = cli.conn.WriteJSON(types.WSRelayMsg{Type: "assign", Assignments: items})
+}
+
 // Back-compat with Gateway’s /v1/schedule/chat
 func (s *Server) scheduleChat(w http.ResponseWriter, r *http.Request) {
 	if s.Readonly() {
@@ -414,14 +505,33 @@ func (s *Server) internalAssign(w http.ResponseWriter, r *http.Request) {
 	metrics.HedgeFanoutGauge.WithLabelValues(req.Model).Set(fanout)
 	metrics.HedgeFanoutHistogram.WithLabelValues(req.Model).Observe(fanout)
 
-	out := internalAssignResp{
-		DecisionID:   resp.DecisionID,
-		HedgeAfterMS: resp.HedgeAfterMS,
-		Primary:      resp.Primary,
-		Backup:       resp.Backup,
-		LeaseIDs:     lr.LeaseIDs,
-	}
-	s.write(w, http.StatusOK, out)
+    out := internalAssignResp{
+        DecisionID:   resp.DecisionID,
+        HedgeAfterMS: resp.HedgeAfterMS,
+        Primary:      resp.Primary,
+        Backup:       resp.Backup,
+        LeaseIDs:     lr.LeaseIDs,
+    }
+    // Stage push to providers (WS or pull)
+    providers := []string{out.Primary.ProviderID}
+    if out.Backup != nil { providers = append(providers, out.Backup.ProviderID) }
+    ttlSecs := int(s.cfg.LeaseTTL.Seconds())
+    for i, pid := range providers {
+        if i < len(out.LeaseIDs) {
+            s.enqueueAssignment(pid, out.LeaseIDs[i], ttlSecs)
+        }
+    }
+    s.write(w, http.StatusOK, out)
+}
+
+// enqueueAssignment stages an assignment for a provider and attempts immediate WS push.
+func (s *Server) enqueueAssignment(providerID, leaseID string, ttlSeconds int) {
+    if providerID == "" || leaseID == "" { return }
+    a := types.WSAssignment{LeaseID: leaseID, TTLSeconds: ttlSeconds}
+    s.qMu.Lock()
+    s.assignQ[providerID] = append(s.assignQ[providerID], a)
+    s.qMu.Unlock()
+    s.pushQueuedAssignments(providerID)
 }
 
 // ---- URL validation helpers ----

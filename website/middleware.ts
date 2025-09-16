@@ -1,15 +1,45 @@
 import { NextResponse, type NextRequest } from "next/server";
 
 export async function middleware(req: NextRequest) {
-  const { pathname, search } = req.nextUrl;
+  const { pathname, search, origin } = req.nextUrl;
 
   // Skip middleware for public routes and assets
   if (
-    pathname.startsWith("/auth") ||
-    pathname.startsWith("/api") ||
     pathname.startsWith("/_next") ||
     pathname === "/favicon.ico"
   ) {
+    return NextResponse.next();
+  }
+
+  // Harden API routes with CSRF guard and tight CORS (same-origin only)
+  if (pathname.startsWith("/api")) {
+    const method = req.method.toUpperCase();
+    const requestOrigin = req.headers.get("origin") || "";
+    const referer = req.headers.get("referer") || "";
+    const sameOrigin = requestOrigin === origin || referer.startsWith(origin + "/");
+
+    if (method === "OPTIONS") {
+      // CORS preflight: only allow same-origin
+      if (!sameOrigin) {
+        return new NextResponse("CORS preflight blocked", { status: 403 });
+      }
+      const res = new NextResponse(null, { status: 204 });
+      res.headers.set("Access-Control-Allow-Origin", origin);
+      res.headers.set("Access-Control-Allow-Methods", "GET,POST,PUT,PATCH,DELETE,OPTIONS");
+      res.headers.set("Access-Control-Allow-Headers", "Content-Type, Authorization, Idempotency-Key, X-CSRF-Token");
+      res.headers.set("Access-Control-Allow-Credentials", "true");
+      res.headers.set("Vary", "Origin");
+      return res;
+    }
+
+    // For state-changing methods, enforce CSRF same-origin
+    if (["POST", "PUT", "PATCH", "DELETE"].includes(method)) {
+      if (!sameOrigin) {
+        return NextResponse.json({ error: "CSRF blocked" }, { status: 403 });
+      }
+    }
+
+    // For allowed same-origin calls, continue
     return NextResponse.next();
   }
 
@@ -78,5 +108,5 @@ export async function middleware(req: NextRequest) {
 }
 
 export const config = {
-  matcher: ["/((?!api|_next/static|_next/image|favicon.ico|auth).*)"],
+  matcher: ["/((?!_next/static|_next/image|favicon.ico).*)"],
 };
