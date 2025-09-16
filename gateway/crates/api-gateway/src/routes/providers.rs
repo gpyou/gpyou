@@ -465,6 +465,7 @@ pub async fn lease_complete(
                         .flatten();
                     row.and_then(|r| r.try_get::<serde_json::Value, _>("moderation").ok())
                 },
+                hedge_group: None,
             };
             let base_pricing = crate::pricing::for_model(&model);
             let bill = crate::receipts::BillingFields {

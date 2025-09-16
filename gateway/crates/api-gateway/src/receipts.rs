@@ -38,6 +38,7 @@ pub struct ReceiptExtras<'a> {
     pub request_sha256: Option<Vec<u8>>,
     pub response_sha256: Option<Vec<u8>>,
     pub studio_json: Option<serde_json::Value>,
+    pub hedge_group: Option<&'a str>,
 }
 
 /// Optional billing metrics written alongside the receipt row.
@@ -197,11 +198,12 @@ pub async fn insert_signed_receipt_billed(
             endpoint, request_id, input_bytes, output_bytes, status_code,
             request_sha256, response_sha256, studio_json,
             price_usd, wu, multiplier,
-            price_usd_per_1k_prompt, price_usd_per_1k_output, price_usd_per_wu, quote_id
+            price_usd_per_1k_prompt, price_usd_per_1k_output, price_usd_per_wu, quote_id,
+            hedge_group
         ) VALUES (
             $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,
             $14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,
-            $25,$26,$27,$28,$29,$30,$31,$32
+            $25,$26,$27,$28,$29,$30,$31,$32,$33
         )
         "#,
     )
@@ -237,6 +239,7 @@ pub async fn insert_signed_receipt_billed(
     .bind(bill.price_usd_per_1k_output)
     .bind(bill.price_usd_per_wu)
     .bind(bill.quote_id)
+    .bind(extras.hedge_group)
     .execute(db)
     .await?;
     Ok(())
