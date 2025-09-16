@@ -210,7 +210,7 @@ export default function StudioAppPage() {
               </select>
             </div>
             <div className="flex items-center gap-2 text-sm">
-              <Link href="/pricing" className="rounded-md border border-neutral-700 px-3 py-1.5 hover:bg-neutral-900">Buy credits</Link>
+              <Link href="/dashboard/billing/credits" className="rounded-md border border-neutral-700 px-3 py-1.5 hover:bg-neutral-900">Buy credits</Link>
               <Link href="/dashboard/receipts" className="rounded-md border border-neutral-700 px-3 py-1.5 hover:bg-neutral-900">Receipts</Link>
               <Link href="/studio/vault" className="rounded-md border border-neutral-700 px-3 py-1.5 hover:bg-neutral-900">Vault</Link>
             </div>

@@ -10,6 +10,7 @@
     "lint": "eslint",
     "typecheck": "tsc --noEmit",
     "test": "node --test && npm run check:doc-prices",
+    "test:e2e": "playwright test",
     "check:doc-prices": "../scripts/check-doc-prices.sh"
   },
   "dependencies": {
@@ -22,6 +23,7 @@
     "viem": "^2.21.0"
   },
   "devDependencies": {
+    "@playwright/test": "^1.51.1",
     "@eslint/eslintrc": "^3",
     "@tailwindcss/postcss": "^4",
     "@types/node": "^20",
