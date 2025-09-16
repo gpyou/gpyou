@@ -24,20 +24,21 @@ contract DeployMerklePayouts is Script {
 
         vm.stopBroadcast();
 
-        // Serialize and write addresses artifact
+        // Serialize and write addresses artifact under contracts/addresses/
         string memory obj = "addresses";
         string memory json = vm.serializeAddress(obj, "MerklePayouts", address(payouts));
         json = vm.serializeAddress(obj, "GPY", token);
         json = vm.serializeUint(obj, "chainId", block.chainid);
-        vm.writeJson(json, string.concat("addresses/", _chainFileName()));
+        string memory path = string.concat("addresses/", _fileName());
+        vm.writeJson(json, path);
     }
 
-    function _chainFileName() internal view returns (string memory) {
-        // Only write the requested file name for Arbitrum Sepolia else fallback to chainid file
+    function _fileName() internal view returns (string memory) {
+        // Use per-contract file names to avoid overwrite when deploying multiple contracts
         if (block.chainid == 421_614) {
-            return "arbitrum-sepolia.json";
+            return "merkle-payouts.arbitrum-sepolia.json";
         }
-        return string.concat(_toString(block.chainid), ".json");
+        return string.concat("merkle-payouts.", _toString(block.chainid), ".json");
     }
 
     function _toString(uint256 value) internal pure returns (string memory) {
@@ -59,4 +60,3 @@ contract DeployMerklePayouts is Script {
         return string(buffer);
     }
 }
-
