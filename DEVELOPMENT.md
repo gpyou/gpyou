@@ -85,6 +85,22 @@ make simnet-test       # simnet-up + simnet-test.sh
 make simnet-test-down  # run tests then simnet-down
 ```
 
+### Load test
+The simnet test script includes a basic concurrent load test that bangs Gateway's OpenAI-compatible `POST /v1/chat/completions` and reports success rate and latency percentiles.
+
+- Default: 50 RPS burst for 4 seconds (200 requests total)
+- Reports: success %, p50 and p95 latencies (ms)
+- Fails if success % < 99% (configurable)
+
+Tune with environment variables:
+
+```
+LT_RPS=75 LT_DURATION_S=6 LT_MIN_SUCCESS_RATE=0.995 make simnet-test
+```
+
+Additional knobs:
+- `LT_REQ_TIMEOUT_S` — per-request timeout in seconds (default 30)
+
 ## Notes
 - Migrations are applied by the `db-migrate` one-off service using `psql` against `gateway/migrations/*.sql` in lexical order.
 - Gateway binds to `0.0.0.0:8787` inside the container; exposed as `localhost:8787`.
@@ -94,4 +110,3 @@ make simnet-test-down  # run tests then simnet-down
 ## What to test in Admin
 - Settings page: Gateway health, list models (proxied to vLLM), daily usage, mint/list API keys.
 - Providers page: send Relay heartbeat (registers provider in Relay), send Gateway heartbeat (updates provider row; requires provider key or DEV override).
-
