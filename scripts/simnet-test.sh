@@ -175,3 +175,74 @@ check vllm vllm_chat_completion
 check vllm vllm_chat_completion_stream
 check vllm vllm_embeddings
 check agent-b agent_chat_completion
+
+# --- Basic load test against Gateway /v1/chat/completions ---
+# Emits: total, successes, success%, p50, p95 (ms). Fails if success% < target.
+
+load_test_gateway_chat() {
+  local rps="${LT_RPS:-50}"
+  local duration_s="${LT_DURATION_S:-4}"
+  local max_time_s="${LT_REQ_TIMEOUT_S:-30}"
+  local target_success="${LT_MIN_SUCCESS_RATE:-0.99}"
+  local model key url total tmpfile
+
+  model=$(vllm_model_id)
+  key=$(gateway_api_key)
+  url="http://localhost:8787/v1/chat/completions"
+  total=$((rps * duration_s))
+  tmpfile=$(mktemp)
+
+  echo "\n[load] Gateway /v1/chat/completions — ${rps} rps x ${duration_s}s → ${total} req"
+  echo "[load] Model: ${model} | Timeout per req: ${max_time_s}s | Target success ≥ $(awk -v x=$target_success 'BEGIN{printf "%.2f%%", x*100}')"
+
+  export LT_MODEL="$model"
+  export LT_URL="$url"
+  export LT_KEY="$key"
+  export LT_MAX_TIME="$max_time_s"
+
+  one_req() {
+    # Build payload each time to avoid quoting issues
+    local payload
+    payload=$(jq -nc --arg model "$LT_MODEL" '{model:$model, messages:[{role:"user", content:"ping"}], max_tokens:2, stream:false}')
+    local start end code
+    start=$(date +%s%3N)
+    code=$(curl -sS -o /dev/null -w "%{http_code}" \
+      -H "Authorization: Bearer $LT_KEY" -H "Content-Type: application/json" \
+      --max-time "$LT_MAX_TIME" \
+      -d "$payload" "$LT_URL") || code=000
+    end=$(date +%s%3N)
+    echo "$((end-start)) $code"
+  }
+
+  export -f one_req
+
+  # Fire a burst with concurrency ~= rps. Each task performs one request.
+  seq "$total" | xargs -n1 -P "$rps" bash -lc 'one_req' >"$tmpfile"
+
+  # Compute stats
+  local ok total_count p50 p95 ok_pct
+  total_count=$(wc -l <"$tmpfile" | tr -d ' ')
+  ok=$(awk '$2==200{c++} END{print c+0}' "$tmpfile")
+  ok_pct=$(awk -v ok="$ok" -v tot="$total_count" 'BEGIN{if(tot==0){print 0}else{printf "%.4f", ok/tot}}')
+
+  # Use only successful latencies for percentiles
+  if [ "$ok" -gt 0 ]; then
+    p50=$(awk '$2==200{print $1}' "$tmpfile" | sort -n | awk ' {a[NR]=$1} END{if(NR==0){print 0}else{idx=int(0.50*(NR-1))+1; print a[idx]}}')
+    p95=$(awk '$2==200{print $1}' "$tmpfile" | sort -n | awk ' {a[NR]=$1} END{if(NR==0){print 0}else{idx=int(0.95*(NR-1))+1; print a[idx]}}')
+  else
+    p50=0; p95=0
+  fi
+
+  echo "[load] Results: success=$ok/$total_count ($(awk -v x=$ok_pct 'BEGIN{printf "%.2f%%", x*100}')), p50=${p50}ms, p95=${p95}ms"
+
+  # Enforce SLO target on success rate
+  awk -v okp="$ok_pct" -v tgt="$target_success" 'BEGIN{exit (okp+0>=tgt+0)?0:1}' || {
+    echo "[load] Failure: success rate $(awk -v x=$ok_pct 'BEGIN{printf "%.2f%%", x*100}') < target $(awk -v x=$target_success 'BEGIN{printf "%.2f%%", x*100}')" >&2
+    rm -f "$tmpfile"
+    return 1
+  }
+
+  rm -f "$tmpfile"
+}
+
+load_test_gateway_chat
