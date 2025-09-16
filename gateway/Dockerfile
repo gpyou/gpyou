@@ -1,7 +1,8 @@
 # syntax=docker/dockerfile:1
 
 # --- Build stage ---
-FROM rust:latest AS builder
+# Pin builder to bookworm to match runtime glibc
+FROM rust:bookworm AS builder
 
 # Build profile: release (default) or debug
 ARG PROFILE=release
