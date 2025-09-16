@@ -244,11 +244,7 @@ pub fn routes() -> Router<AppState> {
             "/v1/internal/providers/{id}/pricing",
             get(provider_pricing::get_pricing_internal).post(provider_pricing::upsert_pricing_internal),
         )
-        // Back-compat: simple internal endpoint to ingest a single provider quote
-        .route(
-            "/internal/provider_pricing",
-            post(provider_pricing::upsert_pricing_compat_single),
-        )
+        // removed legacy compat endpoint /internal/provider_pricing
         // Well-known signer registry
         .route(
             "/.well-known/gpy-signers.json",
