@@ -325,6 +325,25 @@ pub async fn lease_complete(
         }
     }
 
+    // Moderation pass after outputs recorded
+    let moderation = match crate::studio::moderation::moderate_outputs(&state.db, &state.cfg, job_id).await {
+        Ok(rec) => Some(rec),
+        Err(e) => { tracing::error!(error=?e, ?job_id, "moderation failed"); None }
+    };
+
+    // On hard-fail: mark job FAILED and refund any reservation.
+    if let Some(rec) = &moderation {
+        if matches!(rec.decision, crate::studio::moderation::ModerationDecision::HardFail) {
+            let _ = sqlx::query("UPDATE studio_jobs SET status='FAILED', error=COALESCE(error,'blocked_by_moderation') WHERE id=$1")
+                .bind(job_id)
+                .execute(&mut *tx)
+                .await;
+            if let Some(res_tx) = reservation_tx_id {
+                let _ = crate::billing::ledger::refund_reservation(&state.db, res_tx, job_id).await;
+            }
+        }
+    }
+
     tx.commit().await.map_err(|e| ApiError::Anyhow(e.into()))?;
 
     // Ledger finalize/refund based on reservation
@@ -370,6 +389,16 @@ pub async fn lease_complete(
                 status_code: if done.ok { 200 } else { 500 },
                 request_sha256: request_sha,
                 response_sha256: response_sha,
+                studio_json: {
+                    // Attach moderation decision if present
+                    let row = sqlx::query("SELECT moderation FROM studio_jobs WHERE id=$1")
+                        .bind(job_id)
+                        .fetch_optional(&state.db)
+                        .await
+                        .ok()
+                        .flatten();
+                    row.and_then(|r| r.try_get::<serde_json::Value, _>("moderation").ok())
+                },
             };
             let base_pricing = crate::pricing::for_model(&model);
             let bill = crate::receipts::BillingFields {

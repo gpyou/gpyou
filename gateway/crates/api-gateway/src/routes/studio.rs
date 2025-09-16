@@ -178,6 +178,15 @@ pub async fn create_job(
                             status_code: 200,
                             request_sha256: request_sha,
                             response_sha256: response_sha,
+                            studio_json: {
+                                let row = sqlx::query("SELECT moderation FROM studio_jobs WHERE id=$1")
+                                    .bind(job_id)
+                                    .fetch_optional(&db)
+                                    .await
+                                    .ok()
+                                    .flatten();
+                                row.and_then(|r| r.try_get::<serde_json::Value, _>("moderation").ok())
+                            },
                         };
                         let base_pricing = crate::pricing::for_model(&model);
                         let bill = BillingFields {
@@ -438,7 +447,7 @@ pub async fn download_url(
 ) -> Result<Json<DownloadUrlResp>, ApiError> {
     // AuthZ: job must belong to caller's project
     let row = sqlx::query(
-        "SELECT a.bucket, a.object_key, j.project_id FROM studio_assets a JOIN studio_jobs j ON j.id = a.job_id WHERE a.job_id=$1 AND a.object_key=$2",
+        "SELECT a.bucket, a.object_key, a.content_type, a.bytes, j.project_id FROM studio_assets a JOIN studio_jobs j ON j.id = a.job_id WHERE a.job_id=$1 AND a.object_key=$2",
     )
     .bind(q.job_id)
     .bind(&q.file)
@@ -451,8 +460,78 @@ pub async fn download_url(
     if project_id != principal.project_id { return Err(ApiError::Anyhow(anyhow::anyhow!("forbidden"))); }
     let bucket: String = r.get("bucket");
     let key: String = r.get("object_key");
+    let content_type: Option<String> = r.try_get("content_type").ok();
+    let size_bytes: Option<i64> = r.try_get("bytes").ok();
 
-    let presigned = crate::storage::s3::presign_get(&state.cfg, &bucket, &key).await
+    // Moderation gate: compute if missing, then enforce
+    let rec = crate::studio::moderation::moderate_outputs(&state.db, &state.cfg, q.job_id).await
+        .map_err(|e| ApiError::Anyhow(e.into()))?;
+    if matches!(rec.decision, crate::studio::moderation::ModerationDecision::HardFail) {
+        return Err(ApiError::BadRequest("blocked_by_moderation".into()));
+    }
+
+    let mut target_bucket = bucket.clone();
+    let mut target_key = key.clone();
+    // Watermark policy
+    let require_wm = state.cfg.studio_require_watermark || rec.forced_watermark;
+    if require_wm {
+        if let Some(ct) = content_type.as_deref() {
+            // Derive a wm key near original
+            let wm_key = if let Some(dot) = key.rfind('.') { format!("{}-wm{}", &key[..dot], &key[dot..]) } else { format!("{}-wm", key) };
+            // Check if already exists in DB
+            let exists = sqlx::query("SELECT 1 FROM studio_assets WHERE job_id=$1 AND object_key=$2")
+                .bind(q.job_id)
+                .bind(&wm_key)
+                .fetch_optional(&state.db)
+                .await
+                .map_err(|e| ApiError::Anyhow(e.into()))?
+                .is_some();
+            if !exists {
+                // Try to generate and upload watermark variant
+                use crate::studio::watermark::{detect_media_kind, MediaKind};
+                let kind = detect_media_kind(ct);
+                match crate::storage::s3::get_object_bytes(&state.cfg, &bucket, &key).await {
+                    Ok(bytes) => {
+                        let wm_bytes: Vec<u8> = match kind {
+                            MediaKind::Image => crate::studio::watermark::watermark_image_bytes(&bytes, ct, q.job_id).unwrap_or_else(|_| bytes.to_vec()),
+                            MediaKind::Video => crate::studio::watermark::watermark_video_bytes(&state.cfg, &bytes, ct, q.job_id).unwrap_or_else(|_| bytes.to_vec()),
+                            MediaKind::Other => bytes.to_vec(),
+                        };
+                        let ctype = if matches!(kind, MediaKind::Video) { "video/mp4" } else { ct };
+                        if let Err(e) = crate::storage::s3::put_object_bytes(&state.cfg, &bucket, &wm_key, ctype, bytes::Bytes::from(wm_bytes.clone())).await {
+                            tracing::error!(error=?e, ?q.job_id, "failed to upload watermarked variant");
+                        } else {
+                            // Insert new asset row best-effort (with same expiry policy)
+                            let expires_at = chrono::Utc::now() + chrono::Duration::days(state.cfg.studio_output_ttl_days as i64);
+                            let _ = sqlx::query(
+                                r#"INSERT INTO studio_assets (id, job_id, kind, bucket, object_key, bytes, content_type, expires_at)
+                                   VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+                                   ON CONFLICT (id) DO NOTHING"#
+                            )
+                            .bind(Uuid::now_v7())
+                            .bind(q.job_id)
+                            .bind("output")
+                            .bind(&bucket)
+                            .bind(&wm_key)
+                            .bind(wm_bytes.len() as i64)
+                            .bind(ctype)
+                            .bind(expires_at)
+                            .execute(&state.db)
+                            .await;
+                            target_key = wm_key;
+                        }
+                    }
+                    Err(e) => {
+                        tracing::error!(error=?e, ?q.job_id, "failed to fetch original for watermark");
+                    }
+                }
+            } else {
+                target_key = wm_key;
+            }
+        }
+    }
+
+    let presigned = crate::storage::s3::presign_get(&state.cfg, &target_bucket, &target_key).await
         .map_err(|e| ApiError::Anyhow(e.into()))?;
     Ok(Json(DownloadUrlResp { url: presigned.url }))
 }

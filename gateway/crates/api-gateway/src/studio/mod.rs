@@ -2,4 +2,5 @@
 pub mod wu;
 pub mod comfy;
 pub mod events;
-
+pub mod moderation;
+pub mod watermark;

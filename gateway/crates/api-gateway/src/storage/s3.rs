@@ -75,3 +75,29 @@ pub async fn delete_object(cfg: &Config, bucket: &str, key: &str) -> anyhow::Res
     let _ = client.delete_object().bucket(bucket).key(key).send().await?;
     Ok(())
 }
+
+pub async fn get_object_bytes(cfg: &Config, bucket: &str, key: &str) -> anyhow::Result<bytes::Bytes> {
+    let client = client_from_cfg(cfg).await?;
+    let obj = client.get_object().bucket(bucket).key(key).send().await?;
+    let data = obj.body.collect().await?.into_bytes();
+    Ok(data)
+}
+
+pub async fn put_object_bytes(
+    cfg: &Config,
+    bucket: &str,
+    key: &str,
+    content_type: &str,
+    data: bytes::Bytes,
+) -> anyhow::Result<()> {
+    let client = client_from_cfg(cfg).await?;
+    let _ = client
+        .put_object()
+        .bucket(bucket)
+        .key(key)
+        .content_type(content_type)
+        .body(aws_sdk_s3::primitives::ByteStream::from(data))
+        .send()
+        .await?;
+    Ok(())
+}

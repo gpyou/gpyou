@@ -161,8 +161,13 @@ export default function StudioAppPage() {
       if (pct >= 100) {
         clearInterval(timer);
         // TODO: result: GET /v1/studio/jobs/:id/result → signed URLs + receipt
-        setRun((r) => ({ ...r, outputUrl: "/placeholder.png", credits: estCredits }));
-        setCreditBalance((c) => Math.max(0, c - estCredits));
+        const blocked = false; // set true to simulate moderation block
+        if (blocked) {
+          setRun((r) => ({ ...r, status: "errored", err: "blocked_by_moderation", credits: 0 }));
+        } else {
+          setRun((r) => ({ ...r, outputUrl: "/placeholder.png", credits: estCredits }));
+          setCreditBalance((c) => Math.max(0, c - estCredits));
+        }
       }
     }, 350);
   }
@@ -213,6 +218,11 @@ export default function StudioAppPage() {
 
           {/* Main grid */}
           <div className="mt-5 grid grid-cols-1 gap-4 lg:grid-cols-[260px_minmax(0,1fr)_minmax(300px,360px)]">
+            {run.status === "errored" && run.err === "blocked_by_moderation" && (
+              <div className="col-span-full rounded-xl border border-red-900/60 bg-red-900/20 px-4 py-3 text-sm text-red-200">
+                This output was blocked by safety policy. Any reserved credits have been refunded.
+              </div>
+            )}
             {/* Left rail: presets */}
             <aside className="rounded-2xl border border-neutral-800 bg-neutral-900/40 p-3">
               <div className="px-2 text-xs font-semibold uppercase tracking-wide text-neutral-500">Presets</div>

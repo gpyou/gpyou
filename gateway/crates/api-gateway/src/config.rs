@@ -78,6 +78,13 @@ pub struct Config {
     pub studio_input_ttl_days: u32,
     #[serde(default = "default_studio_output_ttl_days")]
     pub studio_output_ttl_days: u32,
+
+    // Studio moderation and watermarking
+    #[serde(default = "default_studio_moderation_mode")]
+    pub studio_moderation_mode: String, // allow | audit | block
+    #[serde(default = "default_studio_require_watermark")]
+    pub studio_require_watermark: bool,
+    pub ffmpeg_path: Option<String>,
 }
 
 impl Config {
@@ -142,6 +149,8 @@ fn default_usd_per_credit() -> f64 { 1.0 }
 fn default_s3_sign_ttl_seconds() -> Option<u32> { Some(900) }
 fn default_studio_input_ttl_days() -> u32 { 7 }
 fn default_studio_output_ttl_days() -> u32 { 30 }
+fn default_studio_moderation_mode() -> String { "allow".to_string() }
+fn default_studio_require_watermark() -> bool { false }
 
 fn deserialize_ms_map<'de, D>(deserializer: D) -> Result<std::collections::HashMap<String, i64>, D::Error>
 where

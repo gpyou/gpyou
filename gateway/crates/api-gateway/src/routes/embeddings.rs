@@ -175,6 +175,7 @@ pub async fn embeddings(
                     status_code: status.as_u16() as i32,
                     request_sha256: request_sha,
                     response_sha256: response_sha,
+                    studio_json: None,
                 };
                 let bill = BillingFields {
                     price_usd,
