@@ -4,3 +4,4 @@ pub mod comfy;
 pub mod events;
 pub mod moderation;
 pub mod watermark;
+pub mod queue;

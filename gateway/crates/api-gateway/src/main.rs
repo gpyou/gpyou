@@ -129,6 +129,13 @@ async fn main() -> anyhow::Result<()> {
         tokio::spawn(async move { llm_queue::expire_llm_leases(st, c).await; });
     }
 
+    // spawn Studio lease expiry/requeue
+    {
+        let st = app_state.clone();
+        let c = cancel.clone();
+        tokio::spawn(async move { studio::queue::expire_studio_leases(st, c).await; });
+    }
+
     let listener = TcpListener::bind(addr).await?;
 
     let server = axum::serve(listener, app)

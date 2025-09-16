@@ -207,6 +207,20 @@ pub async fn lease_progress(
     Path(lease_id): Path<Uuid>,
     Json(pg): Json<ProgressPing>,
 ) -> Result<String, ApiError> {
+    // Update last_progress and opportunistically mark winner on first progress.
+    let mut tx = state.db.begin().await.map_err(|e| ApiError::Anyhow(e.into()))?;
+
+    // Resolve context
+    let row = sqlx::query("SELECT job_id, is_winner FROM studio_leases WHERE id=$1")
+        .bind(lease_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|e| ApiError::Anyhow(e.into()))?;
+    let Some(r) = row else { return Err(ApiError::Anyhow(anyhow::anyhow!("lease not found"))); };
+    let job_id: Uuid = r.get("job_id");
+    let already_winner: bool = r.get("is_winner");
+
+    // Always bump progress metadata
     sqlx::query(
         r#"
         UPDATE studio_leases
@@ -216,19 +230,51 @@ pub async fn lease_progress(
     )
     .bind(lease_id)
     .bind(pg.note.as_deref())
-    .execute(&state.db)
+    .execute(&mut *tx)
     .await
     .map_err(|e| ApiError::Anyhow(e.into()))?;
 
-    // Fan out SSE progress (best effort)
-    if let Ok(Some(r)) = sqlx::query("SELECT job_id FROM studio_leases WHERE id=$1")
-        .bind(lease_id)
-        .fetch_optional(&state.db)
-        .await
-    {
-        let job_id: Uuid = r.get("job_id");
-        crate::studio::events::publish_progress(job_id, None, pg.stage.as_deref(), pg.note.as_deref(), None);
+    if !already_winner {
+        // Try to claim winner for this job on first progress.
+        // Partial unique index on (job_id) WHERE is_winner=true ensures single winner.
+        let res = sqlx::query("UPDATE studio_leases SET is_winner=true, winner_at=now(), status='RUNNING' WHERE id=$1 AND is_winner=false")
+            .bind(lease_id)
+            .execute(&mut *tx)
+            .await;
+        match res {
+            Ok(done) if done.rows_affected() > 0 => {
+                // We became the winner. Cancel other active leases and mark job RUNNING.
+                let _ = sqlx::query(
+                    "UPDATE studio_leases SET status='CANCELED', completed_at=now(), error_code=COALESCE(error_code,'lose_hedge') WHERE job_id=$1 AND id<>$2 AND status IN ('ASSIGNED','RUNNING')"
+                )
+                .bind(job_id)
+                .bind(lease_id)
+                .execute(&mut *tx)
+                .await;
+                let _ = sqlx::query(
+                    "UPDATE studio_jobs SET status='RUNNING', started_at=COALESCE(started_at, now()) WHERE id=$1 AND status IN ('PENDING','ASSIGNED','RUNNING')"
+                )
+                .bind(job_id)
+                .execute(&mut *tx)
+                .await;
+                // Fan out status change
+                crate::studio::events::publish_status(job_id, "RUNNING");
+            }
+            Err(e) => {
+                // Unique violation means some other lease already won. Ignore.
+                if let Some(db_err) = e.as_database_error() {
+                    let is_unique = db_err.code().map(|code| code == "23505").unwrap_or(false);
+                    if !is_unique { return Err(ApiError::Anyhow(e.into())); }
+                } else { return Err(ApiError::Anyhow(e.into())); }
+            }
+            _ => {}
+        }
     }
+
+    tx.commit().await.map_err(|e| ApiError::Anyhow(e.into()))?;
+
+    // Fan out SSE progress (best effort)
+    crate::studio::events::publish_progress(job_id, None, pg.stage.as_deref(), pg.note.as_deref(), None);
     Ok("ok".into())
 }
 
@@ -292,7 +338,27 @@ pub async fn lease_complete(
         .await
         .map_err(|e| ApiError::Anyhow(e.into()))?;
 
-    // Update lease + job
+    // Determine if this lease is the winner. Non-winners should be canceled and not finalize the job/receipt.
+    let is_winner: bool = {
+        let row = sqlx::query("SELECT is_winner FROM studio_leases WHERE id=$1")
+            .bind(lease_id)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|e| ApiError::Anyhow(e.into()))?;
+        row.get("is_winner")
+    };
+
+    if !is_winner {
+        // Mark loser lease ended/canceled and exit early.
+        let _ = sqlx::query("UPDATE studio_leases SET status='CANCELED', completed_at=now(), error_code=COALESCE(error_code,'lose_hedge') WHERE id=$1")
+            .bind(lease_id)
+            .execute(&mut *tx)
+            .await;
+        tx.commit().await.map_err(|e| ApiError::Anyhow(e.into()))?;
+        return Ok("ok".into());
+    }
+
+    // Winner path: update lease status and finalize job
     sqlx::query("UPDATE studio_leases SET status=$2, completed_at=now() WHERE id=$1")
         .bind(lease_id)
         .bind(if done.ok { "COMPLETED" } else { "FAILED" })
@@ -300,7 +366,7 @@ pub async fn lease_complete(
         .await
         .map_err(|e| ApiError::Anyhow(e.into()))?;
 
-    sqlx::query("UPDATE studio_jobs SET status=$2, ended_at=now(), wu_final=$3 WHERE id=$1")
+    sqlx::query("UPDATE studio_jobs SET status=$2, ended_at=now(), completed_at=now(), wu_final=$3 WHERE id=$1")
         .bind(job_id)
         .bind(if done.ok { "COMPLETED" } else { "FAILED" })
         .bind(wu_final)

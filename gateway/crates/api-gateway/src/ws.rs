@@ -189,7 +189,7 @@ pub async fn run_provider_ws(hub: ProviderHub, state: AppState, provider_id: Uui
 async fn recover_provider_leases(state: &AppState, provider_id: Uuid, reason: &str) {
     use sqlx::Row;
 
-    // 1) expire provider's active leases
+    // 1) expire provider's active LLM leases
     let rows = sqlx::query(
         "UPDATE llm_leases SET status='EXPIRED', ended_at=now()\n         WHERE provider_id=$1 AND status IN ('ASSIGNED','RUNNING')\n         RETURNING job_id"
     )
@@ -200,7 +200,7 @@ async fn recover_provider_leases(state: &AppState, provider_id: Uuid, reason: &s
 
     let affected_jobs = rows.len() as u64;
 
-    // 2) requeue affected jobs with no winner and no active leases
+    // 2) requeue affected LLM jobs with no winner and no active leases
     let _ = sqlx::query(
         r#"
         WITH affected AS (
@@ -211,6 +211,30 @@ async fn recover_provider_leases(state: &AppState, provider_id: Uuid, reason: &s
         WHERE j.id IN (SELECT job_id FROM affected)
           AND NOT EXISTS (SELECT 1 FROM llm_leases l WHERE l.job_id=j.id AND l.is_winner=true)
           AND NOT EXISTS (SELECT 1 FROM llm_leases l WHERE l.job_id=j.id AND l.status IN ('ASSIGNED','RUNNING'))
+        "#
+    )
+    .bind(provider_id)
+    .execute(&state.db)
+    .await;
+
+    // 3) expire provider's active Studio leases (mark FAILED) and requeue Studio jobs without winner/active leases
+    let _ = sqlx::query(
+        "UPDATE studio_leases SET status='FAILED', completed_at=now(), error_code=COALESCE(error_code,'provider_disconnect')\n         WHERE provider_id=$1 AND status IN ('ASSIGNED','RUNNING')"
+    )
+    .bind(provider_id)
+    .execute(&state.db)
+    .await;
+
+    let _ = sqlx::query(
+        r#"
+        WITH affected AS (
+          SELECT DISTINCT job_id FROM studio_leases WHERE provider_id = $1
+        )
+        UPDATE studio_jobs j
+        SET status='PENDING', queued_at=COALESCE(queued_at, now())
+        WHERE j.id IN (SELECT job_id FROM affected)
+          AND NOT EXISTS (SELECT 1 FROM studio_leases l WHERE l.job_id=j.id AND l.is_winner=true)
+          AND NOT EXISTS (SELECT 1 FROM studio_leases l WHERE l.job_id=j.id AND l.status IN ('ASSIGNED','RUNNING'))
         "#
     )
     .bind(provider_id)
