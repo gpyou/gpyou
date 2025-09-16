@@ -1,6 +1,6 @@
 use axum::response::{IntoResponse, Response};
 use once_cell::sync::Lazy;
-use prometheus::{Encoder, HistogramVec, IntCounterVec, IntGaugeVec, TextEncoder};
+use prometheus::{Encoder, HistogramVec, IntCounter, IntCounterVec, IntGaugeVec, TextEncoder};
 
 pub static HEDGE_ATTEMPTS_TOTAL: Lazy<IntCounterVec> = Lazy::new(|| {
     prometheus::register_int_counter_vec!(
@@ -181,6 +181,32 @@ pub static GATEWAY_EFFECTIVE_PRICE_USD_PER_1K_OUTPUT: Lazy<HistogramVec> = Lazy:
     .expect("register gateway_effective_price_usd_per_1k_output")
 });
 
+// Dynamic provider pricing ingest/expiry metrics
+pub static GPY_PROVIDER_BIDS_INGESTED_TOTAL: Lazy<IntCounter> = Lazy::new(|| {
+    prometheus::register_int_counter!(
+        "gpy_provider_bids_ingested_total",
+        "Provider pricing bids ingested"
+    )
+    .expect("register gpy_provider_bids_ingested_total")
+});
+
+pub static GPY_PROVIDER_BIDS_EXPIRED_TOTAL: Lazy<IntCounter> = Lazy::new(|| {
+    prometheus::register_int_counter!(
+        "gpy_provider_bids_expired_total",
+        "Provider pricing bids expired and removed"
+    )
+    .expect("register gpy_provider_bids_expired_total")
+});
+
+pub static GPY_ACTIVE_PROVIDER_BIDS: Lazy<IntGaugeVec> = Lazy::new(|| {
+    prometheus::register_int_gauge_vec!(
+        "gpy_active_provider_bids",
+        "Active provider bids by model/region",
+        &["model", "region"],
+    )
+    .expect("register gpy_active_provider_bids")
+});
+
 pub fn init() {
     // Touch statics to force registration at startup
     let _ = &*HEDGE_ATTEMPTS_TOTAL;
@@ -202,6 +228,9 @@ pub fn init() {
     let _ = &*GPY_ACK_LATENCY_MS;
     let _ = &*GPY_PROVIDER_WS_DISCONNECTS_TOTAL;
     let _ = &*GPY_REQUEUED_JOBS_TOTAL;
+    let _ = &*GPY_PROVIDER_BIDS_INGESTED_TOTAL;
+    let _ = &*GPY_PROVIDER_BIDS_EXPIRED_TOTAL;
+    let _ = &*GPY_ACTIVE_PROVIDER_BIDS;
 }
 
 pub async fn scrape() -> impl IntoResponse {

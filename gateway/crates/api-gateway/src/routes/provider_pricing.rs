@@ -15,16 +15,29 @@ use crate::{auth::Admin, errors::ApiError, pricing, provider_auth::ProviderAuth}
 #[derive(Deserialize, Serialize, Clone)]
 pub struct ProviderRate {
     pub model: String,
-    pub price_usd_per_1k_prompt: f64,
-    pub price_usd_per_1k_output: f64,
-    pub price_usd_per_wu: f64,
     #[serde(default)]
+    pub region: Option<String>,
+    // Legacy USD fields (still accepted)
+    #[serde(default)]
+    pub price_usd_per_1k_prompt: Option<f64>,
+    #[serde(default)]
+    pub price_usd_per_1k_output: Option<f64>,
+    #[serde(default)]
+    pub price_usd_per_wu: Option<f64>,
+    // New credit-based fields
+    #[serde(default)]
+    pub price_per_1k_tokens_credits: Option<f64>,
+    #[serde(default)]
+    pub price_per_wu_credits: Option<f64>,
+    #[serde(default, alias = "ttl_seconds")]
     pub ttl_secs: Option<u64>,
 }
 
 #[derive(Deserialize)]
 pub struct QuoteRequest {
     pub model: String,
+    #[serde(default)]
+    pub region: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -45,10 +58,13 @@ pub struct GetPricingQuery {
 #[derive(Serialize)]
 pub struct ProviderPricingView {
     pub model: String,
+    pub region: String,
     pub price_usd_per_1k_prompt: f64,
     pub price_usd_per_1k_output: f64,
     pub price_usd_per_wu: f64,
+    pub ttl_secs: Option<i64>,
     pub effective_from: chrono::DateTime<chrono::Utc>,
+    pub expires_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 pub enum ProvOrAdmin {
@@ -88,28 +104,63 @@ pub async fn upsert_pricing(
     }
     for rate in payload.iter() {
         let model = rate.model.to_lowercase();
+        let region = rate
+            .region
+            .as_deref()
+            .map(|s| s.to_lowercase())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "*".to_string());
+
         let ttl = rate.ttl_secs.unwrap_or(state.cfg.quote_ttl_seconds);
+
+        // Resolve pricing in USD, accepting either USD fields or credits
+        let (p_prompt_usd, p_output_usd, p_wu_usd) = {
+            if let (Some(c_tok), Some(c_wu)) = (
+                rate.price_per_1k_tokens_credits,
+                rate.price_per_wu_credits,
+            ) {
+                let usd_per_credit = state.cfg.usd_per_credit;
+                (c_tok * usd_per_credit, c_tok * usd_per_credit, c_wu * usd_per_credit)
+            } else {
+                (
+                    rate.price_usd_per_1k_prompt.unwrap_or(0.0),
+                    rate.price_usd_per_1k_output.unwrap_or(0.0),
+                    rate.price_usd_per_wu.unwrap_or(0.0),
+                )
+            }
+        };
 
         sqlx::query(
             r#"INSERT INTO provider_pricing (
-                    provider, model, price_usd_per_1k_prompt,
-                    price_usd_per_1k_output, price_usd_per_wu,
-                    effective_from, ttl_secs)
-               VALUES ($1,$2,$3,$4,$5, now(), $6)"#,
+                    provider, model, region,
+                    price_usd_per_1k_prompt, price_usd_per_1k_output, price_usd_per_wu,
+                    effective_from, ttl_secs, source)
+               VALUES ($1,$2,$3,$4,$5,$6, now(), $7, 'provider')"#,
         )
         .bind(p.provider_id.to_string())
         .bind(&model)
-        .bind(rate.price_usd_per_1k_prompt)
-        .bind(rate.price_usd_per_1k_output)
-        .bind(rate.price_usd_per_wu)
+        .bind(&region)
+        .bind(p_prompt_usd)
+        .bind(p_output_usd)
+        .bind(p_wu_usd)
         .bind(ttl as i32)
         .execute(&state.db)
         .await
         .map_err(|e| ApiError::Anyhow(e.into()))?;
 
+        crate::metrics::GPY_PROVIDER_BIDS_INGESTED_TOTAL.inc();
+
         if let Ok(mut conn) = state.redis.get().await {
-            let key = format!("provider:pricing:{}:{}", p.provider_id, model);
-            let val = serde_json::to_string(rate).unwrap_or_default();
+            let key = format!("provider:pricing:{}:{}:{}", p.provider_id, model, region);
+            let val = serde_json::to_string(&serde_json::json!({
+                "model": model,
+                "region": region,
+                "price_usd_per_1k_prompt": p_prompt_usd,
+                "price_usd_per_1k_output": p_output_usd,
+                "price_usd_per_wu": p_wu_usd,
+                "ttl_secs": ttl,
+            }))
+            .unwrap_or_default();
             let _: Result<(), _> = conn.set_ex(key, val, ttl).await;
         }
     }
@@ -128,11 +179,17 @@ pub async fn quote(
         )));
     }
     let model = req.model.to_lowercase();
+    let region = req
+        .region
+        .as_deref()
+        .map(|s| s.to_lowercase())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "*".to_string());
     let provider_id_str = p.provider_id.to_string();
 
     let mut ask: Option<ProviderRate> = None;
     if let Ok(mut conn) = state.redis.get().await {
-        let key = format!("provider:pricing:{}:{}", p.provider_id, model);
+        let key = format!("provider:pricing:{}:{}:{}", p.provider_id, model, region);
         if let Ok(Some(v)) = conn.get::<_, Option<String>>(&key).await {
             if let Ok(r) = serde_json::from_str::<ProviderRate>(&v) {
                 ask = Some(r);
@@ -142,10 +199,11 @@ pub async fn quote(
 
     if ask.is_none() {
         if let Ok(row_opt) = sqlx::query(
-            "SELECT price_usd_per_1k_prompt, price_usd_per_1k_output, price_usd_per_wu, ttl_secs FROM current_provider_pricing WHERE provider=$1 AND model=$2",
+            "SELECT price_usd_per_1k_prompt, price_usd_per_1k_output, price_usd_per_wu, ttl_secs FROM current_provider_pricing WHERE provider=$1 AND model IN ($2,'*') AND region IN ($3,'*') ORDER BY (model=$2)::int DESC, (region=$3)::int DESC LIMIT 1",
         )
         .bind(&provider_id_str)
         .bind(&model)
+        .bind(&region)
         .fetch_optional(&state.db)
         .await
         {
@@ -157,9 +215,12 @@ pub async fn quote(
                     .unwrap_or(state.cfg.quote_ttl_seconds);
                 ask = Some(ProviderRate {
                     model: model.clone(),
-                    price_usd_per_1k_prompt: row.get("price_usd_per_1k_prompt"),
-                    price_usd_per_1k_output: row.get("price_usd_per_1k_output"),
-                    price_usd_per_wu: row.get("price_usd_per_wu"),
+                    region: Some(region.clone()),
+                    price_usd_per_1k_prompt: Some(row.get("price_usd_per_1k_prompt")),
+                    price_usd_per_1k_output: Some(row.get("price_usd_per_1k_output")),
+                    price_usd_per_wu: Some(row.get("price_usd_per_wu")),
+                    price_per_1k_tokens_credits: None,
+                    price_per_wu_credits: None,
                     ttl_secs: Some(ttl),
                 });
             }
@@ -167,6 +228,23 @@ pub async fn quote(
     }
 
     let ask = ask.ok_or_else(|| ApiError::Anyhow(anyhow::anyhow!("no pricing for model")))?;
+
+    // Normalize to USD f64s regardless of original units
+    let (ask_usd_prompt, ask_usd_output, ask_usd_wu) = if let (Some(p), Some(o), Some(w)) = (
+        ask.price_usd_per_1k_prompt,
+        ask.price_usd_per_1k_output,
+        ask.price_usd_per_wu,
+    ) {
+        (p, o, w)
+    } else if let (Some(c_tok), Some(c_wu)) = (
+        ask.price_per_1k_tokens_credits,
+        ask.price_per_wu_credits,
+    ) {
+        let usd_per_credit = state.cfg.usd_per_credit;
+        (c_tok * usd_per_credit, c_tok * usd_per_credit, c_wu * usd_per_credit)
+    } else {
+        return Err(ApiError::Anyhow(anyhow::anyhow!("invalid pricing object")));
+    };
 
     // Validate against global pricing and provider min_multiplier
     let base = pricing::for_model(&model);
@@ -185,12 +263,12 @@ pub async fn quote(
     let cap_output = base.usd_per_1k_output * state.cfg.price_max_multiplier;
     let cap_wu = base_wu * state.cfg.price_max_multiplier;
 
-    if ask.price_usd_per_1k_prompt < floor_prompt
-        || ask.price_usd_per_1k_prompt > cap_prompt
-        || ask.price_usd_per_1k_output < floor_output
-        || ask.price_usd_per_1k_output > cap_output
-        || ask.price_usd_per_wu < floor_wu
-        || ask.price_usd_per_wu > cap_wu
+    if ask_usd_prompt < floor_prompt
+        || ask_usd_prompt > cap_prompt
+        || ask_usd_output < floor_output
+        || ask_usd_output > cap_output
+        || ask_usd_wu < floor_wu
+        || ask_usd_wu > cap_wu
     {
         return Err(ApiError::Anyhow(anyhow::anyhow!("rates out of bounds")));
     }
@@ -204,9 +282,9 @@ pub async fn quote(
     .bind(quote_id)
     .bind(&provider_id_str)
     .bind(&model)
-    .bind(ask.price_usd_per_1k_prompt)
-    .bind(ask.price_usd_per_1k_output)
-    .bind(ask.price_usd_per_wu)
+    .bind(ask_usd_prompt)
+    .bind(ask_usd_output)
+    .bind(ask_usd_wu)
     .execute(&state.db)
     .await
     .map_err(|e| ApiError::Anyhow(e.into()))?;
@@ -219,9 +297,9 @@ pub async fn quote(
 
     Ok(Json(QuoteResponse {
         quote_id,
-        price_usd_per_1k_prompt: ask.price_usd_per_1k_prompt,
-        price_usd_per_1k_output: ask.price_usd_per_1k_output,
-        price_usd_per_wu: ask.price_usd_per_wu,
+        price_usd_per_1k_prompt: ask_usd_prompt,
+        price_usd_per_1k_output: ask_usd_output,
+        price_usd_per_wu: ask_usd_wu,
         ttl_secs: ttl,
     }))
 }
@@ -246,7 +324,7 @@ pub async fn get_pricing(
     };
 
     let query = sqlx::query(
-        "SELECT model, price_usd_per_1k_prompt, price_usd_per_1k_output, price_usd_per_wu, effective_from FROM current_provider_pricing WHERE provider=$1",
+        "SELECT model, COALESCE(region,'*') AS region, price_usd_per_1k_prompt, price_usd_per_1k_output, price_usd_per_wu, ttl_secs, effective_from, expires_at FROM current_provider_pricing WHERE provider=$1",
     )
     .bind(&provider_id);
 
@@ -259,12 +337,37 @@ pub async fn get_pricing(
         .into_iter()
         .map(|r| ProviderPricingView {
             model: r.get("model"),
+            region: r.get::<String,_>("region"),
             price_usd_per_1k_prompt: r.get("price_usd_per_1k_prompt"),
             price_usd_per_1k_output: r.get("price_usd_per_1k_output"),
             price_usd_per_wu: r.get("price_usd_per_wu"),
+            ttl_secs: r.try_get::<Option<i64>, _>("ttl_secs").ok().flatten(),
             effective_from: r.get("effective_from"),
+            expires_at: r.try_get::<Option<chrono::DateTime<chrono::Utc>>,_>("expires_at").ok().flatten(),
         })
         .collect();
 
     Ok(Json(out))
+}
+
+// Internal route variants with explicit provider path parameter
+pub async fn upsert_pricing_internal(
+    State(state): State<AppState>,
+    ProviderAuth(p): ProviderAuth,
+    axum::extract::Path(provider_id): axum::extract::Path<Uuid>,
+    Json(payload): Json<Vec<ProviderRate>>,
+    ) -> Result<Json<serde_json::Value>, ApiError> {
+    if p.provider_id != provider_id { return Err(ApiError::Anyhow(anyhow::anyhow!("forbidden: provider mismatch"))); }
+    upsert_pricing(State(state), ProviderAuth(p), Json(payload)).await
+}
+
+pub async fn get_pricing_internal(
+    State(state): State<AppState>,
+    ProviderAuth(p): ProviderAuth,
+    axum::extract::Path(provider_id): axum::extract::Path<Uuid>,
+    ) -> Result<Json<Vec<ProviderPricingView>>, ApiError> {
+    if p.provider_id != provider_id { return Err(ApiError::Anyhow(anyhow::anyhow!("forbidden: provider mismatch"))); }
+    // Reuse existing get_pricing via ProvOrAdmin::Provider
+    let prov = ProvOrAdmin::Provider(provider_id);
+    get_pricing(State(state), prov, Query(GetPricingQuery{ provider: None, model: None})).await
 }

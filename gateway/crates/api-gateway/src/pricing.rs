@@ -261,3 +261,123 @@ pub async fn price_and_wu(
         quote_id,
     }
 }
+
+// Snapshot structures for engine consumption
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct ProviderBid {
+    pub provider: String,
+    pub model: String,
+    pub region: String,
+    pub price_usd_per_1k_prompt: f64,
+    pub price_usd_per_1k_output: f64,
+    pub price_usd_per_wu: f64,
+    pub expires_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct PricingSnapshot { pub bids: Vec<ProviderBid> }
+
+/// Load active provider bids and apply the latest matching override (if any).
+pub async fn load_provider_pricing_snapshot(db: &Db) -> PricingSnapshot {
+    // Fetch active bids from TTL-aware view
+    let rows = sqlx::query(
+        r#"SELECT provider, model, COALESCE(region,'*') AS region,
+                   price_usd_per_1k_prompt, price_usd_per_1k_output, price_usd_per_wu,
+                   expires_at
+            FROM current_provider_pricing"#,
+    )
+    .fetch_all(db)
+    .await
+    .unwrap_or_default();
+
+    let mut bids = Vec::with_capacity(rows.len());
+    for r in rows.into_iter() {
+        let mut p_prompt: f64 = r.get("price_usd_per_1k_prompt");
+        let mut p_output: f64 = r.get("price_usd_per_1k_output");
+        let mut p_wu: f64 = r.get("price_usd_per_wu");
+        let provider: String = r.get("provider");
+        let model: String = r.get("model");
+        let region: String = r.get("region");
+
+        // Apply most recent override for scope (provider/model/region), allowing NULL wildcards
+        if let Ok(ovr) = sqlx::query(
+            r#"SELECT delta_pct, floor, ceiling
+                FROM provider_pricing_overrides
+                WHERE (provider_id IS NULL OR provider_id = $1::uuid)
+                  AND (model_id IS NULL OR model_id = $2)
+                  AND (region IS NULL OR region = $3)
+                ORDER BY created_at DESC
+                LIMIT 1"#,
+        )
+        .bind(&provider)
+        .bind(&model)
+        .bind(&region)
+        .fetch_optional(db)
+        .await
+        {
+            if let Some(ovr) = ovr {
+                let delta: Option<f64> = ovr.try_get("delta_pct").ok();
+                let floor: Option<f64> = ovr.try_get("floor").ok();
+                let ceil: Option<f64> = ovr.try_get("ceiling").ok();
+                let mult = delta.map(|d| 1.0 + d / 100.0).unwrap_or(1.0);
+                p_prompt *= mult;
+                p_output *= mult;
+                p_wu *= mult;
+                if let Some(f) = floor { p_prompt = p_prompt.max(f); p_output = p_output.max(f); p_wu = p_wu.max(f); }
+                if let Some(c) = ceil { p_prompt = p_prompt.min(c); p_output = p_output.min(c); p_wu = p_wu.min(c); }
+            }
+        }
+
+        bids.push(ProviderBid {
+            provider,
+            model,
+            region,
+            price_usd_per_1k_prompt: p_prompt,
+            price_usd_per_1k_output: p_output,
+            price_usd_per_wu: p_wu,
+            expires_at: r.try_get("expires_at").ok().flatten(),
+        });
+    }
+
+    // Update gauge: active bids per model/region
+    let mut counts: std::collections::HashMap<(String, String), i64> = std::collections::HashMap::new();
+    for b in &bids {
+        let k = (b.model.clone(), b.region.clone());
+        *counts.entry(k).or_insert(0) += 1;
+    }
+    for ((model, region), count) in counts.into_iter() {
+        metrics::GPY_ACTIVE_PROVIDER_BIDS
+            .with_label_values(&[&model, &region])
+            .set(count);
+    }
+
+    PricingSnapshot { bids }
+}
+
+/// Background maintenance for provider pricing: expire TTL rows + refresh active gauge.
+pub async fn run_provider_pricing_maintenance(state: crate::routes::AppState, cancel: tokio_util::sync::CancellationToken) {
+    use std::time::Duration;
+    let db = state.db.clone();
+    loop {
+        tokio::select! {
+            _ = cancel.cancelled() => break,
+            _ = tokio::time::sleep(Duration::from_secs(5)) => {
+                // Expire rows past TTL
+                if let Ok(rows) = sqlx::query(
+                    r#"WITH expired AS (
+                            SELECT ctid FROM provider_pricing
+                            WHERE ttl_secs IS NOT NULL
+                              AND (effective_from + make_interval(secs => ttl_secs)) <= now()
+                        )
+                        DELETE FROM provider_pricing p USING expired e WHERE p.ctid = e.ctid
+                        RETURNING 1"#,
+                ).fetch_all(&db).await {
+                    let n = rows.len() as u64;
+                    if n > 0 { metrics::GPY_PROVIDER_BIDS_EXPIRED_TOTAL.inc_by(n); }
+                }
+                // Refresh gauge counts
+                let _ = load_provider_pricing_snapshot(&db).await;
+            }
+        }
+    }
+}

@@ -149,6 +149,14 @@ pub fn routes() -> Router<AppState> {
             get(admin::list_api_keys).post(admin::create_api_key),
         )
         .route("/v1/admin/pricing", post(admin::upsert_pricing_model))
+        .route(
+            "/admin/pricing/overrides",
+            post(pricing::admin_override_create),
+        )
+        .route(
+            "/admin/pricing/overrides/{id}",
+            delete(pricing::admin_override_delete),
+        )
         // Providers (heartbeat + lease lifecycle)
         .route("/v1/providers/heartbeat", post(providers::heartbeat))
         .route("/v1/providers/ws", get(providers::ws_upgrade))
@@ -166,11 +174,11 @@ pub fn routes() -> Router<AppState> {
         )
         // Internal (Relay ↔ Gateway): Lease lifecycle for LLM hedging
         .route("/internal/gateway/lease/create", post(internal_gateway::lease_create))
-        .route("/internal/gateway/lease/:id/ack", post(internal_gateway::lease_ack))
-        .route("/internal/gateway/lease/:id/winner", post(internal_gateway::lease_winner))
-        .route("/internal/gateway/lease/:id/end", post(internal_gateway::lease_end))
+        .route("/internal/gateway/lease/{id}/ack", post(internal_gateway::lease_ack))
+        .route("/internal/gateway/lease/{id}/winner", post(internal_gateway::lease_winner))
+        .route("/internal/gateway/lease/{id}/end", post(internal_gateway::lease_end))
         // Internal: Studio progress fanout (Relay → Gateway)
-        .route("/internal/gateway/studio/:lease_id/progress", post(internal_gateway::studio_progress))
+        .route("/internal/gateway/studio/{lease_id}/progress", post(internal_gateway::studio_progress))
         // Provider Onboarding (KYC-lite)
         .route("/v1/providers/onboard/start", post(providers_onboard::start))
         .route(
@@ -225,6 +233,10 @@ pub fn routes() -> Router<AppState> {
             get(provider_pricing::get_pricing).put(provider_pricing::upsert_pricing),
         )
         .route("/v1/provider/quote", post(provider_pricing::quote))
+        .route(
+            "/v1/internal/providers/{id}/pricing",
+            get(provider_pricing::get_pricing_internal).post(provider_pricing::upsert_pricing_internal),
+        )
         // Well-known signer registry
         .route(
             "/.well-known/gpy-signers.json",
