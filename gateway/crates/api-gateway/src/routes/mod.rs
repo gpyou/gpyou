@@ -92,7 +92,7 @@ pub fn routes() -> Router<AppState> {
         .route("/v1/chat/completions", post(chat::chat_completions))
         .route("/v1/embeddings", post(embeddings::embeddings))
         .route("/v1/models", get(models::models))
-        .route("/v1/pricing", get(pricing::spec))
+        .route("/v1/pricing", get(pricing::public_pricing))
         // Public job status (alias non-llm prefix, minimal view)
         .route("/v1/jobs/{id}", get(llm::job_status_public))
         .route("/v1/jobs/{id}", delete(llm::job_cancel))
@@ -151,7 +151,7 @@ pub fn routes() -> Router<AppState> {
         .route("/v1/admin/pricing", post(admin::upsert_pricing_model))
         .route(
             "/admin/pricing/overrides",
-            post(pricing::admin_override_create),
+            get(pricing::admin_override_list).post(pricing::admin_override_create),
         )
         .route(
             "/admin/pricing/overrides/{id}",

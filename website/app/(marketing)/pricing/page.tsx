@@ -13,7 +13,7 @@ const BRAND = {
 };
 
 // Launch pricing — pay-as-you-go, no subscriptions
-type TierRates = { inUSDper1M: number; outUSDper1M: number; tagline: string; badge?: string };
+type TierRates = { inCrPer1M: number; outCrPer1M: number; tagline: string; badge?: string };
 
 // Friendly presets for reply length → approximate output tokens per message
 const LENGTHS = [
@@ -32,7 +32,7 @@ function normalizeTier(v: string | null): TierKey | null {
 }
 
 export default function PricingPage() {
-  const { loading, forModel } = usePricingClient();
+  const { loading, creditsPer1k } = usePricingClient();
   const [tier, setTier] = useState<TierKey>("Nano");
   const [messages, setMessages] = useState<number>(1000);
   const [lengthKey, setLengthKey] = useState<typeof LENGTHS[number]["key"]>("medium");
@@ -58,10 +58,10 @@ export default function PricingPage() {
 
   const PRICE: Record<TierKey, TierRates> = useMemo(() => {
     const mk = (name: TierKey): TierRates => {
-      const p = forModel(name.toLowerCase());
+      const per1k = creditsPer1k(name.toLowerCase());
       return {
-        inUSDper1M: p.usd_per_1k_prompt * 1000,
-        outUSDper1M: p.usd_per_1k_output * 1000,
+        inCrPer1M: per1k * 1000,
+        outCrPer1M: per1k * 1000,
         tagline:
           name === "Nano"
             ? "Great quality for everyday chat & code"
@@ -72,24 +72,24 @@ export default function PricingPage() {
       };
     };
     return { Nano: mk("Nano"), Small: mk("Small"), Large: mk("Large") } as const;
-  }, [forModel]);
+  }, [creditsPer1k]);
 
   // Marketing-friendly estimator (no jargon)
   // Assume replies are ~75% of tokens (typical chat), so input ≈ output / 3.
   const estimate = useMemo(() => {
     const outTokens = messages * length.outTok;               // total monthly output tokens
     const inTokens = Math.round(outTokens / 3);               // total monthly input tokens
-    const { inUSDper1M, outUSDper1M } = PRICE[tier];
+    const { inCrPer1M, outCrPer1M } = PRICE[tier];
 
-    const costUSD =
-      (inTokens / 1_000_000) * inUSDper1M +
-      (outTokens / 1_000_000) * outUSDper1M;
+    const costCr =
+      (inTokens / 1_000_000) * inCrPer1M +
+      (outTokens / 1_000_000) * outCrPer1M;
 
     // Rough “how much writing is that?” for non-technical users:
     // ~750 words per 1,000 tokens (very approximate).
     const approxWords = Math.round((outTokens + inTokens) * 0.75);
 
-    return { inTokens, outTokens, costUSD, approxWords };
+    return { inTokens, outTokens, costCr, approxWords };
   }, [tier, messages, length]);
 
   return (
@@ -98,7 +98,7 @@ export default function PricingPage() {
       <section className="px-6 py-12 md:py-16">
         <div className="mx-auto max-w-5xl text-center">
           <h1 className="text-4xl font-semibold tracking-tight md:text-5xl">
-            Simple, pay-as-you-go pricing
+            Simple, pay-as-you-go pricing (Credits)
           </h1>
           <p className="mx-auto mt-4 max-w-2xl text-neutral-300">
             No monthly plans. You only pay for the AI you use. As you grow, your effective rate drops naturally.
@@ -164,15 +164,15 @@ export default function PricingPage() {
                 <p className="mt-1 text-neutral-400">{blurb}</p>
 
                 <div className="mt-5 rounded-xl border border-neutral-800 bg-neutral-950 p-4">
-                  <div className="text-sm text-neutral-300">Per 1M tokens</div>
+                  <div className="text-sm text-neutral-300">Credits per 1M tokens</div>
                   <div className="mt-2 grid grid-cols-2 gap-3 text-sm">
                     <div className="rounded border border-neutral-800 bg-neutral-900 p-2">
                       <div className="text-neutral-400">Prompt</div>
-                      <div className="mt-1 font-medium">${p.inUSDper1M.toFixed(2)}</div>
+                      <div className="mt-1 font-medium">{p.inCrPer1M.toFixed(2)} cr</div>
                     </div>
                     <div className="rounded border border-neutral-800 bg-neutral-900 p-2">
                       <div className="text-neutral-400">Reply</div>
-                      <div className="mt-1 font-medium">${p.outUSDper1M.toFixed(2)}</div>
+                      <div className="mt-1 font-medium">{p.outCrPer1M.toFixed(2)} cr</div>
                     </div>
                   </div>
                 </div>
@@ -309,10 +309,8 @@ export default function PricingPage() {
               </div>
 
               <div className="mt-5 rounded-xl border border-neutral-800 bg-neutral-900 p-4">
-                <div className="text-neutral-300">Estimated monthly cost</div>
-                <div className="mt-1 text-3xl font-semibold">
-                  ${estimate.costUSD.toFixed(2)}
-                </div>
+                <div className="text-neutral-300">Estimated monthly cost (credits)</div>
+                <div className="mt-1 text-3xl font-semibold">{estimate.costCr.toFixed(2)} cr</div>
                 <div className="mt-3 grid grid-cols-2 gap-2 text-xs text-neutral-400">
                   <div className="rounded border border-neutral-800 bg-neutral-950 p-2">
                     Prompt tokens (approx)
@@ -332,9 +330,7 @@ export default function PricingPage() {
                 </div>
               </div>
 
-              <div className="mt-4 text-xs text-neutral-500">
-                Prices shown in USD. Taxes/VAT may apply. Actual usage varies by prompt and reply length.
-              </div>
+              <div className="mt-4 text-xs text-neutral-500">Actual usage varies by prompt and reply length.</div>
             </div>
           </div>
         </div>

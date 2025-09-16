@@ -2,14 +2,10 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { GATEWAY_BASE } from "@/lib/env";
-import type { RegionPricing, ModelPricing } from "./pricing";
-
-interface PricingSpec {
-  regions: Record<string, RegionPricing>;
-}
+import type { PublicPricing } from "./pricing";
 
 export function usePricingClient() {
-  const [spec, setSpec] = useState<PricingSpec | null>(null);
+  const [spec, setSpec] = useState<PublicPricing | null>(null);
   const [error, setError] = useState<Error | null>(null);
 
   useEffect(() => {
@@ -18,7 +14,7 @@ export function usePricingClient() {
       try {
         const res = await fetch(`${GATEWAY_BASE}/v1/pricing`, { cache: "force-cache" });
         if (!res.ok) throw new Error(`Failed to fetch pricing: ${res.status}`);
-        const data = (await res.json()) as PricingSpec;
+        const data = (await res.json()) as PublicPricing;
         if (!cancelled) setSpec(data);
       } catch (e: any) {
         if (!cancelled) setError(e);
@@ -31,24 +27,15 @@ export function usePricingClient() {
   }, []);
 
   const helpers = useMemo(() => {
-    const minUsdPer1M = (region = "global") => {
-      const r = spec?.regions[region] ?? (spec ? Object.values(spec.regions)[0] : undefined);
-      return r ? r.min * 1000 : 0;
+    const creditsPer1k = (model: string, region = "global") => {
+      const m = spec?.models.find((x) => x.modelId === model && x.region === region)
+        ?? spec?.models.find((x) => x.modelId === model);
+      return m?.per1kTokensCredits ?? 0;
     };
-    const forModel = (_model: string): ModelPricing => {
-      const usd = minUsdPer1M() / 1000;
-      return {
-        usd_per_1k_prompt: usd,
-        usd_per_1k_output: usd,
-        wu_per_1k_prompt: 0,
-        wu_per_1k_output: 0,
-      };
-    };
-    const usdPerWu = (): number => {
-      // No WU mapping available client-side; keep compatibility shape.
-      return 0;
-    };
-    return { minUsdPer1M, forModel, usdPerWu };
+    const wuCredits = (): number => spec?.studioWU[0]?.wuCredits ?? 0;
+    // Back-compat function used by some pages (USD is not available here; return 0 gracefully)
+    const usdPerWu = (): number => 0;
+    return { creditsPer1k, wuCredits, usdPerWu };
   }, [spec]);
 
   return { loading: !spec && !error, error, spec, ...helpers };

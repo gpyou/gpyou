@@ -1,4 +1,8 @@
-use axum::{extract::{Path, State}, Json};
+use axum::{
+    extract::{Path, State},
+    http::HeaderMap,
+    Json,
+};
 use serde::Serialize;
 use sqlx::Row;
 use std::collections::BTreeMap;
@@ -7,58 +11,109 @@ use super::AppState;
 use crate::auth::Admin;
 use uuid::Uuid;
 
-#[derive(Serialize)]
-pub struct RegionRates {
-    min: f64,
-    median: f64,
-    p90: f64,
+// -----------------------------------------------------------------------------
+// Public Pricing API
+// -----------------------------------------------------------------------------
+
+#[derive(Serialize, Clone)]
+pub struct PublicModelPrice {
+    #[serde(rename = "modelId")]
+    model_id: String,
+    region: String,
+    #[serde(rename = "per1kTokensCredits")]
+    per_1k_tokens_credits: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    notes: Option<String>,
 }
 
-#[derive(Serialize)]
-pub struct PricingResponse {
-    regions: BTreeMap<String, RegionRates>,
+#[derive(Serialize, Clone)]
+pub struct StudioWURate {
+    op: String,
+    #[serde(rename = "modelId", skip_serializing_if = "Option::is_none")]
+    model_id: Option<String>,
+    #[serde(rename = "wuCredits")]
+    wu_credits: f64,
 }
 
-/// Return pricing statistics aggregated from current provider asks.
-pub async fn spec(State(state): State<AppState>) -> Json<PricingResponse> {
+#[derive(Serialize, Clone)]
+pub struct PublicPricingResponse {
+    #[serde(rename = "updatedAt")]
+    updated_at: chrono::DateTime<chrono::Utc>,
+    models: Vec<PublicModelPrice>,
+    #[serde(rename = "studioWU")]
+    studio_wu: Vec<StudioWURate>,
+}
+
+/// GET /v1/pricing → expose effective model+region prices in credits + Studio WU
+/// Cache-Control: public, max-age=60, stale-while-revalidate=60
+pub async fn public_pricing(State(state): State<AppState>) -> (HeaderMap, Json<PublicPricingResponse>) {
+    // 1) Load current provider pricing: (model, region) → list of USD/1k output asks
     let rows = sqlx::query(
-        "SELECT COALESCE(region,'global') AS region, price_usd_per_1k_output FROM current_provider_pricing",
+        "SELECT model, COALESCE(region,'global') AS region, price_usd_per_1k_output FROM current_provider_pricing",
     )
     .fetch_all(&state.db)
     .await
     .unwrap_or_default();
 
-    let mut map: BTreeMap<String, Vec<f64>> = BTreeMap::new();
+    let mut groups: BTreeMap<(String, String), Vec<f64>> = BTreeMap::new();
     for row in rows {
+        let model: String = row.get("model");
         let region: String = row.get("region");
         let price: f64 = row.get("price_usd_per_1k_output");
-        map.entry(region).or_default().push(price);
+        groups.entry((model, region)).or_default().push(price);
     }
 
-    let regions = map
+    // 2) Aggregate to median per (model,region), convert to credits, round up with engine steps
+    let cfg_step_per_1k = pricing::EngineConfig::default().round_step_per_1k;
+    let usd_per_credit = state.cfg.usd_per_credit.max(1e-9);
+    let mut models: Vec<PublicModelPrice> = groups
         .into_iter()
-        .map(|(region, mut vals)| {
+        .map(|((model, region), mut vals)| {
             vals.sort_by(|a, b| a.partial_cmp(b).unwrap());
-            let min = *vals.first().unwrap_or(&0.0);
-            let median = if vals.is_empty() {
-                0.0
-            } else {
-                vals[vals.len() / 2]
-            };
-            let p90_idx = (((vals.len() as f64) * 0.9).ceil() as usize).saturating_sub(1);
-            let p90 = *vals.get(p90_idx).unwrap_or(&median);
-            (
+            let median = if vals.is_empty() { 0.0 } else { vals[vals.len() / 2] };
+            // Convert to credits and round up
+            let raw_credits = median / usd_per_credit;
+            let per1k = pricing::round_ceil_credits(raw_credits, cfg_step_per_1k);
+            PublicModelPrice {
+                model_id: model,
                 region,
-                RegionRates {
-                    min,
-                    median,
-                    p90,
-                },
-            )
+                per_1k_tokens_credits: per1k,
+                notes: Some(format!("median of {} providers", vals.len())),
+            }
         })
         .collect();
 
-    Json(PricingResponse { regions })
+    // 3) Fallback to static model tiers if no provider data yet
+    if models.is_empty() {
+        for base in ["nano", "small", "large"] {
+            let spec = pricing::for_model(base);
+            let raw_credits = spec.usd_per_1k_output / usd_per_credit;
+            let per1k = pricing::round_ceil_credits(raw_credits, cfg_step_per_1k);
+            models.push(PublicModelPrice {
+                model_id: base.to_string(),
+                region: "global".into(),
+                per_1k_tokens_credits: per1k,
+                notes: Some("spec fallback".into()),
+            });
+        }
+    }
+
+    // 4) Studio WU baseline (credits per work unit), rounded with engine step
+    let cfg_step_per_wu = pricing::EngineConfig::default().round_step_per_wu;
+    let per_wu_usd = pricing::usd_per_wu();
+    let per_wu_cr = pricing::round_ceil_credits(per_wu_usd / usd_per_credit, cfg_step_per_wu);
+    let studio_wu = vec![StudioWURate { op: "wu".into(), model_id: None, wu_credits: per_wu_cr }];
+
+    let body = PublicPricingResponse { updated_at: chrono::Utc::now(), models, studio_wu };
+
+    // 5) Cache headers per spec
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        axum::http::header::CACHE_CONTROL,
+        axum::http::HeaderValue::from_static("public, max-age=60, stale-while-revalidate=60"),
+    );
+
+    (headers, Json(body))
 }
 
 // --- Admin overrides ---
@@ -114,4 +169,50 @@ pub async fn admin_override_delete(
         .await
         .map_err(|e| crate::errors::ApiError::Anyhow(e.into()))?;
     Ok(Json(serde_json::json!({"status":"ok"})))
+}
+
+// List overrides (read-only)
+#[derive(serde::Serialize)]
+pub struct AdminOverrideView {
+    pub id: Uuid,
+    pub provider_id: Option<Uuid>,
+    pub model_id: Option<String>,
+    pub region: Option<String>,
+    pub delta_pct: Option<f64>,
+    pub floor: Option<f64>,
+    pub ceiling: Option<f64>,
+    pub reason: Option<String>,
+    pub created_at: chrono::DateTime<chrono::Utc>,
+}
+
+pub async fn admin_override_list(
+    State(state): State<AppState>,
+    _admin: Admin,
+) -> Result<Json<Vec<AdminOverrideView>>, crate::errors::ApiError> {
+    let rows = sqlx::query(
+        r#"SELECT id, provider_id, model_id, region, delta_pct, floor, ceiling, reason, created_at
+            FROM provider_pricing_overrides
+            ORDER BY created_at DESC
+            LIMIT 500"#,
+    )
+    .fetch_all(&state.db)
+    .await
+    .unwrap_or_default();
+
+    let out = rows
+        .into_iter()
+        .map(|r| AdminOverrideView {
+            id: r.get("id"),
+            provider_id: r.try_get("provider_id").ok().flatten(),
+            model_id: r.try_get("model_id").ok().flatten(),
+            region: r.try_get("region").ok().flatten(),
+            delta_pct: r.try_get("delta_pct").ok(),
+            floor: r.try_get("floor").ok(),
+            ceiling: r.try_get("ceiling").ok(),
+            reason: r.try_get("reason").ok().flatten(),
+            created_at: r.get("created_at"),
+        })
+        .collect();
+
+    Ok(Json(out))
 }
