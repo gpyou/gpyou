@@ -155,7 +155,12 @@ func (s *Scheduler) score(p *registry.Provider, req types.ScheduleChatRequest, p
 	prio := priority(req.Priority)                         // 0.3/0.6/1.0
 	eta := clamp01(1.0 - float64(p.HB.ETAms)/5000.0)
 	lat := clamp01(inv(ms(p.EWMAms))) // 1/ewma
-	perf := clamp01(p.HB.PerfNorm / 1.5)
+    basePerf := p.HB.PerfNorm
+    if basePerf <= 0 && p.HB.PerfTPS > 0 {
+        // derive a rough normalization from tokens/sec against a 100 tps reference
+        basePerf = p.HB.PerfTPS / 100.0
+    }
+    perf := clamp01(basePerf / 1.5)
 	sticky := 0.0
 	if req.StickyLease != "" {
 		if l, ok := s.leases.Get(req.StickyLease); ok && l.ProviderID == p.HB.ProviderID && l.ExpiresAt.After(time.Now()) {

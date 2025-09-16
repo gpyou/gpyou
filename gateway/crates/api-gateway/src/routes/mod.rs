@@ -242,10 +242,7 @@ pub fn routes() -> Router<AppState> {
             "/v1/internal/providers/{id}/pricing",
             get(provider_pricing::get_pricing_internal).post(provider_pricing::upsert_pricing_internal),
         )
-        .route(
-            "/internal/provider_pricing",
-            post(provider_pricing::upsert_pricing_compat_single),
-        )
+        // Removed legacy internal provider_pricing route
         // Well-known signer registry
         .route(
             "/.well-known/gpy-signers.json",
