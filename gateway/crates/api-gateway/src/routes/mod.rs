@@ -99,6 +99,7 @@ pub fn routes() -> Router<AppState> {
         .route("/v1/jobs/{id}/events", get(llm::job_events))
         // Health
         .route("/health", get(health::healthz))
+        .route("/readyz", get(health::readyz))
         // Billing / Estimates
         .route("/v1/billing/estimate/chat", post(billing::estimate_chat))
         .route(
