@@ -75,4 +75,6 @@ The on‑chain contract stores only the `manifestURI` and `merkleRoot` per epoch
 - Submit root: Aggregator calls `submitRoot(epochId, merkleRoot, manifestURI)` once per epoch.
 - Pause/unpause: Admin can `pause()` to halt operations; `unpause()` to resume.
 - Emergency recover: While paused, admin can `emergencyWithdraw(to, amount)` to recover excess funding.
+- Ownership handoff: Use `transferOwnership(newAdmin)` followed by the new admin calling `acceptOwnership()`. The
+  contract automatically grants and revokes `DEFAULT_ADMIN_ROLE` during the final step—no manual role juggling needed.
 

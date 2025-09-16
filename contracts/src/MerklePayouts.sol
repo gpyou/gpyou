@@ -65,6 +65,18 @@ contract MerklePayouts is AccessControl, Ownable2Step, ReentrancyGuard, Pausable
         _grantRole(DEFAULT_ADMIN_ROLE, admin);
     }
 
+    function _transferOwnership(address newOwner) internal override(Ownable2Step) {
+        address previousOwner = owner();
+        if (newOwner == address(0)) revert ZeroAddress();
+
+        _grantRole(DEFAULT_ADMIN_ROLE, newOwner);
+        super._transferOwnership(newOwner);
+
+        if (previousOwner != newOwner) {
+            _revokeRole(DEFAULT_ADMIN_ROLE, previousOwner);
+        }
+    }
+
     // --- Admin / Ops ---
 
     function grantRootSubmitter(address subm) external onlyRole(DEFAULT_ADMIN_ROLE) {

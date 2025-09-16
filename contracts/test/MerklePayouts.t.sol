@@ -263,6 +263,42 @@ contract MerklePayoutsTest is Test {
         assertEq(token.balanceOf(bob), 1 ether);
     }
 
+    function testTwoStepOwnershipTransferUpdatesAdminRole() public {
+        address newOwner = makeAddr("newOwner");
+        address newSubmitter = makeAddr("newSubmitter");
+
+        vm.prank(admin);
+        payouts.transferOwnership(newOwner);
+
+        vm.prank(newOwner);
+        payouts.acceptOwnership();
+
+        bytes32 adminRole = payouts.DEFAULT_ADMIN_ROLE();
+
+        assertTrue(payouts.hasRole(adminRole, newOwner), "new owner granted admin role");
+        assertFalse(payouts.hasRole(adminRole, admin), "previous owner admin role revoked");
+
+        vm.prank(newOwner);
+        payouts.grantRootSubmitter(newSubmitter);
+        assertTrue(payouts.hasRole(payouts.ROOT_SUBMITTER_ROLE(), newSubmitter), "new submitter granted");
+
+        vm.prank(newOwner);
+        payouts.pause();
+        assertTrue(payouts.paused(), "new owner can pause");
+
+        vm.prank(admin);
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                IAccessControl.AccessControlUnauthorizedAccount.selector, admin, adminRole
+            )
+        );
+        payouts.unpause();
+
+        vm.prank(newOwner);
+        payouts.unpause();
+        assertFalse(payouts.paused(), "new owner can unpause");
+    }
+
     function testGasSanitySingleVsBatch() public {
         // Setup two epochs for alice
         uint64 e1 = 20; uint64 e2 = 21;
