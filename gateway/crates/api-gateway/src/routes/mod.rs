@@ -93,8 +93,7 @@ pub fn routes() -> Router<AppState> {
         .route("/v1/embeddings", post(embeddings::embeddings))
         .route("/v1/models", get(models::models))
         .route("/v1/pricing", get(pricing::public_pricing))
-        // Alias for customers expecting "/v1/pricing/models"
-        .route("/v1/pricing/models", get(pricing::public_pricing))
+        .route("/v1/pricing/models", get(pricing::public_pricing_models))
         // Public job status (alias non-llm prefix, minimal view)
         .route("/v1/jobs/{id}", get(llm::job_status_public))
         .route("/v1/jobs/{id}", delete(llm::job_cancel))
