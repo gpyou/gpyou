@@ -5,9 +5,10 @@ SIMNET_ENV ?= .env.simnet
 # - USE_GGUF=1 → llama.cpp GGUF profile (GPU if available)
 # - else       → vLLM profile (GPU)
 USE_GGUF ?= 0
+USE_GGUF_CPU ?= 0
 
-SIMNET_PROFILE := $(if $(filter 1,$(USE_GGUF)),gguf,gpu)
-LLM_BASE_URL := $(if $(filter 1,$(USE_GGUF)),http://llama-cpp:8000/v1,http://vllm:8000/v1)
+SIMNET_PROFILE := $(if $(filter 1,$(USE_GGUF)),gguf,$(if $(filter 1,$(USE_GGUF_CPU)),gguf-cpu,gpu))
+LLM_BASE_URL := $(if $(filter 1,$(USE_GGUF)),http://llama-cpp:8000/v1,$(if $(filter 1,$(USE_GGUF_CPU)),http://llama-cpp-cpu:8000/v1,http://vllm:8000/v1))
 
 # Export so every recipe gets it (ps/logs/up/down). This prevents the "LLM_BASE_URL not set" warnings
 # when you run these targets through make.
@@ -37,8 +38,9 @@ simnet-up:
 	  elif docker info 2>/dev/null | tr '\\n' ' ' | grep -qi nvidia; then \
 	    echo "NVIDIA runtime token found in 'docker info' — starting GPU vllm profile"; \
 	  else \
-	    echo "No NVIDIA GPU/runtime detected. To start without a GPU run: make simnet-up-gguf or set USE_GGUF=1"; \
-	    exit 1; \
+	    echo "No NVIDIA GPU/runtime detected. Falling back to CPU GGUF profile (llama.cpp)."; \
+	    $(MAKE) simnet-up USE_GGUF_CPU=1; \
+	    exit $$?; \
 	  fi; \
 	fi
 	$(DC) $(DC_UP_ARGS) up --build -d
@@ -139,6 +141,9 @@ simnet-up-vllm:
 	fi
 simnet-up-gguf:
 	$(MAKE) simnet-up USE_GGUF=1
+
+simnet-up-gguf-cpu:
+	$(MAKE) simnet-up USE_GGUF_CPU=1
 
 # Quick local health checks
 health:
