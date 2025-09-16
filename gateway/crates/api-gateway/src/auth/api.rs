@@ -16,6 +16,10 @@ use password_hash::{SaltString, rand_core::OsRng};
 pub struct ApiPrincipal {
     pub project_id: Uuid,
     pub api_key_id: Uuid,
+    /// Per-key sustained refill rate (tokens/second)
+    pub rl_refill: u64,
+    /// Per-key burst capacity (max tokens)
+    pub rl_burst: u64,
     #[allow(dead_code)]
     pub prefix: String,
 }
@@ -28,13 +32,27 @@ pub async fn verify_api_key(db: &Db, cache: &RedisPool, presented: &str) -> Resu
 
     if let Ok(mut conn) = cache.get().await {
         if let Ok(Some(val)) = conn.get::<_, Option<String>>(&cache_key).await {
-            // cached as "project_id:api_key_id:argon2_phc"
+            // cached as "project_id:api_key_id:refill:burst:argon2_phc" (new)
+            // Back-compat: older entries were "project_id:api_key_id:argon2_phc"
             let parts: Vec<&str> = val.split(':').collect();
-            if parts.len() == 3 {
+            if parts.len() == 5 {
+                if let (Ok(project_id), Ok(id), Ok(refill), Ok(burst)) = (
+                    Uuid::parse_str(parts[0]),
+                    Uuid::parse_str(parts[1]),
+                    parts[2].parse::<u64>(),
+                    parts[3].parse::<u64>(),
+                ) {
+                    if let Ok(parsed) = PasswordHash::new(parts[4]) {
+                        if Argon2::default().verify_password(presented.as_bytes(), &parsed).is_ok() {
+                            return Ok(Some(ApiPrincipal { project_id, api_key_id: id, rl_refill: refill, rl_burst: burst, prefix }));
+                        }
+                    }
+                }
+            } else if parts.len() == 3 {
                 if let (Ok(project_id), Ok(id)) = (Uuid::parse_str(parts[0]), Uuid::parse_str(parts[1])) {
                     if let Ok(parsed) = PasswordHash::new(parts[2]) {
                         if Argon2::default().verify_password(presented.as_bytes(), &parsed).is_ok() {
-                            return Ok(Some(ApiPrincipal { project_id, api_key_id: id, prefix }));
+                            return Ok(Some(ApiPrincipal { project_id, api_key_id: id, rl_refill: 1, rl_burst: 60, prefix }));
                         }
                     }
                 }
@@ -42,23 +60,29 @@ pub async fn verify_api_key(db: &Db, cache: &RedisPool, presented: &str) -> Resu
         }
     }
 
-    let row = sqlx::query("SELECT id, project_id, hash FROM api_keys WHERE prefix = $1")
+    let row = sqlx::query("SELECT id, project_id, hash, rl_refill, rl_burst, disabled_at FROM api_keys WHERE prefix = $1")
         .bind(&prefix)
         .fetch_optional(db)
         .await?;
 
     if let Some(row) = row {
+        let disabled_at: Option<chrono::DateTime<chrono::Utc>> = row.get("disabled_at");
+        if disabled_at.is_some() { return Ok(None); }
         let id: Uuid = row.get("id");
         let project_id: Uuid = row.get("project_id");
         let hash_bytes: Vec<u8> = row.get("hash");
+        let rl_refill_db: i64 = row.get("rl_refill");
+        let rl_burst_db: i64 = row.get("rl_burst");
         let hash = String::from_utf8_lossy(&hash_bytes);
         if let Ok(parsed) = PasswordHash::new(&hash) {
             if Argon2::default().verify_password(presented.as_bytes(), &parsed).is_ok() {
+                let rl_refill = rl_refill_db.max(0) as u64;
+                let rl_burst = rl_burst_db.max(0) as u64;
                 if let Ok(mut conn) = cache.get().await {
-                    let val = format!("{}:{}:{}", project_id, id, hash);
+                    let val = format!("{}:{}:{}:{}:{}", project_id, id, rl_refill, rl_burst, hash);
                     let _: Result<(), _> = conn.set_ex(&cache_key, val, 300).await;
                 }
-                return Ok(Some(ApiPrincipal { project_id, api_key_id: id, prefix }));
+                return Ok(Some(ApiPrincipal { project_id, api_key_id: id, rl_refill, rl_burst, prefix }));
             }
         }
     }
@@ -102,7 +126,7 @@ impl FromRequestParts<crate::routes::AppState> for ApiAuth {
                         };
                         if let Some((pid, kid, prefix)) = seeded {
                             warn!(prefix = %prefix, "DEV override API key matched; bypassing verification (dev bootstrap)");
-                            let principal = ApiPrincipal { project_id: pid, api_key_id: kid, prefix };
+                            let principal = ApiPrincipal { project_id: pid, api_key_id: kid, rl_refill: 1, rl_burst: 60, prefix };
                             parts.extensions.insert(principal.clone());
                             return Ok(ApiAuth(principal));
                         }

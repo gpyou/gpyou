@@ -1,0 +1,42 @@
+{
+  "title": "Relay Overview",
+  "timezone": "browser",
+  "schemaVersion": 36,
+  "version": 1,
+  "refresh": "10s",
+  "panels": [
+    {
+      "type": "stat",
+      "title": "Providers Online",
+      "gridPos": {"x": 0, "y": 0, "w": 8, "h": 6},
+      "targets": [{"expr": "relay_registry_providers"}]
+    },
+    {
+      "type": "graph",
+      "title": "Provider Churn",
+      "gridPos": {"x": 8, "y": 0, "w": 16, "h": 6},
+      "targets": [
+        {"expr": "sum(rate(relay_provider_join_total[5m]))", "legendFormat": "join"},
+        {"expr": "sum by (reason) (rate(relay_provider_leave_total[5m]))", "legendFormat": "leave {{reason}}"}
+      ]
+    },
+    {
+      "type": "graph",
+      "title": "Decisions (hedge rate)",
+      "gridPos": {"x": 0, "y": 6, "w": 12, "h": 6},
+      "targets": [
+        {"expr": "sum(rate(relay_decisions_total{hedged=\"true\"}[5m])) / clamp_min(sum(rate(relay_decisions_total[5m])), 1)", "legendFormat": "hedge_rate"},
+        {"expr": "sum by (result) (rate(relay_decisions_total[5m]))", "legendFormat": "{{result}}"}
+      ]
+    },
+    {
+      "type": "graph",
+      "title": "First Token Latency (ms)",
+      "gridPos": {"x": 12, "y": 6, "w": 12, "h": 6},
+      "targets": [
+        {"expr": "histogram_quantile(0.95, sum by (le) (rate(gpy_first_token_latency_ms_bucket[5m])))", "legendFormat": "p95"}
+      ]
+    }
+  ]
+}
+
