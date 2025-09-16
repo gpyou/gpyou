@@ -87,6 +87,8 @@ async fn main() -> anyhow::Result<()> {
         cfg.rate_limit_namespace.clone(),
         cfg.rate_limit_refill,
         cfg.rate_limit_burst,
+        cfg.rate_limit_unauth_refill,
+        cfg.rate_limit_unauth_burst,
     );
 
     let app = routes::routes()

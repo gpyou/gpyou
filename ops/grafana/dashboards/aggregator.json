@@ -1,0 +1,26 @@
+{
+  "title": "Aggregator Overview",
+  "timezone": "browser",
+  "schemaVersion": 36,
+  "version": 1,
+  "refresh": "30s",
+  "panels": [
+    {
+      "type": "graph",
+      "title": "Receipts Ingest (rate)",
+      "gridPos": {"x": 0, "y": 0, "w": 12, "h": 6},
+      "targets": [
+        {"expr": "sum(rate(gpy_provider_bids_ingested_total[5m]))", "legendFormat": "bids_ingested"}
+      ]
+    },
+    {
+      "type": "graph",
+      "title": "Active Bids",
+      "gridPos": {"x": 12, "y": 0, "w": 12, "h": 6},
+      "targets": [
+        {"expr": "sum(gpy_active_provider_bids)", "legendFormat": "active_bids"}
+      ]
+    }
+  ]
+}
+
