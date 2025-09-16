@@ -27,7 +27,7 @@ Notes:
 - `token() -> IERC20`: GPY token.
 - `epochs(epochId) -> { merkleRoot, manifestURI, submittedAt }`.
 - `claimed(epochId, account) -> bool`.
-- `submitRoot(epochId, merkleRoot, manifestURI)`: Only `ROOT_SUBMITTER_ROLE` and when not paused.
+- `submitRoot(epochId, merkleRoot, manifestURI)`: Only `ROOT_SUBMITTER_ROLE` and when not paused; reverts if `merkleRoot == 0x0`.
 - `claim(epochId, amount, proof)`: Transfers to `msg.sender`.
 - `claimTo(epochId, to, amount, proof)`: Leaf account calls; tokens sent to `to`.
 - `batchClaim(epochIds[], amounts[], proofs[][])`: Efficient multi‑epoch claims.
