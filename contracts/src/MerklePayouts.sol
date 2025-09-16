@@ -148,8 +148,11 @@ contract MerklePayouts is AccessControl, Ownable2Step, ReentrancyGuard, Pausable
         uint256 n = epochIds.length;
         if (amounts.length != n || proofs.length != n) revert LengthMismatch();
         address account = _msgSender();
-        for (uint256 i = 0; i < n; i++) {
+        for (uint256 i; i < n; ) {
             _claimTo(epochIds[i], account, amounts[i], proofs[i], account);
+            unchecked {
+                ++i;
+            }
         }
     }
 
