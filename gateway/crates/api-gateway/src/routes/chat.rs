@@ -302,6 +302,7 @@ pub async fn chat_completions(
                 .as_ref()
                 .map(|s| s.primary.provider_id.clone()),
             schedule.as_ref().and_then(|s| s.quote_id),
+            schedule.as_ref().map(|s| s.hedge_group_id.clone().unwrap_or_else(|| s.decision_id.clone())),
         )
         .await;
 
@@ -413,6 +414,10 @@ pub async fn chat_completions(
     // Prepare lease ids per provider: ensure an ASSIGNED lease exists for each planned provider
     // Primary uses scheduler-provided lease_id; backup gets a new id we insert here.
     let mut lease_ids_by_provider: std::collections::HashMap<String, Uuid> = std::collections::HashMap::new();
+    // Hedge group id used to correlate hedged attempts across leases and receipts
+    let hedge_group: String = sched.hedge_group_id.clone().unwrap_or_else(|| sched.decision_id.clone());
+    // TTL seconds hint for assigned leases
+    let ttl_secs_hint: i64 = sched.ttl_seconds.unwrap_or_else(|| (state.cfg.lease_assigned_ttl_ms / 1000) as i32).max(1) as i64;
     // Insert/ensure primary lease
     if let (Ok(primary_lease), Ok(primary_pid)) = (
         Uuid::parse_str(&sched.lease_id),
@@ -420,16 +425,17 @@ pub async fn chat_completions(
     ) {
         lease_ids_by_provider.insert(sched.primary.provider_id.clone(), primary_lease);
         // Update/ensure ASSIGNED row with TTL
-        let ttl_secs = (state.cfg.lease_assigned_ttl_ms / 1000).max(1) as i64;
+        let ttl_secs = ttl_secs_hint;
         let _ = sqlx::query(
-            r#"INSERT INTO llm_leases (id, job_id, provider_id, status, leased_at, lease_expires_at)
-               VALUES ($1,$2,$3,'ASSIGNED', now(), now() + make_interval(secs => $4))
-               ON CONFLICT (id) DO UPDATE SET lease_expires_at = EXCLUDED.lease_expires_at"#,
+            r#"INSERT INTO llm_leases (id, job_id, provider_id, status, leased_at, lease_expires_at, hedge_group)
+               VALUES ($1,$2,$3,'ASSIGNED', now(), now() + make_interval(secs => $4), $5)
+               ON CONFLICT (id) DO UPDATE SET lease_expires_at = EXCLUDED.lease_expires_at, hedge_group = EXCLUDED.hedge_group"#,
         )
         .bind(primary_lease)
         .bind(job_id)
         .bind(primary_pid)
         .bind(ttl_secs)
+        .bind(&hedge_group)
         .execute(&state.db)
         .await;
     }
@@ -438,16 +444,17 @@ pub async fn chat_completions(
         if let Ok(backup_pid) = Uuid::parse_str(&b.provider_id) {
             let backup_lease = Uuid::now_v7();
             lease_ids_by_provider.insert(b.provider_id.clone(), backup_lease);
-            let ttl_secs = (state.cfg.lease_assigned_ttl_ms / 1000).max(1) as i64;
+            let ttl_secs = ttl_secs_hint;
             let _ = sqlx::query(
-                r#"INSERT INTO llm_leases (id, job_id, provider_id, status, leased_at, lease_expires_at)
-                   VALUES ($1,$2,$3,'ASSIGNED', now(), now() + make_interval(secs => $4))
+                r#"INSERT INTO llm_leases (id, job_id, provider_id, status, leased_at, lease_expires_at, hedge_group)
+                   VALUES ($1,$2,$3,'ASSIGNED', now(), now() + make_interval(secs => $4), $5)
                    ON CONFLICT (id) DO NOTHING"#,
             )
             .bind(backup_lease)
             .bind(job_id)
             .bind(backup_pid)
             .bind(ttl_secs)
+            .bind(&hedge_group)
             .execute(&state.db)
             .await;
         }
@@ -993,6 +1000,7 @@ pub async fn chat_completions(
                         request_sha256: None,
                         response_sha256: None,
                         studio_json: None,
+                        hedge_group: Some(hedge_group.as_str()),
                     };
                     let bill = BillingFields {
                         price_usd,
@@ -1135,6 +1143,7 @@ async fn write_receipt_background(
     endpoint: &'static str,
     provider_id: Option<String>,
     quote_id: Option<Uuid>,
+    hedge_group: Option<String>,
 ) {
     let db = state.db.clone();
     let cfg = state.cfg.clone();
@@ -1230,6 +1239,7 @@ async fn write_receipt_background(
                     request_sha256: request_sha,
                     response_sha256: response_sha,
                     studio_json: None,
+                    hedge_group: hedge_group.as_deref(),
                 };
                 let bill = BillingFields {
                     price_usd,

@@ -72,7 +72,9 @@ func New(log *slog.Logger, cfg config.Config, reg registry.Store, sch *scheduler
 	// v0 endpoints
 	r.Post("/v1/provider/heartbeat", s.providerHeartbeat)
 	r.Post("/v1/jobs/assign", s.jobsAssign)
-	r.Post("/v1/jobs/release", s.jobsRelease)
+    r.Post("/v1/jobs/release", s.jobsRelease)
+    // Pull fallback: providers may poll for assignments
+    r.Post("/v1/jobs/claim", s.jobsClaim)
 
 	// Back-compat aliases used by current Gateway
 	r.Post("/v1/schedule/chat", s.scheduleChat)
@@ -543,4 +545,25 @@ func (s *Server) readyz(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Relay-Scheduling", "enabled")
 	}
 	w.WriteHeader(http.StatusOK)
+}
+// Minimal pull-fallback endpoint. For now, this returns 204 No Content to signal
+// no available assignments. A future Redis-backed queue can populate claims.
+type jobsClaimReq struct {
+    ProviderID string `json:"provider_id"`
+    Max        int    `json:"max,omitempty"`
+}
+type jobsClaimResp struct {
+    // Reuse dispatch contract fields when assignments are available.
+    Assignments []types.ScheduleChatResponse `json:"assignments"`
+}
+
+func (s *Server) jobsClaim(w http.ResponseWriter, r *http.Request) {
+    var req jobsClaimReq
+    if !s.decode(w, r, &req) {
+        w.WriteHeader(http.StatusNoContent)
+        return
+    }
+    if req.Max <= 0 { req.Max = 1 }
+    // No queue yet; reply empty set
+    w.WriteHeader(http.StatusNoContent)
 }

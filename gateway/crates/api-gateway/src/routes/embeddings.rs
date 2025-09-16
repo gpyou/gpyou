@@ -176,6 +176,7 @@ pub async fn embeddings(
                     request_sha256: request_sha,
                     response_sha256: response_sha,
                     studio_json: None,
+                    hedge_group: None,
                 };
                 let bill = BillingFields {
                     price_usd,

@@ -35,6 +35,10 @@ pub struct ScheduleChatResp {
     pub hedge_after_ms: i32,
     pub backup: Option<ProviderTarget>,
     pub quote_id: Option<Uuid>,
+    #[serde(default)]
+    pub ttl_seconds: Option<i32>,
+    #[serde(default)]
+    pub hedge_group_id: Option<String>,
 }
 
 #[derive(Serialize)]
