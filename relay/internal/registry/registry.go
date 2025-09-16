@@ -39,17 +39,17 @@ func NewRegistry(l *slog.Logger, heartbeatTTL time.Duration) *Registry {
 }
 
 func (r *Registry) Upsert(hb types.Heartbeat) {
-    now := time.Now()
-    r.mu.Lock()
-    defer r.mu.Unlock()
-    // Normalize legacy heartbeats that send single `gpu` instead of `gpus`
-    if len(hb.GPUs) == 0 && hb.GPU != nil {
-        hb.GPUs = []types.GPU{*hb.GPU}
-    }
-    p := r.byID[hb.ProviderID]
-    if p == nil {
-        p = &Provider{}
-    }
+	now := time.Now()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	// Normalize legacy heartbeats that send single `gpu` instead of `gpus`
+	if len(hb.GPUs) == 0 && hb.GPU != nil {
+		hb.GPUs = []types.GPU{*hb.GPU}
+	}
+	p := r.byID[hb.ProviderID]
+	if p == nil {
+		p = &Provider{}
+	}
 	// Seed EWMA if provided and not set
 	if p.EWMAms <= 0 && hb.P95ms > 0 {
 		p.EWMAms = hb.P95ms
@@ -103,66 +103,66 @@ func (r *Registry) Size() int {
 }
 
 func (r *Registry) Candidates(kind, region string, minVRAM float64, minGPUs int) []*Provider {
-    snap := r.Snapshot()
-    out := make([]*Provider, 0, len(snap))
-    for _, p := range snap {
-        if !capable(p, kind) {
-            continue
-        }
-        if region != "" && p.HB.Region != "" && !strings.EqualFold(region, p.HB.Region) {
-            continue
-        }
-        // Basic VRAM check against total available
-        if p.HB.AvailableVRAM < minVRAM {
-            continue
-        }
-        // GPU count and per-GPU VRAM checks
-        if minGPUs > 0 {
-            // If detailed GPU list is present, require at least `minGPUs` entries meeting per-GPU VRAM threshold when provided
-            if len(p.HB.GPUs) > 0 {
-                if minVRAM > 0 {
-                    okCount := 0
-                    for _, g := range p.HB.GPUs {
-                        if g.VRAMGB >= minVRAM {
-                            okCount++
-                        }
-                        if okCount >= minGPUs {
-                            break
-                        }
-                    }
-                    if okCount < minGPUs {
-                        continue
-                    }
-                } else {
-                    // No per-GPU requirement; just count entries
-                    if len(p.HB.GPUs) < minGPUs {
-                        continue
-                    }
-                }
-            } else {
-                // Legacy providers without GPU details: require at least the count based on a conservative VRAM check
-                // If minVRAM specified, require total available to cover minVRAM * minGPUs
-                if minVRAM > 0 {
-                    if p.HB.AvailableVRAM < (minVRAM * float64(minGPUs)) {
-                        continue
-                    }
-                } else {
-                    // Fall back to assuming at least one GPU when details are missing
-                    if 1 < minGPUs {
-                        continue
-                    }
-                }
-            }
-        }
-        if (p.HB.RunningJobs + p.InUse) >= p.HB.MaxConcurrency {
-            continue
-        }
-        if p.HB.ProviderURL == "" {
-            continue
-        }
-        out = append(out, p)
-    }
-    return out
+	snap := r.Snapshot()
+	out := make([]*Provider, 0, len(snap))
+	for _, p := range snap {
+		if !capable(p, kind) {
+			continue
+		}
+		if region != "" && p.HB.Region != "" && !strings.EqualFold(region, p.HB.Region) {
+			continue
+		}
+		// Basic VRAM check against total available
+		if p.HB.AvailableVRAM < minVRAM {
+			continue
+		}
+		// GPU count and per-GPU VRAM checks
+		if minGPUs > 0 {
+			// If detailed GPU list is present, require at least `minGPUs` entries meeting per-GPU VRAM threshold when provided
+			if len(p.HB.GPUs) > 0 {
+				if minVRAM > 0 {
+					okCount := 0
+					for _, g := range p.HB.GPUs {
+						if g.VRAMGB >= minVRAM {
+							okCount++
+						}
+						if okCount >= minGPUs {
+							break
+						}
+					}
+					if okCount < minGPUs {
+						continue
+					}
+				} else {
+					// No per-GPU requirement; just count entries
+					if len(p.HB.GPUs) < minGPUs {
+						continue
+					}
+				}
+			} else {
+				// Legacy providers without GPU details: require at least the count based on a conservative VRAM check
+				// If minVRAM specified, require total available to cover minVRAM * minGPUs
+				if minVRAM > 0 {
+					if p.HB.AvailableVRAM < (minVRAM * float64(minGPUs)) {
+						continue
+					}
+				} else {
+					// Fall back to assuming at least one GPU when details are missing
+					if 1 < minGPUs {
+						continue
+					}
+				}
+			}
+		}
+		if (p.HB.RunningJobs + p.InUse) >= p.HB.MaxConcurrency {
+			continue
+		}
+		if p.HB.ProviderURL == "" {
+			continue
+		}
+		out = append(out, p)
+	}
+	return out
 }
 
 func capable(p *Provider, kind string) bool {

@@ -19,7 +19,7 @@ pub struct ScheduleChatReq<'a> {
     pub allow_hedge: Option<bool>,
 }
 
-#[derive(Deserialize, Clone)]
+#[derive(Deserialize, Clone, Debug)]
 pub struct ProviderTarget {
     pub provider_id: String,
     pub base_url: String,

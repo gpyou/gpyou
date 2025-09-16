@@ -398,7 +398,7 @@ func claimCmd(args []string) int {
 		log.Printf("bad key: %v", err)
 		return 2
 	}
-    from := crypto.PubkeyToAddress(*pk.Public().(*ecdsa.PublicKey))
+	from := crypto.PubkeyToAddress(*pk.Public().(*ecdsa.PublicKey))
 	chainId, err := client.ChainID(ctx)
 	if err != nil {
 		log.Printf("chain id: %v", err)

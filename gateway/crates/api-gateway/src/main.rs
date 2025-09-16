@@ -33,6 +33,7 @@ mod ws;
 mod crypto;
 mod metrics;
 mod llm_queue;
+mod dispatch;
 use crate::rate_limit::RateLimitLayer;
 
 use crate::routes::AppState;

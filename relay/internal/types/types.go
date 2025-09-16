@@ -60,13 +60,13 @@ type ProviderTarget struct {
 }
 
 type ScheduleChatResponse struct {
-        DecisionID   string          `json:"decision_id"`
-        LeaseID      string          `json:"lease_id"`
-        ExpiresAt    time.Time       `json:"expires_at"`
-        Primary      ProviderTarget  `json:"primary"`
-        HedgeAfterMS int             `json:"hedge_after_ms"`
-       Backup       *ProviderTarget `json:"backup,omitempty"`
-       QuoteID      string          `json:"quote_id,omitempty"`
+	DecisionID   string          `json:"decision_id"`
+	LeaseID      string          `json:"lease_id"`
+	ExpiresAt    time.Time       `json:"expires_at"`
+	Primary      ProviderTarget  `json:"primary"`
+	HedgeAfterMS int             `json:"hedge_after_ms"`
+	Backup       *ProviderTarget `json:"backup,omitempty"`
+	QuoteID      string          `json:"quote_id,omitempty"`
 }
 
 // ——— Back-compat shim for /v1/jobs/assign ———

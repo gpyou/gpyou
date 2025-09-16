@@ -40,6 +40,25 @@ pub struct Config {
     pub stripe_secret_key: Option<String>,
     pub stripe_publishable_key: Option<String>,
     pub stripe_webhook_secret: Option<String>,
+    // Feature flags
+    #[serde(default = "default_hedging_enabled")]
+    pub hedge_enabled: bool,
+    // Hedging policy knobs
+    #[serde(default = "default_hedge_base_delay_ms")]
+    pub hedge_base_delay_ms: i64,
+    #[serde(default = "default_hedge_ack_ttl_ms")]
+    pub hedge_ack_ttl_ms: i64,
+    #[serde(default, deserialize_with = "deserialize_ms_map")]
+    pub hedge_ttfb_p95_ms: std::collections::HashMap<String, i64>,
+    #[serde(default = "default_hedge_max_fanout")]
+    pub hedge_max_fanout: i32,
+    #[serde(default = "default_hedge_jitter_pct")]
+    pub hedge_jitter_pct: i32,
+    // Lease TTLs (ms)
+    #[serde(default = "default_lease_assigned_ttl_ms")]
+    pub lease_assigned_ttl_ms: i64,
+    #[serde(default = "default_lease_running_idle_ttl_ms")]
+    pub lease_running_idle_ttl_ms: i64,
 }
 
 impl Config {
@@ -87,6 +106,46 @@ fn default_price_max_multiplier() -> f64 {
 }
 fn default_quote_ttl_seconds() -> u64 {
     3600
+}
+
+fn default_hedging_enabled() -> bool {
+    true
+}
+
+fn default_hedge_base_delay_ms() -> i64 { 120 }
+fn default_hedge_ack_ttl_ms() -> i64 { 800 }
+fn default_hedge_max_fanout() -> i32 { 2 }
+fn default_hedge_jitter_pct() -> i32 { 20 }
+fn default_lease_assigned_ttl_ms() -> i64 { 3000 }
+fn default_lease_running_idle_ttl_ms() -> i64 { 20_000 }
+
+fn deserialize_ms_map<'de, D>(deserializer: D) -> Result<std::collections::HashMap<String, i64>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    struct MsMapVisitor;
+    impl<'de> de::Visitor<'de> for MsMapVisitor {
+        type Value = std::collections::HashMap<String, i64>;
+        fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+            f.write_str("a JSON map string or map of model:region -> ms")
+        }
+        fn visit_str<E>(self, v: &str) -> Result<Self::Value, E>
+        where
+            E: de::Error,
+        {
+            serde_json::from_str::<std::collections::HashMap<String, i64>>(v)
+                .map_err(|e| E::custom(format!("invalid JSON for ms map: {}", e)))
+        }
+        fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+        where
+            A: de::MapAccess<'de>,
+        {
+            let mut out = std::collections::HashMap::new();
+            while let Some((k, v)) = map.next_entry::<String, i64>()? { out.insert(k, v); }
+            Ok(out)
+        }
+    }
+    deserializer.deserialize_any(MsMapVisitor)
 }
 
 fn deserialize_urls<'de, D>(deserializer: D) -> Result<Vec<String>, D::Error>

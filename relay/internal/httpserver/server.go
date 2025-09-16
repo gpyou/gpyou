@@ -2,18 +2,18 @@
 package httpserver
 
 import (
-    "context"
-    "encoding/json"
-    "errors"
-    "log/slog"
-    "net"
-    "net/http"
-    "net/http/pprof"
-    "net/url"
-    "os"
-    "sync/atomic"
-    "strings"
-    "time"
+	"context"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/http/pprof"
+	"net/url"
+	"os"
+	"strings"
+	"sync/atomic"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/gpyou/relay/internal/auth"
@@ -27,37 +27,37 @@ import (
 )
 
 type Server struct {
-    log  *slog.Logger
-    cfg  config.Config
-    reg  registry.Store
-    sch  *scheduler.Scheduler
-    ls   leases.StoreIface
-    pkey *auth.ProviderKeyAuth
-    // readonly is dynamic; can be toggled by leader election
-    readonly atomic.Bool
-    router   http.Handler
+	log  *slog.Logger
+	cfg  config.Config
+	reg  registry.Store
+	sch  *scheduler.Scheduler
+	ls   leases.StoreIface
+	pkey *auth.ProviderKeyAuth
+	// readonly is dynamic; can be toggled by leader election
+	readonly atomic.Bool
+	router   http.Handler
 }
 
 func New(log *slog.Logger, cfg config.Config, reg registry.Store, sch *scheduler.Scheduler, ls leases.StoreIface) *Server {
-    s := &Server{
-        log:  log,
-        cfg:  cfg,
-        reg:  reg,
-        sch:  sch,
-        ls:   ls,
-        pkey: auth.NewProviderKeyAuthFromEnv(),
-    }
-    s.readonly.Store(cfg.Readonly)
-    r := chi.NewRouter()
+	s := &Server{
+		log:  log,
+		cfg:  cfg,
+		reg:  reg,
+		sch:  sch,
+		ls:   ls,
+		pkey: auth.NewProviderKeyAuthFromEnv(),
+	}
+	s.readonly.Store(cfg.Readonly)
+	r := chi.NewRouter()
 
-    // CORS: simple dev-friendly middleware; allow JSON posts from browsers
-    // Must be registered before any routes to avoid chi panic.
-    r.Use(corsMiddleware)
+	// CORS: simple dev-friendly middleware; allow JSON posts from browsers
+	// Must be registered before any routes to avoid chi panic.
+	r.Use(corsMiddleware)
 
-    // Health & metrics
-    r.Get("/healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
-    r.Get("/readyz", s.readyz)
-    r.Handle("/metrics", promhttp.Handler())
+	// Health & metrics
+	r.Get("/healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+	r.Get("/readyz", s.readyz)
+	r.Handle("/metrics", promhttp.Handler())
 
 	// pprof (enable only if you expose internally)
 	r.HandleFunc("/debug/pprof/", pprof.Index)
@@ -66,7 +66,7 @@ func New(log *slog.Logger, cfg config.Config, reg registry.Store, sch *scheduler
 	r.HandleFunc("/debug/pprof/symbol", pprof.Symbol)
 	r.HandleFunc("/debug/pprof/trace", pprof.Trace)
 
-    // v0 endpoints
+	// v0 endpoints
 	r.Post("/v1/provider/heartbeat", s.providerHeartbeat)
 	r.Post("/v1/jobs/assign", s.jobsAssign)
 	r.Post("/v1/jobs/release", s.jobsRelease)
@@ -75,11 +75,11 @@ func New(log *slog.Logger, cfg config.Config, reg registry.Store, sch *scheduler
 	r.Post("/v1/schedule/chat", s.scheduleChat)
 	r.Post("/v1/decisions/{id}/finish", s.jobsRelease)
 
-    // Internal assignment endpoint: Relay selects providers and persists leases in Gateway DB
-    r.Post("/internal/relay/assign", s.internalAssign)
+	// Internal assignment endpoint: Relay selects providers and persists leases in Gateway DB
+	r.Post("/internal/relay/assign", s.internalAssign)
 
-    s.router = r
-    return s
+	s.router = r
+	return s
 }
 
 // ServeHTTP implements http.Handler for Server by delegating to inner router.
@@ -123,24 +123,24 @@ func (s *Server) write(w http.ResponseWriter, code int, v any) {
 // corsMiddleware sets permissive CORS headers suitable for local development
 // and handles OPTIONS preflight requests.
 func corsMiddleware(next http.Handler) http.Handler {
-    return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-        origin := r.Header.Get("Origin")
-        if origin != "" {
-            w.Header().Set("Access-Control-Allow-Origin", origin)
-            w.Header().Set("Vary", "Origin")
-        } else {
-            w.Header().Set("Access-Control-Allow-Origin", "*")
-        }
-        w.Header().Set("Access-Control-Allow-Methods", "GET,POST,OPTIONS")
-        w.Header().Set("Access-Control-Allow-Headers", "Content-Type, X-Provider-Key, Authorization")
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		origin := r.Header.Get("Origin")
+		if origin != "" {
+			w.Header().Set("Access-Control-Allow-Origin", origin)
+			w.Header().Set("Vary", "Origin")
+		} else {
+			w.Header().Set("Access-Control-Allow-Origin", "*")
+		}
+		w.Header().Set("Access-Control-Allow-Methods", "GET,POST,OPTIONS")
+		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, X-Provider-Key, Authorization")
 
-        if r.Method == http.MethodOptions {
-            // Preflight OK
-            w.WriteHeader(http.StatusNoContent)
-            return
-        }
-        next.ServeHTTP(w, r)
-    })
+		if r.Method == http.MethodOptions {
+			// Preflight OK
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 func (s *Server) providerHeartbeat(w http.ResponseWriter, r *http.Request) {
@@ -171,25 +171,25 @@ func (s *Server) providerHeartbeat(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-    hb.Ts = time.Now()
-    s.reg.Upsert(hb)
-    metrics.HeartbeatTotal.WithLabelValues("ok").Inc()
-    metrics.ProvidersGauge.Set(float64(s.reg.Size()))
-    w.WriteHeader(http.StatusNoContent)
+	hb.Ts = time.Now()
+	s.reg.Upsert(hb)
+	metrics.HeartbeatTotal.WithLabelValues("ok").Inc()
+	metrics.ProvidersGauge.Set(float64(s.reg.Size()))
+	w.WriteHeader(http.StatusNoContent)
 }
 
 // Back-compat with Gateway’s /v1/schedule/chat
 func (s *Server) scheduleChat(w http.ResponseWriter, r *http.Request) {
-    if s.Readonly() {
-        metrics.DecisionTotal.WithLabelValues("error", "false").Inc()
-        http.Error(w, "scheduler in read-only mode", http.StatusServiceUnavailable)
-        return
-    }
-    var req types.ScheduleChatRequest
-    if !s.decode(w, r, &req) {
-        metrics.DecisionTotal.WithLabelValues("bad", "false").Inc()
-        return
-    }
+	if s.Readonly() {
+		metrics.DecisionTotal.WithLabelValues("error", "false").Inc()
+		http.Error(w, "scheduler in read-only mode", http.StatusServiceUnavailable)
+		return
+	}
+	var req types.ScheduleChatRequest
+	if !s.decode(w, r, &req) {
+		metrics.DecisionTotal.WithLabelValues("bad", "false").Inc()
+		return
+	}
 	// bridge legacy lease_id → sticky_lease
 	if req.StickyLease == "" && req.LeaseID != "" {
 		req.StickyLease = req.LeaseID
@@ -215,16 +215,16 @@ func (s *Server) scheduleChat(w http.ResponseWriter, r *http.Request) {
 
 // New surface: /v1/jobs/assign (maps to schedule)
 func (s *Server) jobsAssign(w http.ResponseWriter, r *http.Request) {
-    if s.Readonly() {
-        metrics.DecisionTotal.WithLabelValues("error", "false").Inc()
-        http.Error(w, "scheduler in read-only mode", http.StatusServiceUnavailable)
-        return
-    }
-    var req types.AssignRequest
-    if !s.decode(w, r, &req) {
-        metrics.DecisionTotal.WithLabelValues("bad", "false").Inc()
-        return
-    }
+	if s.Readonly() {
+		metrics.DecisionTotal.WithLabelValues("error", "false").Inc()
+		http.Error(w, "scheduler in read-only mode", http.StatusServiceUnavailable)
+		return
+	}
+	var req types.AssignRequest
+	if !s.decode(w, r, &req) {
+		metrics.DecisionTotal.WithLabelValues("bad", "false").Inc()
+		return
+	}
 	resp, ok := s.sch.AssignCompat(req)
 	if !ok {
 		metrics.DecisionTotal.WithLabelValues("none", "false").Inc()
@@ -246,123 +246,132 @@ func (s *Server) jobsAssign(w http.ResponseWriter, r *http.Request) {
 
 // Accepts both /v1/jobs/release and /v1/decisions/{id}/finish
 func (s *Server) jobsRelease(w http.ResponseWriter, r *http.Request) {
-	var rr types.ReleaseRequest
-	if !s.decode(w, r, &rr) {
-		w.WriteHeader(http.StatusNoContent)
-		return
-	}
-	if id := chi.URLParam(r, "id"); id != "" {
-		rr.DecisionID = id
-	}
-	s.sch.OnRelease(rr)
-	w.WriteHeader(http.StatusNoContent)
+    var rr types.ReleaseRequest
+    if !s.decode(w, r, &rr) {
+        w.WriteHeader(http.StatusNoContent)
+        return
+    }
+    if id := chi.URLParam(r, "id"); id != "" {
+        rr.DecisionID = id
+    }
+    s.sch.OnRelease(rr)
+    if !rr.OK {
+        metrics.LeaseCanceledTotal.Inc()
+    }
+    w.WriteHeader(http.StatusNoContent)
 }
 
 // ——— Internal: Gateway → Relay assignment with centralized leases in Gateway DB ———
 type internalAssignReq struct {
-    JobID      string  `json:"job_id"`
-    Model      string  `json:"model"`
-    Region     string  `json:"region,omitempty"`
-    Priority   string  `json:"priority,omitempty"`
-    GPUCount   int     `json:"gpu_count,omitempty"`
-    AllowHedge bool    `json:"allow_hedge,omitempty"`
+	JobID      string `json:"job_id"`
+	Model      string `json:"model"`
+	Region     string `json:"region,omitempty"`
+	Priority   string `json:"priority,omitempty"`
+	GPUCount   int    `json:"gpu_count,omitempty"`
+	AllowHedge bool   `json:"allow_hedge,omitempty"`
 }
 type leaseCreateReq struct {
-    JobID   string        `json:"job_id"`
-    RelayID string        `json:"relay_id"`
-    Leases  []leaseCreate `json:"leases"`
+	JobID   string        `json:"job_id"`
+	RelayID string        `json:"relay_id"`
+	Leases  []leaseCreate `json:"leases"`
 }
 type leaseCreate struct {
-    ProviderID string `json:"provider_id"`
-    TTLSeconds int    `json:"ttl_seconds"`
+	ProviderID string `json:"provider_id"`
+	TTLSeconds int    `json:"ttl_seconds"`
 }
-type leaseCreateResp struct { LeaseIDs []string `json:"lease_ids"` }
+type leaseCreateResp struct {
+	LeaseIDs []string `json:"lease_ids"`
+}
 type internalAssignResp struct {
-    DecisionID   string           `json:"decision_id"`
-    HedgeAfterMS int              `json:"hedge_after_ms"`
-    Primary      types.ProviderTarget `json:"primary"`
-    Backup       *types.ProviderTarget `json:"backup,omitempty"`
-    LeaseIDs     []string         `json:"lease_ids"`
+	DecisionID   string                `json:"decision_id"`
+	HedgeAfterMS int                   `json:"hedge_after_ms"`
+	Primary      types.ProviderTarget  `json:"primary"`
+	Backup       *types.ProviderTarget `json:"backup,omitempty"`
+	LeaseIDs     []string              `json:"lease_ids"`
 }
 
 func (s *Server) internalAssign(w http.ResponseWriter, r *http.Request) {
-    if s.Readonly() {
-        metrics.DecisionTotal.WithLabelValues("error", "false").Inc()
-        http.Error(w, "scheduler in read-only mode", http.StatusServiceUnavailable)
-        return
-    }
-    var req internalAssignReq
-    if !s.decode(w, r, &req) {
-        metrics.DecisionTotal.WithLabelValues("bad", "false").Inc()
-        return
-    }
-    if req.JobID == "" || req.Model == "" {
-        http.Error(w, "missing job_id/model", http.StatusBadRequest)
-        return
-    }
-    // Schedule
-    // default priority if empty
-    prio := req.Priority
-    if prio == "" { prio = "standard" }
-    resp, ok := s.sch.ScheduleChat(types.ScheduleChatRequest{
-        JobID: req.JobID, Region: req.Region, Kind: "llm.chat", Model: req.Model,
-        Priority: prio, GPUCount: req.GPUCount, AllowHedge: req.AllowHedge,
-    })
-    if !ok {
-        metrics.DecisionTotal.WithLabelValues("none", "false").Inc()
-        http.Error(w, "no providers", http.StatusServiceUnavailable)
-        return
-    }
-    hedged := "false"
-    if resp.Backup != nil { hedged = "true" }
-    metrics.DecisionTotal.WithLabelValues("ok", hedged).Inc()
+	if s.Readonly() {
+		metrics.DecisionTotal.WithLabelValues("error", "false").Inc()
+		http.Error(w, "scheduler in read-only mode", http.StatusServiceUnavailable)
+		return
+	}
+	var req internalAssignReq
+	if !s.decode(w, r, &req) {
+		metrics.DecisionTotal.WithLabelValues("bad", "false").Inc()
+		return
+	}
+	if req.JobID == "" || req.Model == "" {
+		http.Error(w, "missing job_id/model", http.StatusBadRequest)
+		return
+	}
+	// Schedule
+	// default priority if empty
+	prio := req.Priority
+	if prio == "" {
+		prio = "standard"
+	}
+	resp, ok := s.sch.ScheduleChat(types.ScheduleChatRequest{
+		JobID: req.JobID, Region: req.Region, Kind: "llm.chat", Model: req.Model,
+		Priority: prio, GPUCount: req.GPUCount, AllowHedge: req.AllowHedge,
+	})
+	if !ok {
+		metrics.DecisionTotal.WithLabelValues("none", "false").Inc()
+		http.Error(w, "no providers", http.StatusServiceUnavailable)
+		return
+	}
+	hedged := "false"
+	if resp.Backup != nil {
+		hedged = "true"
+	}
+	metrics.DecisionTotal.WithLabelValues("ok", hedged).Inc()
 
-    // Call Gateway to persist leases
-    if s.cfg.GatewayBaseURL == "" {
-        http.Error(w, "gateway base url not configured", http.StatusFailedDependency)
-        return
-    }
-    // Build lease list: primary + optional backup
-    lc := leaseCreateReq{ JobID: req.JobID, RelayID: s.cfg.Region }
-    ttl := int(s.cfg.LeaseTTL.Seconds())
-    lc.Leases = append(lc.Leases, leaseCreate{ ProviderID: resp.Primary.ProviderID, TTLSeconds: ttl })
-    if resp.Backup != nil {
-        lc.Leases = append(lc.Leases, leaseCreate{ ProviderID: resp.Backup.ProviderID, TTLSeconds: ttl })
-    }
-    // POST to Gateway
-    gwURL := strings.TrimRight(s.cfg.GatewayBaseURL, "/") + "/internal/gateway/lease/create"
-    ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
-    defer cancel()
-    buf, _ := json.Marshal(lc)
-    httpReq, _ := http.NewRequestWithContext(ctx, http.MethodPost, gwURL, strings.NewReader(string(buf)))
-    httpReq.Header.Set("content-type", "application/json")
-    if s.cfg.GatewayInternalKey != "" {
-        httpReq.Header.Set("Authorization", "Bearer "+s.cfg.GatewayInternalKey)
-    }
-    httpResp, err := http.DefaultClient.Do(httpReq)
-    if err != nil || httpResp.StatusCode >= 300 {
-        http.Error(w, "gateway lease create failed", http.StatusBadGateway)
-        return
-    }
-    var lr leaseCreateResp
-    if e := json.NewDecoder(httpResp.Body).Decode(&lr); e != nil {
-        http.Error(w, "bad gateway response", http.StatusBadGateway)
-        return
-    }
+	// Call Gateway to persist leases
+	if s.cfg.GatewayBaseURL == "" {
+		http.Error(w, "gateway base url not configured", http.StatusFailedDependency)
+		return
+	}
+	// Build lease list: primary + optional backup
+	lc := leaseCreateReq{JobID: req.JobID, RelayID: s.cfg.Region}
+	ttl := int(s.cfg.LeaseTTL.Seconds())
+	lc.Leases = append(lc.Leases, leaseCreate{ProviderID: resp.Primary.ProviderID, TTLSeconds: ttl})
+	if resp.Backup != nil {
+		lc.Leases = append(lc.Leases, leaseCreate{ProviderID: resp.Backup.ProviderID, TTLSeconds: ttl})
+	}
+	// POST to Gateway
+	gwURL := strings.TrimRight(s.cfg.GatewayBaseURL, "/") + "/internal/gateway/lease/create"
+	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+	defer cancel()
+	buf, _ := json.Marshal(lc)
+	httpReq, _ := http.NewRequestWithContext(ctx, http.MethodPost, gwURL, strings.NewReader(string(buf)))
+	httpReq.Header.Set("content-type", "application/json")
+	if s.cfg.GatewayInternalKey != "" {
+		httpReq.Header.Set("Authorization", "Bearer "+s.cfg.GatewayInternalKey)
+	}
+	httpResp, err := http.DefaultClient.Do(httpReq)
+	if err != nil || httpResp.StatusCode >= 300 {
+		http.Error(w, "gateway lease create failed", http.StatusBadGateway)
+		return
+	}
+	var lr leaseCreateResp
+	if e := json.NewDecoder(httpResp.Body).Decode(&lr); e != nil {
+		http.Error(w, "bad gateway response", http.StatusBadGateway)
+		return
+	}
 
-    // Fanout metrics
-    fanout := float64(len(lc.Leases))
-    metrics.HedgeFanoutGauge.WithLabelValues(req.Model).Set(fanout)
-    metrics.HedgeFanoutHistogram.WithLabelValues(req.Model).Observe(fanout)
+	// Fanout metrics
+	fanout := float64(len(lc.Leases))
+	metrics.HedgeFanoutGauge.WithLabelValues(req.Model).Set(fanout)
+	metrics.HedgeFanoutHistogram.WithLabelValues(req.Model).Observe(fanout)
 
-    out := internalAssignResp{
-        DecisionID: resp.DecisionID,
-        HedgeAfterMS: resp.HedgeAfterMS,
-        Primary: resp.Primary,
-        Backup: resp.Backup,
-        LeaseIDs: lr.LeaseIDs,
-    }
-    s.write(w, http.StatusOK, out)
+	out := internalAssignResp{
+		DecisionID:   resp.DecisionID,
+		HedgeAfterMS: resp.HedgeAfterMS,
+		Primary:      resp.Primary,
+		Backup:       resp.Backup,
+		LeaseIDs:     lr.LeaseIDs,
+	}
+	s.write(w, http.StatusOK, out)
 }
 
 // ---- URL validation helpers ----
@@ -465,25 +474,25 @@ func toString(a any) string {
 }
 
 func getenvDefault(key, def string) string {
-    if v := os.Getenv(key); v != "" {
-        return v
-    }
-    return def
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return def
 }
 
 // readiness endpoint handler
 func (s *Server) readyz(w http.ResponseWriter, r *http.Request) {
-    ctx, cancel := context.WithTimeout(r.Context(), 500*time.Millisecond)
-    defer cancel()
-    if err := s.reg.Ready(ctx); err != nil {
-        http.Error(w, "registry not ready", http.StatusServiceUnavailable)
-        return
-    }
-    // surface scheduling status via header
-    if s.Readonly() {
-        w.Header().Set("X-Relay-Scheduling", "disabled")
-    } else {
-        w.Header().Set("X-Relay-Scheduling", "enabled")
-    }
-    w.WriteHeader(http.StatusOK)
+	ctx, cancel := context.WithTimeout(r.Context(), 500*time.Millisecond)
+	defer cancel()
+	if err := s.reg.Ready(ctx); err != nil {
+		http.Error(w, "registry not ready", http.StatusServiceUnavailable)
+		return
+	}
+	// surface scheduling status via header
+	if s.Readonly() {
+		w.Header().Set("X-Relay-Scheduling", "disabled")
+	} else {
+		w.Header().Set("X-Relay-Scheduling", "enabled")
+	}
+	w.WriteHeader(http.StatusOK)
 }

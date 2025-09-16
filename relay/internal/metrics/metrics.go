@@ -34,20 +34,20 @@ var (
 		},
 	)
 
-        SchedulerCandidatePriceUSDPer1kOutput = prometheus.NewHistogramVec(
-                prometheus.HistogramOpts{
-                        Name: "scheduler_candidate_price_usd_per_1k_output",
-                        Help: "Resolved provider price per 1k output tokens (USD) for all candidates",
-                },
-                []string{"model", "region"},
-        )
+	SchedulerCandidatePriceUSDPer1kOutput = prometheus.NewHistogramVec(
+		prometheus.HistogramOpts{
+			Name: "scheduler_candidate_price_usd_per_1k_output",
+			Help: "Resolved provider price per 1k output tokens (USD) for all candidates",
+		},
+		[]string{"model", "region"},
+	)
 
-        SchedulerSelectedPriceUSDPer1kOutput = prometheus.NewHistogramVec(
-                prometheus.HistogramOpts{
-                        Name: "scheduler_selected_price_usd_per_1k_output",
-                        Help: "Resolved provider price per 1k output tokens (USD) for the selected provider",
-                },
-                []string{"model", "region"},
+	SchedulerSelectedPriceUSDPer1kOutput = prometheus.NewHistogramVec(
+		prometheus.HistogramOpts{
+			Name: "scheduler_selected_price_usd_per_1k_output",
+			Help: "Resolved provider price per 1k output tokens (USD) for the selected provider",
+		},
+		[]string{"model", "region"},
 	)
 
 	// Hedging fanout (leases per job)
@@ -79,7 +79,7 @@ var (
 			Name: "gpy_first_token_latency_ms",
 			Help: "Latency from assignment to first token",
 		},
-		[]string{"provider","model"},
+		[]string{"provider", "model"},
 	)
 )
 

@@ -55,6 +55,14 @@ async fn token_accounting_records_completion_tokens() {
         scheduler_base_urls: vec![], region: Some("test".to_string()), rate_limit_namespace: "rl".to_string(), rate_limit_refill: 1, rate_limit_burst: 10,
         gpy_eip712_kid: None, gpy_eip712_privkey: None, pricing_dynamic: false, price_min_multiplier: 0.25, price_max_multiplier: 4.0, quote_ttl_seconds: 3600,
         stripe_secret_key: None, stripe_publishable_key: None, stripe_webhook_secret: None,
+        hedge_enabled: true,
+        hedge_base_delay_ms: 100,
+        hedge_ack_ttl_ms: 800,
+        hedge_ttfb_p95_ms: std::collections::HashMap::new(),
+        hedge_max_fanout: 2,
+        hedge_jitter_pct: 20,
+        lease_assigned_ttl_ms: 3000,
+        lease_running_idle_ttl_ms: 20000,
     };
     let http = reqwest::Client::builder().build().unwrap();
     let redis_pool = api_gateway::redis::connect(&cfg.redis_url).await.unwrap();

@@ -72,13 +72,21 @@ pub async fn lease_ack(
     Json(req): Json<LeaseAckReq>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let mut tx = state.db.begin().await.map_err(|e| ApiError::Anyhow(e.into()))?;
-    let row = sqlx::query("SELECT job_id FROM llm_leases WHERE id=$1")
-        .bind(lease_id)
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(|e| ApiError::Anyhow(e.into()))?;
+    // Fetch lease context including leased_at and job model/region to record ack latency
+    let row = sqlx::query(
+        "SELECT l.job_id, l.leased_at, l.provider_id, l.relay_id, j.model, j.region FROM llm_leases l LEFT JOIN llm_jobs j ON j.id=l.job_id WHERE l.id=$1"
+    )
+    .bind(lease_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|e| ApiError::Anyhow(e.into()))?;
     let Some(r) = row else { return Err(ApiError::Anyhow(anyhow::anyhow!("not found"))); };
     let job_id: Uuid = r.get("job_id");
+    let leased_at: Option<chrono::DateTime<chrono::Utc>> = r.get::<Option<chrono::DateTime<chrono::Utc>>, _>("leased_at");
+    let model: Option<String> = r.get::<Option<String>, _>("model");
+    let region: Option<String> = r.get::<Option<String>, _>("region");
+    let provider_id_opt: Option<Uuid> = r.get::<Option<Uuid>, _>("provider_id");
+    let relay_id_opt: Option<String> = r.get::<Option<String>, _>("relay_id");
 
     // Mark lease RUNNING; optionally extend TTL
     if let Some(s) = req.extend_ttl_seconds { 
@@ -89,6 +97,18 @@ pub async fn lease_ack(
         sqlx::query("UPDATE llm_leases SET status='RUNNING', acked_at=now() WHERE id=$1")
             .bind(lease_id)
             .execute(&mut *tx).await.map_err(|e| ApiError::Anyhow(e.into()))?;
+    }
+
+    // Observe ACK latency if we have leased_at
+    if let Some(la) = leased_at {
+        let ack_lat_ms = (chrono::Utc::now() - la).num_milliseconds();
+        let model_label = model.as_deref().unwrap_or("");
+        let region_label = region.as_deref().unwrap_or("");
+        let provider_label = provider_id_opt.map(|p| p.to_string()).unwrap_or_else(|| "".to_string());
+        let relay_label = relay_id_opt.unwrap_or_else(|| "".to_string());
+        crate::metrics::GPY_ACK_LATENCY_MS
+            .with_label_values(&[model_label, region_label, &provider_label, &relay_label])
+            .observe(ack_lat_ms as f64);
     }
 
     // Mark job RUNNING (best effort)
@@ -119,9 +139,37 @@ pub async fn lease_winner(
     let _ = sqlx::query("UPDATE llm_leases SET is_winner=true, status='WINNER', winner_at=now() WHERE id=$1")
         .bind(lease_id)
         .execute(&mut *tx).await;
-    let _ = sqlx::query("UPDATE llm_leases SET status='CANCELED', ended_at=now() WHERE job_id=$1 AND id<>$2 AND status IN ('ASSIGNED','RUNNING')")
+    // Attempt to cancel other active leases and record how many were affected
+    if let Ok(res) = sqlx::query("UPDATE llm_leases SET status='CANCELED', ended_at=now() WHERE job_id=$1 AND id<>$2 AND status IN ('ASSIGNED','RUNNING')")
         .bind(job_id).bind(lease_id)
-        .execute(&mut *tx).await;
+        .execute(&mut *tx).await
+    {
+        let affected = res.rows_affected();
+        if affected > 0 {
+            eprintln!("internal_gateway: canceled {} leases (bulk)", affected);
+            // best-effort: increment GPY cancellation counter with unknown provider/relay
+            crate::metrics::GPY_HEDGE_CANCELLATIONS_TOTAL
+                .with_label_values(&["lose_hedge", "", ""])
+                .inc_by(affected as u64);
+        }
+    }
+    // Emit GPY cancellation metrics per canceled lease (best-effort)
+    if let Ok(rows) = sqlx::query("SELECT provider_id, relay_id FROM llm_leases WHERE job_id=$1 AND id<>$2 AND status='CANCELED'")
+        .bind(job_id).bind(lease_id)
+        .fetch_all(&mut *tx).await
+    {
+        eprintln!("internal_gateway: canceled leases found: {}", rows.len());
+        for r in rows {
+            let provider_opt: Option<uuid::Uuid> = r.get::<Option<uuid::Uuid>, _>("provider_id");
+            let relay_opt: Option<String> = r.get::<Option<String>, _>("relay_id");
+            let provider_label = provider_opt.map(|p| p.to_string()).unwrap_or_else(|| "".to_string());
+            let relay_label = relay_opt.unwrap_or_else(|| "".to_string());
+            eprintln!("internal_gateway: cancel metric -> provider={} relay={}", provider_label, relay_label);
+            crate::metrics::GPY_HEDGE_CANCELLATIONS_TOTAL
+                .with_label_values(&["lose_hedge", &provider_label, &relay_label])
+                .inc();
+        }
+    }
 
     // Ensure job RUNNING
     let _ = sqlx::query("UPDATE llm_jobs SET status='RUNNING', started_at=COALESCE(started_at, now()), updated_at=now() WHERE id=$1 AND status IN ('PENDING','ASSIGNED','RUNNING')")

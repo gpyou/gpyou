@@ -1,6 +1,6 @@
 # GPYou Relay + Scheduler (Go) — v0.2
 
-A small service for provider **heartbeats**, pluggable **registry** (in-memory or Redis), **sticky leases**, **configurable scoring**, and a gateway-friendly **schedule** API with optional **hedging hints** (dispatch and cancellation left to callers). It also accepts **decision finish** telemetry to feed an EWMA latency that improves scores.
+A small service for provider heartbeats, pluggable registry (in-memory or Redis), sticky leases, configurable scoring, and a gateway-friendly schedule API with optional hedging hints. In the current architecture, the Gateway streams to providers directly (gateway-direct-stream); Relay does not proxy or forward LLM streams. Relay focuses on scoring, selection, and telemetry (finish/lease lifecycle), while cancellation for hedge losers is initiated by the Gateway by dropping non-winner streams and sending best-effort control signals to providers.
 
 ## Quick start
 
@@ -33,7 +33,7 @@ REDIS_PASSWORD=
 REDIS_DB=0
 REDIS_PREFIX=relay
 
-# Use Redis-backed leases (recommended when scaling relay horizontally)
+# Use Redis-backed leases (recommended when scaling relay horizontally). When using the Redis backend, Relay runs a lightweight expiry worker that proactively releases provider usage for near-expired leases to keep metrics/gauges accurate in cases where finish telemetry is lost.
 LEASES_BACKEND=redis
 # Keep a standby node passive (optional)
 SCHEDULER_READONLY=false
@@ -71,3 +71,8 @@ Ports:
 - `relay2`: http://localhost:9092
 
 Note: container images are distroless; health checks are provided by external probe containers.
+
+## Winner/Loser Handling
+
+- Gateway informs Relay via `POST /v1/decisions/{id}/finish` with `provider_id` and `ok=true|false`. Relay updates EWMA and active lease metrics. When a backup is a hedge loser (`ok=false`), Relay increments `gpy_lease_canceled_total`.
+- Streaming and cancellation are not routed through Relay in this architecture. If you need Relay-forwarded streaming and cancel routing to Agents, introduce a dedicated forwarder component or extend Relay with a proxy path; the schedule API remains compatible with either approach.

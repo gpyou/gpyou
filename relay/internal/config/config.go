@@ -73,11 +73,11 @@ type Config struct {
 	// Leader election (Redis-backed)
 	LeaderElection bool
 	LeaderTTL      time.Duration
-    LeaderKey      string
+	LeaderKey      string
 
-    // Gateway integration (for centralized lease persistence)
-    GatewayBaseURL     string // e.g. http://gateway:8080
-    GatewayInternalKey string // optional shared secret for internal calls
+	// Gateway integration (for centralized lease persistence)
+	GatewayBaseURL     string // e.g. http://gateway:8080
+	GatewayInternalKey string // optional shared secret for internal calls
 }
 
 func FromEnv() Config {
@@ -113,31 +113,31 @@ func FromEnv() Config {
 	}
 	leaderTTL := getenvInt("LEADER_TTL_SECONDS", 10)
 	leaderKey := getenv("LEADER_KEY", "")
-    return Config{
-		Bind:            getenv("GO_BIND", "0.0.0.0"),
-		Port:            port,
-		Region:          getenv("GO_REGION", "auto"),
-		LeaseTTL:        time.Duration(lease) * time.Second,
-		HeartbeatTTL:    time.Duration(hb) * time.Second,
-		ScoreWeights:    w,
-		EnableHedging:   os.Getenv("ENABLE_HEDGING") != "false",
-		HedgeAfter:      time.Duration(hedgeMS) * time.Millisecond,
-		LogLevel:        lvl,
-		RegistryBackend: strings.ToLower(backend),
-		RedisAddr:       getenv("REDIS_ADDR", ""),
-		RedisUsername:   getenv("REDIS_USERNAME", ""),
-		RedisPassword:   getenv("REDIS_PASSWORD", ""),
-		RedisDB:         redisDB,
-		RedisPrefix:     getenv("REDIS_PREFIX", "relay"),
-		LeasesBackend:   strings.ToLower(leasesBackend),
-		LeasesPrefix:    getenv("LEASES_PREFIX", ""),
-		Readonly:        ro,
-		LeaderElection:  leaderEnabled,
-		LeaderTTL:       time.Duration(leaderTTL) * time.Second,
-        LeaderKey:       leaderKey,
-        GatewayBaseURL:  getenv("GATEWAY_BASE_URL", ""),
-        GatewayInternalKey: getenv("GATEWAY_INTERNAL_TOKEN", ""),
-    }
+	return Config{
+		Bind:               getenv("GO_BIND", "0.0.0.0"),
+		Port:               port,
+		Region:             getenv("GO_REGION", "auto"),
+		LeaseTTL:           time.Duration(lease) * time.Second,
+		HeartbeatTTL:       time.Duration(hb) * time.Second,
+		ScoreWeights:       w,
+		EnableHedging:      os.Getenv("ENABLE_HEDGING") != "false",
+		HedgeAfter:         time.Duration(hedgeMS) * time.Millisecond,
+		LogLevel:           lvl,
+		RegistryBackend:    strings.ToLower(backend),
+		RedisAddr:          getenv("REDIS_ADDR", ""),
+		RedisUsername:      getenv("REDIS_USERNAME", ""),
+		RedisPassword:      getenv("REDIS_PASSWORD", ""),
+		RedisDB:            redisDB,
+		RedisPrefix:        getenv("REDIS_PREFIX", "relay"),
+		LeasesBackend:      strings.ToLower(leasesBackend),
+		LeasesPrefix:       getenv("LEASES_PREFIX", ""),
+		Readonly:           ro,
+		LeaderElection:     leaderEnabled,
+		LeaderTTL:          time.Duration(leaderTTL) * time.Second,
+		LeaderKey:          leaderKey,
+		GatewayBaseURL:     getenv("GATEWAY_BASE_URL", ""),
+		GatewayInternalKey: getenv("GATEWAY_INTERNAL_TOKEN", ""),
+	}
 }
 
 func getenv(k, d string) string {

@@ -12,6 +12,7 @@ use uuid::Uuid;
 
 use super::AppState;
 use crate::relay;
+use crate::dispatch::hedge::{HedgePolicy, build_plan};
 use crate::{
     auth::ApiAuth,
     idempotency::{compute_dedup_sha, get as idem_get, put as idem_put},
@@ -149,7 +150,7 @@ pub async fn chat_completions(
             &job_id_str,
             &payload.model,
             region,
-            true,
+            state.cfg.hedge_enabled,
             payload.gpu_count.map(|g| g as i32),
         )
         .await
@@ -167,12 +168,17 @@ pub async fn chat_completions(
                         Uuid::parse_str(&s.lease_id),
                         Uuid::parse_str(&s.primary.provider_id),
                     ) {
+                        // Set ASSIGNED TTL based on config
+                        let ttl_secs = (state.cfg.lease_assigned_ttl_ms / 1000).max(1) as i64;
                         let _ = sqlx::query(
-                            "INSERT INTO llm_leases (id, job_id, provider_id, status, leased_at) VALUES ($1,$2,$3,'ASSIGNED', now()) ON CONFLICT (id) DO NOTHING",
+                            r#"INSERT INTO llm_leases (id, job_id, provider_id, status, leased_at, lease_expires_at)
+                            VALUES ($1,$2,$3,'ASSIGNED', now(), now() + make_interval(secs => $4))
+                            ON CONFLICT (id) DO NOTHING"#,
                         )
                         .bind(lease_id)
                         .bind(job_id)
                         .bind(provider_uuid)
+                        .bind(ttl_secs)
                         .execute(&state.db)
                         .await;
                     }
@@ -404,15 +410,64 @@ pub async fn chat_completions(
             )));
         }
     };
-    let primary_url = build_url(&sched.primary.base_url);
-    let backup_url = sched.backup.as_ref().map(|b| build_url(&b.base_url));
-    let hedge_after = Duration::from_millis(sched.hedge_after_ms.max(0) as u64);
+    // Prepare lease ids per provider: ensure an ASSIGNED lease exists for each planned provider
+    // Primary uses scheduler-provided lease_id; backup gets a new id we insert here.
+    let mut lease_ids_by_provider: std::collections::HashMap<String, Uuid> = std::collections::HashMap::new();
+    // Insert/ensure primary lease
+    if let (Ok(primary_lease), Ok(primary_pid)) = (
+        Uuid::parse_str(&sched.lease_id),
+        Uuid::parse_str(&sched.primary.provider_id),
+    ) {
+        lease_ids_by_provider.insert(sched.primary.provider_id.clone(), primary_lease);
+        // Update/ensure ASSIGNED row with TTL
+        let ttl_secs = (state.cfg.lease_assigned_ttl_ms / 1000).max(1) as i64;
+        let _ = sqlx::query(
+            r#"INSERT INTO llm_leases (id, job_id, provider_id, status, leased_at, lease_expires_at)
+               VALUES ($1,$2,$3,'ASSIGNED', now(), now() + make_interval(secs => $4))
+               ON CONFLICT (id) DO UPDATE SET lease_expires_at = EXCLUDED.lease_expires_at"#,
+        )
+        .bind(primary_lease)
+        .bind(job_id)
+        .bind(primary_pid)
+        .bind(ttl_secs)
+        .execute(&state.db)
+        .await;
+    }
+    // Insert backup lease if a backup provider exists
+    if let Some(b) = sched.backup.as_ref() {
+        if let Ok(backup_pid) = Uuid::parse_str(&b.provider_id) {
+            let backup_lease = Uuid::now_v7();
+            lease_ids_by_provider.insert(b.provider_id.clone(), backup_lease);
+            let ttl_secs = (state.cfg.lease_assigned_ttl_ms / 1000).max(1) as i64;
+            let _ = sqlx::query(
+                r#"INSERT INTO llm_leases (id, job_id, provider_id, status, leased_at, lease_expires_at)
+                   VALUES ($1,$2,$3,'ASSIGNED', now(), now() + make_interval(secs => $4))
+                   ON CONFLICT (id) DO NOTHING"#,
+            )
+            .bind(backup_lease)
+            .bind(job_id)
+            .bind(backup_pid)
+            .bind(ttl_secs)
+            .execute(&state.db)
+            .await;
+        }
+    }
+    let policy = HedgePolicy::for_model_region(&state.cfg, &payload.model, state.cfg.region.as_deref());
+    let plan = build_plan(&sched, &policy);
+    // let primary_url = build_url(&sched.primary.base_url);
     let model_label = payload.model.clone();
     let region_label = state.cfg.region.clone().unwrap_or_else(|| "".to_string());
     if sched.backup.is_some() {
         crate::metrics::HEDGE_ATTEMPTS_TOTAL
             .with_label_values(&[&model_label, &region_label])
             .inc();
+        // GPY metric: hedge attempts
+        crate::metrics::GPY_HEDGE_ATTEMPTS_TOTAL
+            .with_label_values(&[&model_label, &region_label])
+            .inc();
+        // GPY fanout: 1 or 2
+        let fanout = if sched.backup.is_some() { 2 } else { 1 };
+        crate::metrics::GPY_HEDGE_FANOUT.with_label_values(&[&model_label]).set(fanout);
     }
 
     let (tx, rx) = mpsc::channel::<Result<Bytes, reqwest::Error>>(64);
@@ -425,6 +480,8 @@ pub async fn chat_completions(
     let ttft_recorded = Arc::new(Mutex::new(false));
     let client_canceled = Arc::new(Mutex::new(false));
     let winner_notify = Arc::new(tokio::sync::Notify::new());
+    // Expedite-hedge notifier (stall detection)
+    let hedge_expedite = Arc::new(tokio::sync::Notify::new());
 
     // Mark RUNNING as we are about to contact the primary provider (job only; lease will flip via provider ACK)
     {
@@ -434,35 +491,64 @@ pub async fn chat_completions(
             .await;
     }
 
-    // PRIMARY
+    // Stall detection: if TTFT exceeds p95 threshold and no winner yet, prompt backups to start immediately
     {
+        let ttft_rec = ttft_recorded.clone();
+        let winner_ref = winner.clone();
+        let notify = hedge_expedite.clone();
+        let ttfb_ms = policy.ttfb_p95_ms.max(100) as u64;
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(ttfb_ms)).await;
+            let got_ttft = { *ttft_rec.lock().await };
+            let has_winner = { winner_ref.lock().await.is_some() };
+            if !got_ttft && !has_winner { notify.notify_waiters(); }
+        });
+    }
+
+    // PRIMARY (first plan entry)
+    if let Some(first_entry) = plan.get(0).cloned() {
+        let state2 = state.clone();
+        // ensure each spawned task gets its own copy of the data it needs
         let http = http.clone();
         let body = canonical_req.clone();
         let tx = tx.clone();
         let out_accum = output_primary.clone();
         let winner = winner.clone();
         let winner_pid = winner_provider.clone();
-        let pid = sched.primary.provider_id.clone();
+        let pid = first_entry.target.provider_id.clone();
         let primary_started_flag = primary_started.clone();
+        let backup_started_flag = backup_started.clone();
         let ttft_recorded_flag = ttft_recorded.clone();
         let started_wall = started_wall.clone();
         let client_canceled_flag = client_canceled.clone();
         let model_label = model_label.clone();
         let region_label = region_label.clone();
         let winner_notify_cl = winner_notify.clone();
+        let decision_id_cl = sched.decision_id.clone();
+        let sched_base_cl = sched_base.clone();
+        let backup_provider_id = sched.backup.as_ref().map(|b| b.provider_id.clone());
+        let lease_ids = lease_ids_by_provider.clone();
+        let lease_id_for_this = lease_ids.get(&pid).cloned();
         tokio::spawn(async move {
+            if first_entry.delay_ms > 0 { tokio::time::sleep(Duration::from_millis(first_entry.delay_ms as u64)).await; }
             {
                 let mut ps = primary_started_flag.lock().await;
                 *ps = true;
             }
-            let res = http
-                .post(primary_url)
+            let mut rb = http.post(build_url(&first_entry.target.base_url))
                 .header("Content-Type", "application/json")
-                .body(body)
+                .body(body.clone());
+            if let Some(lid) = lease_id_for_this { rb = rb.header("X-GPY-Lease-ID", lid.to_string()); }
+            let res = rb
                 .send()
                 .await;
             match res {
                 Ok(up) if up.status().is_success() => {
+                    // Soft-ACK: mark lease RUNNING for this provider
+                    if let Some(lid) = lease_id_for_this {
+                        let _ = sqlx::query("UPDATE llm_leases SET status='RUNNING', acked_at=now() WHERE id=$1")
+                            .bind(lid).execute(&state2.db).await;
+                    }
                     // already marked started above
                     let mut stream = up.bytes_stream();
                     while let Some(chunk) = stream.next().await {
@@ -496,10 +582,57 @@ pub async fn chat_completions(
                                     crate::metrics::TTFT_MS
                                         .with_label_values(&[&pid, &model_label, &region_label])
                                         .observe(ttft_ms as f64);
+                                    let provider_label = pid.clone();
+                                    let relay_label = region_label.clone();
+                                    crate::metrics::GPY_FIRST_TOKEN_LATENCY_MS
+                                        .with_label_values(&[&model_label, &region_label, &provider_label, &relay_label])
+                                        .observe(ttft_ms as f64);
                                     crate::metrics::HEDGE_WINS_TOTAL
                                         .with_label_values(&["primary"])
                                         .inc();
                                     winner_notify_cl.notify_waiters();
+                                    // Optimistic winner finish telemetry to relay
+                                    if let Some(base) = sched_base_cl.as_deref() {
+                                        let _ = relay::decision_finish(
+                                            &http,
+                                            base,
+                                            &decision_id_cl,
+                                            &relay::DecisionFinish {
+                                                provider_id: &pid,
+                                                ok: true,
+                                                latency_ms: ttft_ms,
+                                                prompt_tokens: 0,
+                                                output_tokens: 0,
+                                            },
+                                        ).await;
+                                        // If backup already started, also post loser finish for backup
+                                        let backup_started_now = { *backup_started_flag.lock().await };
+                                        if backup_started_now {
+                                            if let Some(bpid) = backup_provider_id.as_deref() {
+                                                let _ = relay::decision_finish(
+                                                    &http,
+                                                    base,
+                                                    &decision_id_cl,
+                                                    &relay::DecisionFinish {
+                                                        provider_id: bpid,
+                                                        ok: false,
+                                                        latency_ms: ttft_ms,
+                                                        prompt_tokens: 0,
+                                                        output_tokens: 0,
+                                                    },
+                                                ).await;
+                                                crate::metrics::HEDGE_CANCELS_TOTAL
+                                                    .with_label_values(&["hedge_loser"]).inc();
+                                            }
+                                        }
+                                    }
+                                    // Persist winner into DB and cancel other leases (best-effort)
+                                    if let Some(lid) = lease_id_for_this {
+                                        let _ = crate::routes::internal_gateway::lease_winner(
+                                            axum::extract::State(state2.clone()),
+                                            axum::extract::Path(lid),
+                                        ).await;
+                                    }
                                 }
                             }
                         }
@@ -534,19 +667,19 @@ pub async fn chat_completions(
         });
     }
 
-    // BACKUP (hedge)
-    if let Some(backup_url) = backup_url {
+    // Additional hedges based on plan
+    let primary_provider_id = sched.primary.provider_id.clone();
+    let ack_ttl_ms_val = policy.ack_ttl_ms.max(0) as u64;
+    for (idx, entry) in plan.iter().cloned().enumerate().skip(1) {
+        let state2 = state.clone();
+        // ensure each spawned task gets its own copy of the data it needs
         let http = http.clone();
         let body = canonical_req.clone();
         let tx = tx.clone();
         let out_accum = output_backup.clone();
         let winner = winner.clone();
         let winner_pid = winner_provider.clone();
-        let pid = if let Some(ref b) = sched.backup {
-            b.provider_id.clone()
-        } else {
-            String::new()
-        };
+        let pid = entry.target.provider_id.clone();
         let backup_started_flag = backup_started.clone();
         let ttft_recorded_flag = ttft_recorded.clone();
         let started_wall = started_wall.clone();
@@ -554,21 +687,57 @@ pub async fn chat_completions(
         let model_label = model_label.clone();
         let region_label = region_label.clone();
         let winner_notify_cl = winner_notify.clone();
+        let decision_id_cl = sched.decision_id.clone();
+        let sched_base_cl = sched_base.clone();
+        let primary_pid_cl = primary_provider_id.clone();
+        let lease_ids = lease_ids_by_provider.clone();
+        let lease_id_for_this = lease_ids.get(&pid).cloned();
+        let primary_lease_opt = lease_ids.get(&primary_pid_cl).cloned();
+        let hedge_expedite_cl = hedge_expedite.clone();
         tokio::spawn(async move {
-            tokio::time::sleep(hedge_after).await;
+            // Determine if we should expedite hedge based on primary ACK TTL
+            let delay_ms = entry.delay_ms.max(0) as u64;
+            let ack_ttl_ms = ack_ttl_ms_val;
+            let mut start_now = false;
+            if let Some(primary_lease) = primary_lease_opt {
+                // Wait until ack TTL then check if primary acked; if not, expedite (skip delay)
+                if ack_ttl_ms > 0 {
+                    let _ = tokio::time::sleep(Duration::from_millis(ack_ttl_ms)).await;
+                    if let Ok(row) = sqlx::query("SELECT acked_at FROM llm_leases WHERE id=$1")
+                        .bind(primary_lease).fetch_one(&state2.db).await {
+                        let acked: Option<chrono::DateTime<chrono::Utc>> = row.try_get("acked_at").ok();
+                        if acked.is_none() { start_now = true; }
+                    } else {
+                        // Missing row? assume not acked
+                        start_now = true;
+                    }
+                }
+            }
+            if !start_now && delay_ms > 0 {
+                tokio::select! {
+                    _ = tokio::time::sleep(Duration::from_millis(delay_ms)) => {},
+                    _ = hedge_expedite_cl.notified() => {},
+                }
+            }
             if winner.lock().await.is_none() {
                 {
                     let mut bs = backup_started_flag.lock().await;
                     *bs = true;
                 }
-                let res = http
-                    .post(backup_url)
+                let mut rb = http.post(build_url(&entry.target.base_url))
                     .header("Content-Type", "application/json")
-                    .body(body)
+                    .body(body.clone());
+                if let Some(lid) = lease_id_for_this { rb = rb.header("X-GPY-Lease-ID", lid.to_string()); }
+                let res = rb
                     .send()
                     .await;
                 match res {
                     Ok(up) if up.status().is_success() => {
+                        // Soft-ACK: mark lease RUNNING for this provider
+                        if let Some(lid) = lease_id_for_this {
+                            let _ = sqlx::query("UPDATE llm_leases SET status='RUNNING', acked_at=now() WHERE id=$1")
+                                .bind(lid).execute(&state2.db).await;
+                        }
                         // already marked started above
                         let mut stream = up.bytes_stream();
                         while let Some(chunk) = stream.next().await {
@@ -602,10 +771,52 @@ pub async fn chat_completions(
                                         crate::metrics::TTFT_MS
                                             .with_label_values(&[&pid, &model_label, &region_label])
                                             .observe(ttft_ms as f64);
+                                        let provider_label = pid.clone();
+                                        let relay_label = region_label.clone();
+                                        crate::metrics::GPY_FIRST_TOKEN_LATENCY_MS
+                                            .with_label_values(&[&model_label, &region_label, &provider_label, &relay_label])
+                                            .observe(ttft_ms as f64);
                                         crate::metrics::HEDGE_WINS_TOTAL
                                             .with_label_values(&["backup"])
                                             .inc();
                                         winner_notify_cl.notify_waiters();
+                                        // Optimistic winner finish telemetry to relay
+                                        if let Some(base) = sched_base_cl.as_deref() {
+                                            let _ = relay::decision_finish(
+                                                &http,
+                                                base,
+                                                &decision_id_cl,
+                                                &relay::DecisionFinish {
+                                                    provider_id: &pid,
+                                                    ok: true,
+                                                    latency_ms: ttft_ms,
+                                                    prompt_tokens: 0,
+                                                    output_tokens: 0,
+                                                },
+                                            ).await;
+                                            // Also post loser finish for primary (it started first task)
+                                            let _ = relay::decision_finish(
+                                                &http,
+                                                base,
+                                                &decision_id_cl,
+                                                &relay::DecisionFinish {
+                                                    provider_id: &primary_pid_cl,
+                                                    ok: false,
+                                                    latency_ms: ttft_ms,
+                                                    prompt_tokens: 0,
+                                                    output_tokens: 0,
+                                                },
+                                            ).await;
+                                            crate::metrics::HEDGE_CANCELS_TOTAL
+                                                .with_label_values(&["hedge_loser"]).inc();
+                                        }
+                                        // Persist winner into DB and cancel other leases (best-effort)
+                                        if let Some(lid) = lease_id_for_this {
+                                            let _ = crate::routes::internal_gateway::lease_winner(
+                                                axum::extract::State(state2.clone()),
+                                                axum::extract::Path(lid),
+                                            ).await;
+                                        }
                                     }
                                 }
                             }
@@ -626,9 +837,30 @@ pub async fn chat_completions(
                 }
             }
         });
+        // tweak labels if more than one backup in future
+        let _ = idx;
     }
 
-    // Downstream response to client
+    // Wait up to 30s for a winner; if none, mark EXPIRED and return 504
+    let winner_res = tokio::time::timeout(Duration::from_secs(30), winner_notify.notified()).await;
+    if winner_res.is_err() {
+        let _ = sqlx::query("UPDATE llm_jobs SET status='EXPIRED', ended_at=now(), completed_at=now(), updated_at=now(), error_code='TIMEOUT' WHERE id=$1")
+            .bind(job_id)
+            .execute(&state.db).await;
+        // Best-effort expire active leases
+        let _ = sqlx::query("UPDATE llm_leases SET status='EXPIRED', ended_at=now() WHERE job_id=$1 AND status IN ('ASSIGNED','RUNNING')")
+            .bind(job_id).execute(&state.db).await;
+        // Drop rx sender side by letting scope end; respond 504
+        let resp = Response::builder()
+            .status(504)
+            .header("content-type", "application/json")
+            .header("GPY-Job-ID", job_id.to_string())
+            .body(axum::body::Body::from("{\"error\":\"gateway_timeout\"}"))
+            .map_err(|e| crate::errors::ApiError::Anyhow(e.into()))?;
+        return Ok(resp);
+    }
+
+    // Downstream response to client (winner determined)
     let body = axum::body::Body::from_stream(ReceiverStream::new(rx));
     let response = Response::builder()
         .status(200)
@@ -654,6 +886,7 @@ pub async fn chat_completions(
         let winner = winner.clone();
         let primary_started = primary_started.clone();
         let backup_started = backup_started.clone();
+        let lease_ids_map_fin = lease_ids_by_provider.clone();
 
         tokio::spawn(async move {
             // Wait until a winner produces output, with a soft fallback delay
@@ -799,13 +1032,17 @@ pub async fn chat_completions(
                     .with_label_values(&["COMPLETED", &model, ""])
                     .inc();
             }
-            if let Ok(lease_uuid) = Uuid::parse_str(&sched.lease_id) {
-                let _ = sqlx::query(
-                    "UPDATE llm_leases SET status='COMPLETED', completed_at=now() WHERE id=$1",
-                )
-                .bind(lease_uuid)
-                .execute(&db)
-                .await;
+            // Mark the winner lease COMPLETED (best-effort)
+            {
+                let lease_map = lease_ids_map_fin.clone();
+                if let Some(lid) = lease_map.get(&winner_provider_id).cloned() {
+                    let _ = sqlx::query(
+                        "UPDATE llm_leases SET status='COMPLETED', completed_at=now() WHERE id=$1",
+                    )
+                    .bind(lid)
+                    .execute(&db)
+                    .await;
+                }
             }
 
             // Telemetry back to relay (winner OK=true unless client canceled)

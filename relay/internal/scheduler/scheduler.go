@@ -32,29 +32,29 @@ func NewScheduler(l *slog.Logger, r registry.Store, ls leases.StoreIface, w conf
 }
 
 func (s *Scheduler) ScheduleChat(req types.ScheduleChatRequest) (types.ScheduleChatResponse, bool) {
-        minGPUs := req.GPUCount
-        if minGPUs < 1 {
-                minGPUs = 1
-        }
-        regionLabel := first(req.Region, s.region)
-        cands := s.reg.Candidates(req.Kind, regionLabel, req.MinVRAMGB, minGPUs)
-        if len(cands) == 0 {
-                return types.ScheduleChatResponse{}, false
-        }
+	minGPUs := req.GPUCount
+	if minGPUs < 1 {
+		minGPUs = 1
+	}
+	regionLabel := first(req.Region, s.region)
+	cands := s.reg.Candidates(req.Kind, regionLabel, req.MinVRAMGB, minGPUs)
+	if len(cands) == 0 {
+		return types.ScheduleChatResponse{}, false
+	}
 
 	type sc struct {
 		P     *registry.Provider
 		Score float64
 	}
 	var scored []sc
-        for _, p := range cands {
-                price := priceFor(p, req.Kind)
-                metrics.SchedulerCandidatePriceUSDPer1kOutput.WithLabelValues(req.Model, regionLabel).Observe(price)
-                scored = append(scored, sc{P: p, Score: s.score(p, req, price)})
-        }
+	for _, p := range cands {
+		price := priceFor(p, req.Kind)
+		metrics.SchedulerCandidatePriceUSDPer1kOutput.WithLabelValues(req.Model, regionLabel).Observe(price)
+		scored = append(scored, sc{P: p, Score: s.score(p, req, price)})
+	}
 	sort.Slice(scored, func(i, j int) bool { return scored[i].Score > scored[j].Score })
-        primary := scored[0].P
-        metrics.SchedulerSelectedPriceUSDPer1kOutput.WithLabelValues(req.Model, regionLabel).Observe(priceFor(primary, req.Kind))
+	primary := scored[0].P
+	metrics.SchedulerSelectedPriceUSDPer1kOutput.WithLabelValues(req.Model, regionLabel).Observe(priceFor(primary, req.Kind))
 
 	// Create lease & bump usage
 	jobID := req.JobID

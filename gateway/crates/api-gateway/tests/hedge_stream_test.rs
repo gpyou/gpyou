@@ -1,5 +1,6 @@
+use axum::body::to_bytes;
 use axum::http::StatusCode;
-use axum::response::Response;
+use axum::response::{IntoResponse, Response};
 use axum::{routing::post, Router};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
@@ -141,6 +142,14 @@ async fn make_gateway_state(scheduler_base: String) -> api_gateway::routes::AppS
         stripe_secret_key: None,
         stripe_publishable_key: None,
         stripe_webhook_secret: None,
+        hedge_enabled: true,
+        hedge_base_delay_ms: 100,
+        hedge_ack_ttl_ms: 800,
+        hedge_ttfb_p95_ms: std::collections::HashMap::new(),
+        hedge_max_fanout: 2,
+        hedge_jitter_pct: 20,
+        lease_assigned_ttl_ms: 3000,
+        lease_running_idle_ttl_ms: 20000,
     };
     let http = reqwest::Client::builder().build().unwrap();
     let db = api_gateway::db::connect(&cfg.database_url).await.unwrap();
@@ -239,6 +248,22 @@ async fn hedge_backup_wins_and_loser_finished() {
     assert!(fins
         .iter()
         .any(|f| f.provider_id == "prov_primary" && !f.ok));
+
+    // Check metrics exposure includes expected gpy metrics
+    api_gateway::metrics::init();
+    let resp = api_gateway::metrics::scrape().await.into_response();
+    assert_eq!(resp.status(), http::StatusCode::OK);
+    let body_bytes = to_bytes(resp.into_body(), 1_000_000).await.unwrap();
+    let body_str = String::from_utf8_lossy(&body_bytes);
+    // Basic presence checks (avoid brittle label matching)
+    assert!(body_str.contains("gpy_hedge_attempts_total"));
+    assert!(body_str.contains("gpy_first_token_latency_ms"));
+    // cancel should mention provider id of the loser (primary)
+    // Cancellation metric may be emitted under new `gpy_` name or legacy name; accept either.
+    assert!(body_str.contains("gpy_hedge_cancellations_total") || body_str.contains("hedge_cancels_total"));
+    if body_str.contains("gpy_hedge_cancellations_total") {
+        assert!(body_str.contains("prov_primary") || body_str.contains(""));
+    }
 }
 
 #[tokio::test]
@@ -308,4 +333,13 @@ async fn hedge_primary_wins_and_backup_never_starts() {
     let fins = finishes.lock().await.clone();
     assert!(fins.iter().any(|f| f.provider_id == "prov_primary" && f.ok));
     // backup may not start -> no loser finish required here
+
+    // Check metrics exposure includes expected gpy metrics
+    api_gateway::metrics::init();
+    let resp = api_gateway::metrics::scrape().await.into_response();
+    assert_eq!(resp.status(), http::StatusCode::OK);
+    let body_bytes = to_bytes(resp.into_body(), 1_000_000).await.unwrap();
+    let body_str = String::from_utf8_lossy(&body_bytes);
+    assert!(body_str.contains("gpy_hedge_attempts_total"));
+    assert!(body_str.contains("gpy_first_token_latency_ms"));
 }

@@ -44,6 +44,14 @@ async fn onboard_happy_path() {
         stripe_secret_key: None,
         stripe_publishable_key: None,
         stripe_webhook_secret: None,
+        hedge_enabled: true,
+        hedge_base_delay_ms: 100,
+        hedge_ack_ttl_ms: 800,
+        hedge_ttfb_p95_ms: std::collections::HashMap::new(),
+        hedge_max_fanout: 2,
+        hedge_jitter_pct: 20,
+        lease_assigned_ttl_ms: 3000,
+        lease_running_idle_ttl_ms: 20000,
     };
 
     let state = AppState { db, cfg, http: reqwest::Client::new(), redis, ws };

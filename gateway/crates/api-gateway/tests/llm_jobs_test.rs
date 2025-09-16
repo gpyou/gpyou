@@ -98,6 +98,14 @@ async fn llm_job_lifecycle_direct_vllm() {
         stripe_secret_key: None,
         stripe_publishable_key: None,
         stripe_webhook_secret: None,
+        hedge_enabled: true,
+        hedge_base_delay_ms: 100,
+        hedge_ack_ttl_ms: 800,
+        hedge_ttfb_p95_ms: std::collections::HashMap::new(),
+        hedge_max_fanout: 2,
+        hedge_jitter_pct: 20,
+        lease_assigned_ttl_ms: 3000,
+        lease_running_idle_ttl_ms: 20000,
     };
     let http = reqwest::Client::builder().build().unwrap();
     // Build a redis pool and client using an unreachable address; not used by this test

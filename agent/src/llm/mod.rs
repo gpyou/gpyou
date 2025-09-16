@@ -33,6 +33,23 @@ async fn proxy_chat_completions(
     let stream = req_json.get("stream").and_then(|v| v.as_bool()).unwrap_or(false);
 
     let url = format!("{}/chat/completions", st.vllm_base.trim_end_matches('/'));
+    // If a Gateway lease id is provided, ACK it early to help hedging decisions
+    if let Some(lease_id_header) = headers.get("x-gpy-lease-id").and_then(|v| v.to_str().ok()) {
+        if let Ok(lease_uuid) = uuid::Uuid::parse_str(lease_id_header) {
+            if let Some(gateway_base) = crate::config::Config::from_env().ok().and_then(|c| c.gateway_base) {
+                let http = st.http.clone();
+                let ack_url = format!("{}/internal/gateway/lease/{}/ack", gateway_base.trim_end_matches('/'), lease_uuid);
+                tokio::spawn(async move {
+                    let _ = http
+                        .post(ack_url)
+                        .header("content-type", "application/json")
+                        .body("{\"extend_ttl_seconds\":null}")
+                        .send()
+                        .await;
+                });
+            }
+        }
+    }
     // If streaming, ask upstream to include usage in the final event when possible
     if stream {
         let so = req_json
