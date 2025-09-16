@@ -9,16 +9,20 @@ RETAIN_DAYS="${RETAIN_DAYS:-7}"
 OUTDIR="${OUTDIR:-backups}"
 mkdir -p "$OUTDIR"
 
-if [[ -z "${PG_URL:-}" ]]; then
-  echo "PG_URL env is required" >&2
+if [[ -z "${PG_URL:-}" && "${DRY_RUN:-0}" != "1" ]]; then
+  echo "PG_URL env is required (or set DRY_RUN=1)" >&2
   exit 1
 fi
 
 FILE_BASENAME="pgdump-${STAMP}.sql.gz"
 LOCAL_PATH="$OUTDIR/$FILE_BASENAME"
 
-echo "[backup] dumping to $LOCAL_PATH"
-pg_dump --no-owner --no-privileges --format=plain "$PG_URL" | gzip -9 > "$LOCAL_PATH"
+echo "[backup] writing $LOCAL_PATH"
+if [[ "${DRY_RUN:-0}" == "1" ]]; then
+  echo "-- dry run backup $(date -u) --" | gzip -9 > "$LOCAL_PATH"
+else
+  pg_dump --no-owner --no-privileges --format=plain "$PG_URL" | gzip -9 > "$LOCAL_PATH"
+fi
 
 echo "[backup] local file size: $(du -h "$LOCAL_PATH" | cut -f1)"
 
@@ -33,4 +37,3 @@ if [[ -n "${S3_BUCKET:-}" ]]; then
 fi
 
 echo "[backup] done: $LOCAL_PATH"
-
