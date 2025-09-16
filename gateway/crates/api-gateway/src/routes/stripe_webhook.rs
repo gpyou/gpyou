@@ -205,6 +205,26 @@ pub async fn internal_webhook(
     body: axum::Json<serde_json::Value>,
 ) -> Result<(), ApiError> {
     let v = body.0;
+    // Direct grant for testing: {"user_id":"...","credits":123}
+    if let (Some(uid), Some(credits)) = (
+        v.get("user_id").and_then(|s| s.as_str()),
+        v.get("credits").and_then(|n| n.as_i64()),
+    ) {
+        if let Ok(user_id) = Uuid::parse_str(uid) {
+            let _ = crate::billing::ledger::tx_insert_idem(
+                &state.db,
+                user_id,
+                "grant",
+                credits,
+                Some("internal:grant"),
+                Some(&format!("internal:grant:{}:{}", uid, credits)),
+                true,
+            )
+            .await
+            .map_err(|e| ApiError::Anyhow(e.into()))?;
+            return Ok(());
+        }
+    }
     // If direct session id provided
     if let Some(cs_id) = v.get("stripe_session_id").and_then(|s| s.as_str()) {
         // Use idempotency key derived from session id (internal)
