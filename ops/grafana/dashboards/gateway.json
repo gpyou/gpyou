@@ -1,0 +1,61 @@
+{
+  "__inputs": [],
+  "__requires": [],
+  "title": "Gateway Overview",
+  "timezone": "browser",
+  "schemaVersion": 36,
+  "version": 1,
+  "refresh": "10s",
+  "panels": [
+    {
+      "type": "graph",
+      "title": "LLM Job Rate",
+      "gridPos": {"x": 0, "y": 0, "w": 12, "h": 6},
+      "targets": [
+        {"expr": "sum(rate(gpy_llm_jobs_total[5m]))", "legendFormat": "all"},
+        {"expr": "sum by (status) (rate(gpy_llm_jobs_total[5m]))", "legendFormat": "{{status}}"}
+      ]
+    },
+    {
+      "type": "stat",
+      "title": "Queue Depth (sum)",
+      "gridPos": {"x": 12, "y": 0, "w": 12, "h": 6},
+      "targets": [{"expr": "sum(gpy_llm_queue_depth)"}]
+    },
+    {
+      "type": "graph",
+      "title": "p95/99 Job Latency (s)",
+      "gridPos": {"x": 0, "y": 6, "w": 12, "h": 6},
+      "targets": [
+        {"expr": "histogram_quantile(0.95, sum by (le) (rate(gpy_llm_job_latency_seconds_bucket[5m])))", "legendFormat": "p95"},
+        {"expr": "histogram_quantile(0.99, sum by (le) (rate(gpy_llm_job_latency_seconds_bucket[5m])))", "legendFormat": "p99"}
+      ]
+    },
+    {
+      "type": "graph",
+      "title": "Error Rate (FAILED/EXPIRED/CANCELED)",
+      "gridPos": {"x": 12, "y": 6, "w": 12, "h": 6},
+      "targets": [
+        {"expr": "sum(rate(gpy_llm_jobs_total{status=~\"FAILED|EXPIRED|CANCELED\"}[5m])) / clamp_min(sum(rate(gpy_llm_jobs_total[5m])), 1)", "legendFormat": "error_rate"}
+      ]
+    },
+    {
+      "type": "graph",
+      "title": "TTFT (ms)",
+      "gridPos": {"x": 0, "y": 12, "w": 12, "h": 6},
+      "targets": [
+        {"expr": "histogram_quantile(0.95, sum by (le) (rate(gpy_first_token_latency_ms_bucket[5m])))", "legendFormat": "p95"},
+        {"expr": "histogram_quantile(0.99, sum by (le) (rate(gpy_first_token_latency_ms_bucket[5m])))", "legendFormat": "p99"}
+      ]
+    },
+    {
+      "type": "stat",
+      "title": "Hedge Attempts (rate)",
+      "gridPos": {"x": 12, "y": 12, "w": 12, "h": 6},
+      "targets": [
+        {"expr": "sum(rate(gpy_hedge_attempts_total[5m]))"}
+      ]
+    }
+  ]
+}
+
