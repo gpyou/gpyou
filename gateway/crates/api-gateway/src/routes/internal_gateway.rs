@@ -209,6 +209,21 @@ pub async fn lease_end(
     let job_id: Uuid = r.get("job_id");
     let is_winner: bool = r.get("is_winner");
 
+    // Fetch job metadata for metrics (model and created_at)
+    let job_row_opt = sqlx::query("SELECT model, created_at FROM llm_jobs WHERE id=$1")
+        .bind(job_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .ok();
+    let (job_model_opt, job_created_at_opt): (Option<String>, Option<chrono::DateTime<chrono::Utc>>) = match job_row_opt {
+        Some(Some(jr)) => {
+            let m: Option<String> = jr.try_get("model").ok();
+            let c: Option<chrono::DateTime<chrono::Utc>> = jr.try_get("created_at").ok();
+            (m, c)
+        }
+        _ => (None, None),
+    };
+
     let st = body.status.to_uppercase();
     let end_stmt = if st == "COMPLETED" {
         "UPDATE llm_leases SET status=$2::llm_lease_status, completed_at=now(), ended_at=now(), latency_ms=COALESCE($3, latency_ms), input_tokens=COALESCE($4, input_tokens), output_tokens=COALESCE($5, output_tokens), cost_credits=COALESCE($6, cost_credits), error_code=COALESCE($7, error_code), error_detail=COALESCE($8, error_detail) WHERE id=$1"
@@ -243,6 +258,13 @@ pub async fn lease_end(
                     .ok();
                 let region = state.cfg.region.as_deref().unwrap_or("");
                 crate::metrics::GPY_LLM_JOBS_TOTAL.with_label_values(&["COMPLETED", "", region]).inc();
+                // Observe end-to-end latency (created_at -> now) when available
+                if let (Some(model), Some(created_at)) = (job_model_opt.as_deref(), job_created_at_opt) {
+                    let secs = (chrono::Utc::now() - created_at).num_milliseconds().max(0) as f64 / 1000.0;
+                    crate::metrics::GPY_LLM_JOB_LATENCY_SECONDS
+                        .with_label_values(&[model, region])
+                        .observe(secs);
+                }
             }
             "FAILED" => {
                 sqlx::query("UPDATE llm_jobs SET status='FAILED', ended_at=now(), completed_at=now(), updated_at=now(), error_code=COALESCE($2, error_code), error_detail=COALESCE($3, error_detail) WHERE id=$1")
@@ -254,6 +276,12 @@ pub async fn lease_end(
                     .ok();
                 let region = state.cfg.region.as_deref().unwrap_or("");
                 crate::metrics::GPY_LLM_JOBS_TOTAL.with_label_values(&["FAILED", "", region]).inc();
+                if let (Some(model), Some(created_at)) = (job_model_opt.as_deref(), job_created_at_opt) {
+                    let secs = (chrono::Utc::now() - created_at).num_milliseconds().max(0) as f64 / 1000.0;
+                    crate::metrics::GPY_LLM_JOB_LATENCY_SECONDS
+                        .with_label_values(&[model, region])
+                        .observe(secs);
+                }
             }
             "CANCELED" => {
                 sqlx::query("UPDATE llm_jobs SET status='CANCELED', completed_at=now(), updated_at=now() WHERE id=$1")
@@ -263,6 +291,12 @@ pub async fn lease_end(
                     .ok();
                 let region = state.cfg.region.as_deref().unwrap_or("");
                 crate::metrics::GPY_LLM_JOBS_TOTAL.with_label_values(&["CANCELED", "", region]).inc();
+                if let (Some(model), Some(created_at)) = (job_model_opt.as_deref(), job_created_at_opt) {
+                    let secs = (chrono::Utc::now() - created_at).num_milliseconds().max(0) as f64 / 1000.0;
+                    crate::metrics::GPY_LLM_JOB_LATENCY_SECONDS
+                        .with_label_values(&[model, region])
+                        .observe(secs);
+                }
             }
             "EXPIRED" => {
                 sqlx::query("UPDATE llm_jobs SET status='EXPIRED', completed_at=now(), updated_at=now() WHERE id=$1")
@@ -272,6 +306,12 @@ pub async fn lease_end(
                     .ok();
                 let region = state.cfg.region.as_deref().unwrap_or("");
                 crate::metrics::GPY_LLM_JOBS_TOTAL.with_label_values(&["EXPIRED", "", region]).inc();
+                if let (Some(model), Some(created_at)) = (job_model_opt.as_deref(), job_created_at_opt) {
+                    let secs = (chrono::Utc::now() - created_at).num_milliseconds().max(0) as f64 / 1000.0;
+                    crate::metrics::GPY_LLM_JOB_LATENCY_SECONDS
+                        .with_label_values(&[model, region])
+                        .observe(secs);
+                }
             }
             _ => {}
         }
