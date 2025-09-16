@@ -119,13 +119,12 @@ pub struct StripeWebhookReq {
     pub stripe_session_id: String,
 }
 
-fn pack_details(id: &str) -> Option<(i64, f64)> {
-    match id {
-        // usd cents, credits
-        "starter" => Some((1000, 100.0)),
-        "pro" => Some((5000, 550.0)),
-        _ => None,
+fn pack_details(id: &str) -> Option<(i64, i64)> {
+    let packs = crate::billing::load_credit_packs();
+    if let Some(p) = crate::billing::pack_by_id(&packs, id) {
+        return Some((p.usd_cents, p.credits));
     }
+    None
 }
 
 pub async fn credits_checkout(
@@ -206,7 +205,7 @@ pub async fn credits_checkout(
     .bind(sess.user_id)
     .bind(session.id.to_string())
     .bind((usd_cents as f64) / 100.0)
-    .bind(credits)
+    .bind(credits as f64)
     .execute(&state.db)
     .await
     .map_err(|e| anyhow!(e))?;
@@ -222,15 +221,11 @@ pub async fn credit_balance(
     State(state): State<AppState>,
     SessionAuth(sess): SessionAuth,
 ) -> Result<Json<BalanceResp>, ApiError> {
-    let row: Option<(f64,)> =
-        sqlx::query_as("SELECT balance_credits::float8 FROM credit_balances WHERE user_id=$1")
-            .bind(sess.user_id)
-            .fetch_optional(&state.db)
-            .await
-            .map_err(|e| anyhow!(e))?;
-    let bal = row.map(|r| r.0).unwrap_or(0.0);
-    // 1 credit = $0.10 of usage value
-    let bal_usd = bal * 0.10;
+    let bal_i = crate::billing::ledger::get_balance(&state.db, sess.user_id)
+        .await
+        .map_err(|e| anyhow!(e))?;
+    let bal = bal_i as f64;
+    let bal_usd = crate::billing::credits_to_usd(bal_i, state.cfg.usd_per_credit);
     Ok(Json(BalanceResp {
         balance_credits: bal,
         balance_usd: bal_usd,
@@ -249,12 +244,17 @@ pub async fn stripe_webhook(
     .await
     .map_err(|e| anyhow!(e))?
     {
-        sqlx::query(
-            "INSERT INTO credit_balances (user_id, balance_credits) VALUES ($1,$2) ON CONFLICT (user_id) DO UPDATE SET balance_credits = credit_balances.balance_credits + EXCLUDED.balance_credits",
+        // Credit via ledger (idempotent with stripe_session_id key)
+        let credits_i = credits.round() as i64;
+        let _ = crate::billing::ledger::tx_insert_idem(
+            &state.db,
+            user_id,
+            "purchase",
+            credits_i,
+            Some(&format!("session:{}", payload.stripe_session_id)),
+            Some(&format!("legacy:webhook:session:{}", payload.stripe_session_id)),
+            true,
         )
-        .bind(user_id)
-        .bind(credits)
-        .execute(&state.db)
         .await
         .map_err(|e| anyhow!(e))?;
     }

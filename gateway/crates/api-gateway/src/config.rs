@@ -62,6 +62,9 @@ pub struct Config {
     // WebSocket idle timeout (seconds) for provider channel
     #[serde(default = "default_ws_idle_seconds")]
     pub ws_idle_seconds: u64,
+    // Billing: how many USD dollars per 1 credit. Default: 1.0 ($1 per credit)
+    #[serde(default = "default_usd_per_credit")]
+    pub usd_per_credit: f64,
 }
 
 impl Config {
@@ -122,6 +125,7 @@ fn default_hedge_jitter_pct() -> i32 { 20 }
 fn default_lease_assigned_ttl_ms() -> i64 { 3000 }
 fn default_lease_running_idle_ttl_ms() -> i64 { 20_000 }
 fn default_ws_idle_seconds() -> u64 { 45 }
+fn default_usd_per_credit() -> f64 { 1.0 }
 
 fn deserialize_ms_map<'de, D>(deserializer: D) -> Result<std::collections::HashMap<String, i64>, D::Error>
 where

@@ -6,6 +6,7 @@ use axum::{
 use stripe::{EventObject, EventType, Expandable, ListCheckoutSessions, Webhook};
 use tracing::{error, info};
 use uuid::Uuid;
+use sqlx::Row;
 
 use super::AppState;
 
@@ -50,7 +51,7 @@ pub async fn stripe_webhook(
                     }
                 }
 
-                if let Err(e) = credit_user(&state, session.id.as_ref()).await {
+                if let Err(e) = credit_user_idempotent(&state, session.id.as_ref(), event.id.as_str()).await {
                     error!(error=?e, session_id=%session.id, "failed to credit user");
                     return StatusCode::INTERNAL_SERVER_ERROR;
                 }
@@ -61,7 +62,7 @@ pub async fn stripe_webhook(
                 // Try resolve from DB first (if we saw checkout session already)
                 match db_checkout_session_id_for_payment_intent(&state, &pi.id).await {
                     Ok(Some(cs_id)) => {
-                        if let Err(e) = credit_user(&state, cs_id.as_str()).await {
+                        if let Err(e) = credit_user_idempotent(&state, cs_id.as_str(), event.id.as_str()).await {
                             error!(error=?e, payment_intent=%pi.id, checkout_session=%cs_id, "failed to credit user");
                             return StatusCode::INTERNAL_SERVER_ERROR;
                         }
@@ -75,7 +76,7 @@ pub async fn stripe_webhook(
 
                 match checkout_session_id_for_payment_intent(&state, &pi.id).await {
                     Ok(Some(cs_id)) => {
-                        if let Err(e) = credit_user(&state, cs_id.as_str()).await {
+                        if let Err(e) = credit_user_idempotent(&state, cs_id.as_str(), event.id.as_str()).await {
                             error!(error=?e, payment_intent=%pi.id, checkout_session=%cs_id, "failed to credit user");
                             return StatusCode::INTERNAL_SERVER_ERROR;
                         }
@@ -146,6 +147,47 @@ pub async fn stripe_webhook(
                 }
             }
         }
+        EventType::ChargeRefunded => {
+            if let EventObject::Charge(ch) = event.data.object {
+                // Try resolve checkout session via payment_intent mapping
+                if let Some(pi_exp) = &ch.payment_intent {
+                    let pi_id = match pi_exp {
+                        Expandable::Id(id) => id.clone(),
+                        Expandable::Object(pi) => pi.id.clone(),
+                    };
+                    match db_checkout_session_id_for_payment_intent(&state, &pi_id).await {
+                        Ok(Some(cs_id)) => {
+                            if let Err(e) = refund_user_idempotent(&state, cs_id.as_str(), event.id.as_str()).await {
+                                error!(error=?e, checkout_session=%cs_id, "failed to refund user");
+                                return StatusCode::INTERNAL_SERVER_ERROR;
+                            }
+                        }
+                        Ok(None) => {
+                            // Fallback: best-effort via Stripe lookup
+                            match checkout_session_id_for_payment_intent(&state, &pi_id).await {
+                                Ok(Some(cs_id)) => {
+                                    if let Err(e) = refund_user_idempotent(&state, cs_id.as_str(), event.id.as_str()).await {
+                                        error!(error=?e, checkout_session=%cs_id, "failed to refund user (lookup)");
+                                        return StatusCode::INTERNAL_SERVER_ERROR;
+                                    }
+                                }
+                                Ok(None) => {
+                                    error!(payment_intent=%pi_id, "refund with no checkout session found");
+                                }
+                                Err(e) => {
+                                    error!(error=?e, payment_intent=%pi_id, "refund: failed to resolve checkout session");
+                                    return StatusCode::INTERNAL_SERVER_ERROR;
+                                }
+                            }
+                        }
+                        Err(e) => {
+                            error!(error=?e, payment_intent=%pi_id, "refund: DB mapping error");
+                            return StatusCode::INTERNAL_SERVER_ERROR;
+                        }
+                    }
+                }
+            }
+        }
         _ => {
             info!(event_type=?event.type_, "unhandled stripe webhook event");
         }
@@ -154,20 +196,49 @@ pub async fn stripe_webhook(
     StatusCode::OK
 }
 
-async fn credit_user(state: &AppState, stripe_id: &str) -> anyhow::Result<()> {
+async fn credit_user_idempotent(state: &AppState, stripe_session_id: &str, event_id: &str) -> anyhow::Result<()> {
     if let Some((user_id, credits)) = sqlx::query_as::<_, (Uuid, f64)>(
         "UPDATE credit_purchases SET status='paid' WHERE stripe_session_id=$1 AND status='pending' RETURNING user_id, credits::float8",
     )
-    .bind(stripe_id)
+    .bind(stripe_session_id)
     .fetch_optional(&state.db)
-    .await?
-    {
-        sqlx::query(
-            "INSERT INTO credit_balances (user_id, balance_credits) VALUES ($1,$2) ON CONFLICT (user_id) DO UPDATE SET balance_credits = credit_balances.balance_credits + EXCLUDED.balance_credits",
+    .await? {
+        let credits_i = credits.round() as i64;
+        let _ = crate::billing::ledger::tx_insert_idem(
+            &state.db,
+            user_id,
+            "purchase",
+            credits_i,
+            Some(&format!("session:{}", stripe_session_id)),
+            Some(event_id),
+            true,
         )
-        .bind(user_id)
-        .bind(credits)
-        .execute(&state.db)
+        .await?;
+    }
+    Ok(())
+}
+
+async fn refund_user_idempotent(state: &AppState, stripe_session_id: &str, event_id: &str) -> anyhow::Result<()> {
+    // Use original purchase record credits; treat refund as full reversal
+    let row = sqlx::query(
+        "SELECT user_id, credits::float8 FROM credit_purchases WHERE stripe_session_id=$1 LIMIT 1",
+    )
+    .bind(stripe_session_id)
+    .fetch_optional(&state.db)
+    .await?;
+    if let Some(r) = row {
+        let user_id: Uuid = r.get("user_id");
+        let credits: f64 = r.get("credits");
+        let credits_i = credits.round() as i64;
+        let _ = crate::billing::ledger::tx_insert_idem(
+            &state.db,
+            user_id,
+            "refund",
+            -credits_i,
+            Some(&format!("session:{}", stripe_session_id)),
+            Some(event_id),
+            true,
+        )
         .await?;
     }
     Ok(())

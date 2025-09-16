@@ -6,7 +6,7 @@ use uuid::Uuid;
 use sqlx::Row;
 
 use super::AppState;
-use crate::{auth::ApiAuth, errors::ApiError};
+use crate::{auth::{ApiAuth}, errors::ApiError};
 use crate::idempotency::{compute_dedup_sha, get as idem_get, put as idem_put};
 use crate::receipts::{UsageReceiptBody, load_hmac_key, sign_receipt_body, insert_signed_receipt_billed, ReceiptExtras, BillingFields};
 use crate::types::studio::{StudioJobSpec, StudioEstimate, CreateStudioJobResp};
@@ -76,6 +76,27 @@ pub async fn create_job(
     .execute(&state.db)
     .await
     .map_err(|e| ApiError::Anyhow(e.into()))?;
+
+    // If a session cookie is present and valid, reserve estimated credits and store reservation tx id.
+    if let Some(cookie) = headers.get(axum::http::header::COOKIE).and_then(|v| v.to_str().ok()) {
+        if let Some(token) = cookie.split(';').find_map(|s| s.trim().strip_prefix("session=")) {
+            if let Ok(Some(sess)) = crate::auth::session::verify_session(&state.db, &state.redis, token).await {
+                let credits_est = crate::billing::usd_to_credits_ceil(price, state.cfg.usd_per_credit);
+                match crate::billing::ledger::reserve_for_job(&state.db, sess.user_id, job_id, credits_est).await {
+                    Ok(res_tx) => {
+                        let _ = sqlx::query("UPDATE studio_jobs SET reservation_tx_id=$2 WHERE id=$1")
+                            .bind(job_id)
+                            .bind(res_tx)
+                            .execute(&state.db)
+                            .await;
+                    }
+                    Err(e) => {
+                        return Err(ApiError::Anyhow(anyhow::anyhow!(format!("insufficient credits: {e}"))));
+                    }
+                }
+            }
+        }
+    }
 
     // Optional DEV direct-run against a single ComfyUI (for local testing)
     // Clone owned values so the spawned task has 'static captures.

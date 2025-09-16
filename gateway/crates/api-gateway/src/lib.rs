@@ -9,6 +9,7 @@ pub mod errors;
 pub mod receipts;
 pub mod provider_auth;
 pub mod pricing;
+pub mod billing;
 pub mod idempotency;
 pub mod tokenization;
 pub mod webhooks;

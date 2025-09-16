@@ -26,6 +26,7 @@ mod redis;
 mod idempotency;
 mod webhooks;
 mod pricing;
+mod billing;
 mod studio;
 mod provider_auth;
 mod relay;

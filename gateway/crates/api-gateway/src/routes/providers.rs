@@ -246,7 +246,7 @@ pub async fn lease_complete(
     // Resolve lease → job
     let row = sqlx::query(
         r#"
-        SELECT l.job_id, j.project_id, j.api_key_id, j.model, j.wu_est
+        SELECT l.job_id, j.project_id, j.api_key_id, j.model, j.wu_est, j.reservation_tx_id
         FROM studio_leases l
         JOIN studio_jobs j ON j.id = l.job_id
         WHERE l.id = $1 AND l.provider_id = $2
@@ -270,6 +270,7 @@ pub async fn lease_complete(
         .or_else(|| r.try_get::<String, _>("model").ok())
         .unwrap_or_else(|| "studio".into());
     let wu_est: f64 = r.get::<Option<f64>, _>("wu_est").unwrap_or(6.0);
+    let reservation_tx_id: Option<Uuid> = r.try_get("reservation_tx_id").ok();
 
     let wu_final = done.wu_final.unwrap_or(wu_est);
 
@@ -313,6 +314,17 @@ pub async fn lease_complete(
     }
 
     tx.commit().await.map_err(|e| ApiError::Anyhow(e.into()))?;
+
+    // Ledger finalize/refund based on reservation
+    if let Some(res_tx) = reservation_tx_id {
+        let usd = wu_final * crate::pricing::usd_per_wu();
+        let credits_final = crate::billing::usd_to_credits_ceil(usd, state.cfg.usd_per_credit);
+        if done.ok {
+            let _ = crate::billing::ledger::finalize_for_job(&state.db, res_tx, credits_final, job_id).await;
+        } else {
+            let _ = crate::billing::ledger::refund_reservation(&state.db, res_tx, job_id).await;
+        }
+    }
 
     // ——— Write usage receipt (same pipeline as chat/embeddings) ———
     let started_at = chrono::Utc::now();
