@@ -167,16 +167,15 @@ async fn main() -> Result<()> {
     }
 
     if leaves.is_empty() {
-        // Still write an empty root for the week
-        sqlx::query(
-            r#"INSERT INTO weekly_roots (week_start, merkle_root)
-               VALUES ($1, decode('','hex'))
-               ON CONFLICT (week_start) DO UPDATE SET merkle_root = EXCLUDED.merkle_root"#,
-        )
-        .bind(week_start)
-        .execute(&pool)
-        .await?;
-        println!("weekly_roots: empty root written for {}", week_start);
+        // Nothing to roll up; clear any existing entry so the on-chain submitter doesn't attempt a zero root.
+        sqlx::query(r#"DELETE FROM weekly_roots WHERE week_start = $1"#)
+            .bind(week_start)
+            .execute(&pool)
+            .await?;
+        println!(
+            "weekly_roots: no leaves for {}; cleared stored root (on-chain submission skipped)",
+            week_start
+        );
         return Ok(());
     }
 

@@ -73,6 +73,14 @@ contract MerklePayoutsTest is Test {
         payouts.submitRoot(epochId, root, "ipfs://manifest2");
     }
 
+    function testSubmitRootZeroReverts() public {
+        uint64 epochId = 2;
+
+        vm.prank(aggregator);
+        vm.expectRevert(MerklePayouts.MerkleRootIsZero.selector);
+        payouts.submitRoot(epochId, bytes32(0), "ipfs://manifest");
+    }
+
     function testClaimHappyPathAndDoubleClaimPrevention() public {
         uint64 epochId = 1;
         uint256 amount = 100 ether;

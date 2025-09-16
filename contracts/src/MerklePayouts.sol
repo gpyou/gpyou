@@ -50,6 +50,7 @@ contract MerklePayouts is AccessControl, Ownable2Step, ReentrancyGuard, Pausable
 
     // --- Custom errors ---
     error RootAlreadySet();
+    error MerkleRootIsZero();
     error RootNotSet();
     error AlreadyClaimed();
     error InvalidProof();
@@ -99,10 +100,9 @@ contract MerklePayouts is AccessControl, Ownable2Step, ReentrancyGuard, Pausable
         onlyRole(ROOT_SUBMITTER_ROLE)
         whenNotPaused
     {
+        if (merkleRoot == bytes32(0)) revert MerkleRootIsZero();
         Epoch storage e = epochs[epochId];
         if (e.merkleRoot != bytes32(0)) revert RootAlreadySet();
-        // Note: We intentionally do not enforce non-zero merkleRoot here to keep the interface
-        // permissive; off-chain systems should avoid submitting zero roots.
         e.merkleRoot = merkleRoot;
         e.manifestUri = manifestUri;
         e.submittedAt = uint64(block.timestamp);
