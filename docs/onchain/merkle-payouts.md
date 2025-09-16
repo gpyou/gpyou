@@ -78,3 +78,34 @@ The on‑chain contract stores only the `manifestURI` and `merkleRoot` per epoch
 - Ownership handoff: Use `transferOwnership(newAdmin)` followed by the new admin calling `acceptOwnership()`. The
   contract automatically grants and revokes `DEFAULT_ADMIN_ROLE` during the final step—no manual role juggling needed.
 
+## Deploy (Arbitrum Sepolia)
+
+Env:
+
+```
+export ARB_SEPOLIA_RPC=<https_url>
+export PRIVATE_KEY=<hex_privkey>
+export GPY_TOKEN_ADDR=<0x...>
+export ADMIN_ADDR=<0x...>
+# optional, grant on deploy
+export ROOT_SUBMITTER_ADDR=<0x...>
+```
+
+Commands:
+
+```
+cd contracts
+forge build
+# dry run
+forge script script/DeployMerklePayouts.s.sol --rpc-url "$ARB_SEPOLIA_RPC"
+# broadcast + verify (requires Arbiscan API key in ETHERSCAN_API_KEY)
+forge script script/DeployMerklePayouts.s.sol --rpc-url "$ARB_SEPOLIA_RPC" --broadcast --verify
+```
+
+Artifact: `contracts/addresses/arbitrum-sepolia.json`
+
+Example JSON:
+
+```
+{ "MerklePayouts": "0x...", "GPY": "0x...", "chainId": 421614 }
+```
