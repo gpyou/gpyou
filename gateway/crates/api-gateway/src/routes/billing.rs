@@ -4,6 +4,7 @@ use axum::{extract::State, Json};
 use serde::{Deserialize, Serialize};
 use stripe::Client as StripeClient;
 use uuid::Uuid;
+use sqlx::Row;
 
 use super::AppState;
 use crate::types::openai::{ChatCompletionRequest, EmbeddingsRequest};
@@ -112,6 +113,23 @@ pub struct CheckoutResp {
 pub struct BalanceResp {
     pub balance_credits: f64,
     pub balance_usd: f64,
+}
+
+#[derive(Serialize)]
+pub struct TxItem {
+    pub id: Uuid,
+    pub kind: String,
+    pub amount: i64,
+    pub balance_after: i64,
+    pub reference: Option<String>,
+    pub created_at: chrono::DateTime<chrono::Utc>,
+}
+
+#[derive(Serialize)]
+pub struct CreditsSummaryResp {
+    pub balance_credits: i64,
+    pub balance_usd: f64,
+    pub recent: Vec<TxItem>,
 }
 
 #[derive(Deserialize)]
@@ -230,6 +248,52 @@ pub async fn credit_balance(
         balance_credits: bal,
         balance_usd: bal_usd,
     }))
+}
+
+/// GET /v1/billing/credits/summary → balance + recent transactions (session user)
+pub async fn credits_summary(
+    State(state): State<AppState>,
+    SessionAuth(sess): SessionAuth,
+) -> Result<Json<CreditsSummaryResp>, ApiError> {
+    // Fetch balance
+    let bal_i = crate::billing::ledger::get_balance(&state.db, sess.user_id)
+        .await
+        .map_err(|e| anyhow!(e))?;
+    let bal_usd = crate::billing::credits_to_usd(bal_i, state.cfg.usd_per_credit);
+
+    // Resolve account id → pull recent tx
+    let row = sqlx::query("SELECT id FROM credit_accounts WHERE user_id=$1")
+        .bind(sess.user_id)
+        .fetch_optional(&state.db)
+        .await
+        .map_err(|e| anyhow!(e))?;
+
+    let mut recent: Vec<TxItem> = Vec::new();
+    if let Some(r) = row {
+        let account_id: Uuid = r.get("id");
+        let rows = sqlx::query(
+            r#"SELECT id, kind, amount, balance_after, ref, created_at
+                FROM credit_tx WHERE account_id=$1
+                ORDER BY created_at DESC
+                LIMIT 25"#,
+        )
+        .bind(account_id)
+        .fetch_all(&state.db)
+        .await
+        .map_err(|e| anyhow!(e))?;
+        for r in rows {
+            recent.push(TxItem {
+                id: r.get("id"),
+                kind: r.get::<String,_>("kind"),
+                amount: r.get::<i64,_>("amount"),
+                balance_after: r.get::<i64,_>("balance_after"),
+                reference: r.try_get::<String,_>("ref").ok(),
+                created_at: r.get("created_at"),
+            });
+        }
+    }
+
+    Ok(Json(CreditsSummaryResp { balance_credits: bal_i, balance_usd: bal_usd, recent }))
 }
 
 pub async fn stripe_webhook(

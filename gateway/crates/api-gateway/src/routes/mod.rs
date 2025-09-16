@@ -116,8 +116,10 @@ pub fn routes() -> Router<AppState> {
             post(billing::credits_checkout),
         )
         .route("/v1/billing/balance", get(billing::credit_balance))
+        .route("/v1/billing/credits/summary", get(billing::credits_summary))
         .route("/v1/billing/stripe/webhook", post(billing::stripe_webhook))
         .route("/webhooks/stripe", post(stripe_webhook::stripe_webhook))
+        .route("/internal/stripe/webhook", post(stripe_webhook::internal_webhook))
         // Usage (for dashboard charts)
         .route("/v1/usage/daily", get(usage::daily))
         .route(

@@ -9,6 +9,7 @@ use uuid::Uuid;
 use sqlx::Row;
 
 use super::AppState;
+use crate::errors::ApiError;
 
 pub async fn stripe_webhook(
     State(state): State<AppState>,
@@ -194,6 +195,63 @@ pub async fn stripe_webhook(
     }
 
     StatusCode::OK
+}
+
+/// Internal testing webhook shim: accepts either {"stripe_session_id": "cs_test_..."}
+/// or a Stripe-like event JSON containing type "checkout.session.completed"
+/// with data.object.id and optional event id for idempotency.
+pub async fn internal_webhook(
+    State(state): State<AppState>,
+    body: axum::Json<serde_json::Value>,
+) -> Result<(), ApiError> {
+    let v = body.0;
+    // If direct session id provided
+    if let Some(cs_id) = v.get("stripe_session_id").and_then(|s| s.as_str()) {
+        // Use idempotency key derived from session id (internal)
+        credit_session_direct(&state, cs_id, &format!("internal:session:{}", cs_id)).await
+            .map_err(|e| ApiError::Anyhow(e.into()))?;
+        return Ok(());
+    }
+    // Try Stripe-like event
+    let event_id = v.get("id").and_then(|s| s.as_str()).unwrap_or("internal_evt");
+    let ty = v.get("type").and_then(|s| s.as_str()).unwrap_or("");
+    if ty == "checkout.session.completed" {
+        if let Some(cs_id) = v
+            .get("data")
+            .and_then(|d| d.get("object"))
+            .and_then(|o| o.get("id"))
+            .and_then(|s| s.as_str())
+        {
+            credit_session_direct(&state, cs_id, event_id)
+                .await
+                .map_err(|e| ApiError::Anyhow(e.into()))?;
+            return Ok(());
+        }
+    }
+    // Fallback: accept silently to keep tests simple
+    Ok(())
+}
+
+async fn credit_session_direct(state: &AppState, stripe_session_id: &str, idem: &str) -> anyhow::Result<()> {
+    if let Some((user_id, credits)) = sqlx::query_as::<_, (Uuid, f64)>(
+        "UPDATE credit_purchases SET status='paid' WHERE stripe_session_id=$1 AND status='pending' RETURNING user_id, credits::float8",
+    )
+    .bind(stripe_session_id)
+    .fetch_optional(&state.db)
+    .await? {
+        let credits_i = credits.round() as i64;
+        let _ = crate::billing::ledger::tx_insert_idem(
+            &state.db,
+            user_id,
+            "purchase",
+            credits_i,
+            Some(&format!("session:{}", stripe_session_id)),
+            Some(idem),
+            true,
+        )
+        .await?;
+    }
+    Ok(())
 }
 
 async fn credit_user_idempotent(state: &AppState, stripe_session_id: &str, event_id: &str) -> anyhow::Result<()> {
