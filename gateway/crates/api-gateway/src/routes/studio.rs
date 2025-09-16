@@ -1,6 +1,6 @@
 // crates/api-gateway/src/routes/studio.rs
 use axum::{extract::{Path, State}, http::HeaderMap, Json};
-use serde::Serialize;
+use serde::{Serialize, Deserialize};
 use tracing::{error, info};
 use uuid::Uuid;
 use sqlx::Row;
@@ -260,4 +260,107 @@ pub async fn job_status(
     } else {
         Err(ApiError::Anyhow(anyhow::anyhow!("not found")))
     }
+}
+
+// —— Storage: presigned upload URL ——
+#[derive(Deserialize)]
+pub struct UploadUrlReq {
+    pub job_id: Uuid,
+    pub kind: String,                 // 'input' | 'output'
+    pub content_type: String,
+    #[serde(default)]
+    pub size_hint: Option<i64>,
+    #[serde(default)]
+    pub sha256: Option<String>,       // optional integrity metadata
+}
+
+#[derive(Serialize)]
+pub struct UploadUrlResp {
+    pub url: String,
+    pub headers: std::collections::HashMap<String, String>,
+    pub object_key: String,
+    pub bucket: String,
+    pub expires_at: chrono::DateTime<chrono::Utc>,
+}
+
+pub async fn upload_url(
+    State(state): State<AppState>,
+    ApiAuth(principal): ApiAuth,
+    Json(req): Json<UploadUrlReq>,
+) -> Result<Json<UploadUrlResp>, ApiError> {
+    // Authorize: job must belong to caller's project
+    let row = sqlx::query("SELECT project_id FROM studio_jobs WHERE id=$1")
+        .bind(req.job_id)
+        .fetch_optional(&state.db)
+        .await
+        .map_err(|e| ApiError::Anyhow(e.into()))?;
+    if row.as_ref().map(|r| r.get::<Uuid, _>("project_id")) != Some(principal.project_id) {
+        return Err(ApiError::Anyhow(anyhow::anyhow!("forbidden")));
+    }
+
+    let (bucket, ttl_days) = if req.kind.to_lowercase() == "input" {
+        (state.cfg.s3_bucket_inputs.clone(), state.cfg.studio_input_ttl_days)
+    } else {
+        (state.cfg.s3_bucket_outputs.clone(), state.cfg.studio_output_ttl_days)
+    };
+    let bucket = bucket.ok_or_else(|| ApiError::Anyhow(anyhow::anyhow!("missing bucket config")))?;
+
+    // Derive object key
+    let object_key = format!("studio/{}/{}", req.job_id, Uuid::now_v7());
+    let presigned = crate::storage::s3::presign_put(&state.cfg, &bucket, &object_key, &req.content_type, req.sha256.as_deref()).await
+        .map_err(|e| ApiError::Anyhow(e.into()))?;
+    let expires_at = chrono::Utc::now() + chrono::Duration::days(ttl_days as i64);
+
+    // Insert/Upsert asset row
+    sqlx::query(
+        r#"INSERT INTO studio_assets (id, job_id, kind, bucket, object_key, bytes, content_type, expires_at)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+           ON CONFLICT (id) DO NOTHING
+        "#)
+        .bind(Uuid::now_v7())
+        .bind(req.job_id)
+        .bind(req.kind.to_lowercase())
+        .bind(&bucket)
+        .bind(&object_key)
+        .bind(req.size_hint.unwrap_or(0))
+        .bind(&req.content_type)
+        .bind(expires_at)
+        .execute(&state.db)
+        .await
+        .map_err(|e| ApiError::Anyhow(e.into()))?;
+
+    Ok(Json(UploadUrlResp { url: presigned.url, headers: presigned.headers, object_key, bucket, expires_at }))
+}
+
+// —— Storage: presigned download URL ——
+#[derive(Deserialize)]
+pub struct DownloadUrlQuery { pub job_id: Uuid, pub file: String }
+
+#[derive(Serialize)]
+pub struct DownloadUrlResp { pub url: String }
+
+pub async fn download_url(
+    State(state): State<AppState>,
+    ApiAuth(principal): ApiAuth,
+    axum::extract::Query(q): axum::extract::Query<DownloadUrlQuery>,
+) -> Result<Json<DownloadUrlResp>, ApiError> {
+    // AuthZ: job must belong to caller's project
+    let row = sqlx::query(
+        "SELECT a.bucket, a.object_key, j.project_id FROM studio_assets a JOIN studio_jobs j ON j.id = a.job_id WHERE a.job_id=$1 AND a.object_key=$2",
+    )
+    .bind(q.job_id)
+    .bind(&q.file)
+    .fetch_optional(&state.db)
+    .await
+    .map_err(|e| ApiError::Anyhow(e.into()))?;
+
+    let Some(r) = row else { return Err(ApiError::Anyhow(anyhow::anyhow!("not found"))); };
+    let project_id: Uuid = r.get("project_id");
+    if project_id != principal.project_id { return Err(ApiError::Anyhow(anyhow::anyhow!("forbidden"))); }
+    let bucket: String = r.get("bucket");
+    let key: String = r.get("object_key");
+
+    let presigned = crate::storage::s3::presign_get(&state.cfg, &bucket, &key).await
+        .map_err(|e| ApiError::Anyhow(e.into()))?;
+    Ok(Json(DownloadUrlResp { url: presigned.url }))
 }

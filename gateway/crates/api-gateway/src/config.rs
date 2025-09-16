@@ -65,6 +65,19 @@ pub struct Config {
     // Billing: how many USD dollars per 1 credit. Default: 1.0 ($1 per credit)
     #[serde(default = "default_usd_per_credit")]
     pub usd_per_credit: f64,
+    // S3-compatible storage
+    pub s3_endpoint: Option<String>,
+    pub s3_access_key: Option<String>,
+    pub s3_secret_key: Option<String>,
+    pub s3_region: Option<String>,
+    pub s3_bucket_inputs: Option<String>,
+    pub s3_bucket_outputs: Option<String>,
+    #[serde(default = "default_s3_sign_ttl_seconds")]
+    pub s3_sign_ttl_seconds: Option<u32>,
+    #[serde(default = "default_studio_input_ttl_days")]
+    pub studio_input_ttl_days: u32,
+    #[serde(default = "default_studio_output_ttl_days")]
+    pub studio_output_ttl_days: u32,
 }
 
 impl Config {
@@ -126,6 +139,9 @@ fn default_lease_assigned_ttl_ms() -> i64 { 3000 }
 fn default_lease_running_idle_ttl_ms() -> i64 { 20_000 }
 fn default_ws_idle_seconds() -> u64 { 45 }
 fn default_usd_per_credit() -> f64 { 1.0 }
+fn default_s3_sign_ttl_seconds() -> Option<u32> { Some(900) }
+fn default_studio_input_ttl_days() -> u32 { 7 }
+fn default_studio_output_ttl_days() -> u32 { 30 }
 
 fn deserialize_ms_map<'de, D>(deserializer: D) -> Result<std::collections::HashMap<String, i64>, D::Error>
 where

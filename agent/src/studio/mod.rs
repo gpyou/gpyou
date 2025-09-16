@@ -9,6 +9,7 @@ use tokio::time::sleep;
 use tracing::{info, warn, debug};
 use uuid::Uuid;
 use std::path::PathBuf;
+use sha2::{Sha256, Digest};
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "kebab-case")] 
@@ -191,6 +192,22 @@ async fn synthetic_run(
         .send()
         .await?;
     Ok(())
+}
+
+// Optional integrity check for inputs: if server returns an X-Sha256 header, verify body hash.
+async fn fetch_with_optional_sha256(http: &reqwest::Client, url: &str) -> Result<bytes::Bytes> {
+    let resp = http.get(url).send().await?;
+    let hdr_sha = resp.headers().get("x-sha256").and_then(|v| v.to_str().ok()).map(|s| s.to_string());
+    let bytes = resp.bytes().await?;
+    if let Some(hex_expected) = hdr_sha {
+        let mut h = Sha256::new();
+        h.update(&bytes);
+        let got = hex::encode(h.finalize());
+        if got != hex_expected.to_lowercase() {
+            return Err(anyhow!("sha256 mismatch"));
+        }
+    }
+    Ok(bytes)
 }
 
 // Returns (data_url, bytes_len)

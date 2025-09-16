@@ -1,0 +1,77 @@
+use aws_config::Region;
+use aws_credential_types::Credentials;
+use aws_sdk_s3::{Client, config::Builder as S3ConfigBuilder};
+use std::time::Duration;
+
+use crate::config::Config;
+use super::PresignedUrl;
+
+async fn client_from_cfg(cfg: &Config) -> anyhow::Result<Client> {
+    let region = cfg.s3_region.clone().unwrap_or_else(|| "us-east-1".to_string());
+    let mut base_cfg = aws_config::defaults(aws_config::BehaviorVersion::latest()).region(Region::new(region));
+
+    // Static credentials
+    if let (Some(ak), Some(sk)) = (cfg.s3_access_key.clone(), cfg.s3_secret_key.clone()) {
+        let creds = Credentials::new(ak, sk, None, None, "static");
+        base_cfg = base_cfg.credentials_provider(creds);
+    }
+
+    let sdk_cfg = base_cfg.load().await;
+    let mut s3_builder = S3ConfigBuilder::from(&sdk_cfg);
+
+    // Optional endpoint override (e.g., MinIO)
+    if let Some(ep) = cfg.s3_endpoint.clone() {
+        s3_builder = s3_builder.endpoint_url(ep);
+    }
+
+    Ok(Client::from_conf(s3_builder.build()))
+}
+
+pub async fn presign_put(
+    cfg: &Config,
+    bucket: &str,
+    key: &str,
+    content_type: &str,
+    sha256_opt: Option<&str>,
+) -> anyhow::Result<PresignedUrl> {
+    let client = client_from_cfg(cfg).await?;
+    let ttl_secs = cfg.s3_sign_ttl_seconds.unwrap_or(900) as u64;
+    let mut req = client
+        .put_object()
+        .bucket(bucket)
+        .key(key)
+        .content_type(content_type);
+    if let Some(sha) = sha256_opt {
+        // Store checksum as object metadata header
+        req = req.metadata("sha256", sha.to_string());
+    }
+    let presigned = req
+        .presigned(aws_sdk_s3::presigning::PresigningConfig::expires_in(Duration::from_secs(ttl_secs))?)
+        .await?;
+    let url = presigned.uri().to_string();
+    let mut headers = std::collections::HashMap::new();
+    headers.insert("content-type".into(), content_type.to_string());
+    if let Some(sha) = sha256_opt {
+        headers.insert("x-amz-meta-sha256".into(), sha.to_string());
+    }
+    Ok(PresignedUrl { url, headers, bucket: bucket.to_string(), object_key: key.to_string() })
+}
+
+pub async fn presign_get(cfg: &Config, bucket: &str, key: &str) -> anyhow::Result<PresignedUrl> {
+    let client = client_from_cfg(cfg).await?;
+    let ttl_secs = cfg.s3_sign_ttl_seconds.unwrap_or(900) as u64;
+    let presigned = client
+        .get_object()
+        .bucket(bucket)
+        .key(key)
+        .presigned(aws_sdk_s3::presigning::PresigningConfig::expires_in(Duration::from_secs(ttl_secs))?)
+        .await?;
+    let url = presigned.uri().to_string();
+    Ok(PresignedUrl { url, headers: Default::default(), bucket: bucket.to_string(), object_key: key.to_string() })
+}
+
+pub async fn delete_object(cfg: &Config, bucket: &str, key: &str) -> anyhow::Result<()> {
+    let client = client_from_cfg(cfg).await?;
+    let _ = client.delete_object().bucket(bucket).key(key).send().await?;
+    Ok(())
+}

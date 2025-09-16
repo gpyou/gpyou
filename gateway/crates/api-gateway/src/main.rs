@@ -35,6 +35,8 @@ mod crypto;
 mod metrics;
 mod llm_queue;
 mod dispatch;
+mod storage;
+mod ops;
 use crate::rate_limit::RateLimitLayer;
 
 use crate::routes::AppState;
@@ -113,6 +115,13 @@ async fn main() -> anyhow::Result<()> {
         let st = app_state.clone();
         let c = cancel.clone();
         tokio::spawn(async move { llm_queue::run_llm_metrics(st, c).await; });
+    }
+
+    // spawn storage janitor (daily)
+    {
+        let st = app_state.clone();
+        let c = cancel.clone();
+        tokio::spawn(async move { ops::janitor::run_storage_janitor(st, c).await; });
     }
     {
         let st = app_state.clone();

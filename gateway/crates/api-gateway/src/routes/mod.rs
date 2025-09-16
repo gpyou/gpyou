@@ -131,6 +131,8 @@ pub fn routes() -> Router<AppState> {
         // Studio
         .route("/v1/studio/jobs", post(studio::create_job))
         .route("/v1/studio/jobs/{id}", get(studio::job_status))
+        .route("/v1/studio/upload-url", post(studio::upload_url))
+        .route("/v1/studio/download-url", get(studio::download_url))
         // LLM job status
         .route("/v1/llm/jobs/{id}", get(llm::job_status))
         .route("/v1/llm/jobs/{id}/events", get(llm::job_events))
