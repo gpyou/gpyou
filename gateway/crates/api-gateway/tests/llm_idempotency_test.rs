@@ -89,6 +89,7 @@ async fn nonstream_idempotency_header_reuse() {
         hedge_jitter_pct: 20,
         lease_assigned_ttl_ms: 3000,
         lease_running_idle_ttl_ms: 20000,
+        ws_idle_seconds: 45,
     };
     let http = reqwest::Client::builder().build().unwrap();
     let redis_pool = api_gateway::redis::connect(&cfg.redis_url).await.unwrap();
@@ -213,6 +214,7 @@ async fn streaming_idempotency_bucket_reuses_job_id() {
         hedge_jitter_pct: 20,
         lease_assigned_ttl_ms: 3000,
         lease_running_idle_ttl_ms: 20000,
+        ws_idle_seconds: 45,
     };
     let http = reqwest::Client::builder().build().unwrap();
     let redis_pool = api_gateway::redis::connect(&cfg.redis_url).await.unwrap();

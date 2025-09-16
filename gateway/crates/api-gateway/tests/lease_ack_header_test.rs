@@ -157,6 +157,7 @@ async fn lease_header_propagation_and_agent_ack() {
         hedge_jitter_pct: 10,
         lease_assigned_ttl_ms: 3000,
         lease_running_idle_ttl_ms: 20000,
+        ws_idle_seconds: 45,
     };
     let http = reqwest::Client::builder().build().unwrap();
     let db = api_gateway::db::connect(&cfg.database_url).await.unwrap();
@@ -188,4 +189,3 @@ async fn lease_header_propagation_and_agent_ack() {
     let ack_val = ack_state.got.lock().await.clone();
     assert_eq!(ack_val.as_deref(), Some(expected_lease_id.as_str()));
 }
-

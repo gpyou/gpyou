@@ -49,6 +49,7 @@ async fn admin_extractor_requires_session_cookie() {
         hedge_jitter_pct: 20,
         lease_assigned_ttl_ms: 3000,
         lease_running_idle_ttl_ms: 20000,
+        ws_idle_seconds: 45,
     };
 
     let http = Client::new();

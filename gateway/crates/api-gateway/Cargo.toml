@@ -62,3 +62,8 @@ async-trait = "0.1"
 [features]
 default = []
 gpt = ["tiktoken-rs"]
+
+[dev-dependencies]
+tokio-tungstenite = "0.23"
+tungstenite = "0.21"
+url = "2"

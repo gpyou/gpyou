@@ -150,6 +150,7 @@ async fn make_gateway_state(scheduler_base: String) -> api_gateway::routes::AppS
         hedge_jitter_pct: 20,
         lease_assigned_ttl_ms: 3000,
         lease_running_idle_ttl_ms: 20000,
+        ws_idle_seconds: 45,
     };
     let http = reqwest::Client::builder().build().unwrap();
     let db = api_gateway::db::connect(&cfg.database_url).await.unwrap();

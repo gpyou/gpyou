@@ -145,6 +145,24 @@ pub static GPY_ACK_LATENCY_MS: Lazy<HistogramVec> = Lazy::new(|| {
     .expect("register gpy_ack_latency_ms")
 });
 
+pub static GPY_PROVIDER_WS_DISCONNECTS_TOTAL: Lazy<IntCounterVec> = Lazy::new(|| {
+    prometheus::register_int_counter_vec!(
+        "gpy_provider_ws_disconnects_total",
+        "Provider WS disconnects",
+        &["reason"]
+    )
+    .expect("register gpy_provider_ws_disconnects_total")
+});
+
+pub static GPY_REQUEUED_JOBS_TOTAL: Lazy<IntCounterVec> = Lazy::new(|| {
+    prometheus::register_int_counter_vec!(
+        "gpy_requeued_jobs_total",
+        "Jobs requeued by cause",
+        &["cause"]
+    )
+    .expect("register gpy_requeued_jobs_total")
+});
+
 pub static GATEWAY_PRICE_RESOLUTION: Lazy<IntCounterVec> = Lazy::new(|| {
     prometheus::register_int_counter_vec!(
         "gateway_price_resolution",
@@ -182,6 +200,8 @@ pub fn init() {
     let _ = &*GPY_HEDGE_CANCELLATIONS_TOTAL;
     let _ = &*GPY_FIRST_TOKEN_LATENCY_MS;
     let _ = &*GPY_ACK_LATENCY_MS;
+    let _ = &*GPY_PROVIDER_WS_DISCONNECTS_TOTAL;
+    let _ = &*GPY_REQUEUED_JOBS_TOTAL;
 }
 
 pub async fn scrape() -> impl IntoResponse {

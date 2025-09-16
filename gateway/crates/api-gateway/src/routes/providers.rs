@@ -187,7 +187,7 @@ pub async fn ws_upgrade(
     ws: WebSocketUpgrade,
 ) -> impl IntoResponse {
     ws.on_upgrade(move |socket: WebSocket| async move {
-        run_provider_ws(state.ws.clone(), p.provider_id, socket).await;
+        run_provider_ws(state.ws.clone(), state.clone(), p.provider_id, socket).await;
     })
 }
 

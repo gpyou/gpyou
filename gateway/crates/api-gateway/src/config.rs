@@ -59,6 +59,9 @@ pub struct Config {
     pub lease_assigned_ttl_ms: i64,
     #[serde(default = "default_lease_running_idle_ttl_ms")]
     pub lease_running_idle_ttl_ms: i64,
+    // WebSocket idle timeout (seconds) for provider channel
+    #[serde(default = "default_ws_idle_seconds")]
+    pub ws_idle_seconds: u64,
 }
 
 impl Config {
@@ -118,6 +121,7 @@ fn default_hedge_max_fanout() -> i32 { 2 }
 fn default_hedge_jitter_pct() -> i32 { 20 }
 fn default_lease_assigned_ttl_ms() -> i64 { 3000 }
 fn default_lease_running_idle_ttl_ms() -> i64 { 20_000 }
+fn default_ws_idle_seconds() -> u64 { 45 }
 
 fn deserialize_ms_map<'de, D>(deserializer: D) -> Result<std::collections::HashMap<String, i64>, D::Error>
 where

@@ -106,6 +106,7 @@ async fn llm_job_lifecycle_direct_vllm() {
         hedge_jitter_pct: 20,
         lease_assigned_ttl_ms: 3000,
         lease_running_idle_ttl_ms: 20000,
+        ws_idle_seconds: 45,
     };
     let http = reqwest::Client::builder().build().unwrap();
     // Build a redis pool and client using an unreachable address; not used by this test

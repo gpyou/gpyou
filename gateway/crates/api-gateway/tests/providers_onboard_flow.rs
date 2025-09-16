@@ -52,6 +52,7 @@ async fn onboard_happy_path() {
         hedge_jitter_pct: 20,
         lease_assigned_ttl_ms: 3000,
         lease_running_idle_ttl_ms: 20000,
+        ws_idle_seconds: 45,
     };
 
     let state = AppState { db, cfg, http: reqwest::Client::new(), redis, ws };

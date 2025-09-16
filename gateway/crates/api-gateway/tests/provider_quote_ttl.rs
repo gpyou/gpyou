@@ -72,6 +72,7 @@ async fn quote_respects_ttl_from_db() {
         hedge_jitter_pct: 20,
         lease_assigned_ttl_ms: 3000,
         lease_running_idle_ttl_ms: 20000,
+        ws_idle_seconds: 45,
     };
 
     let http = reqwest::Client::new();
