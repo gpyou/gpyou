@@ -73,6 +73,24 @@ Ports:
 
 Note: container images are distroless; health checks are provided by external probe containers.
 
+## Scoring (with Price Penalty)
+
+The scheduler computes a composite score per candidate provider using configurable weights. The scoring includes a price penalty term so that, holding latency and performance constant, cheaper providers are preferred.
+
+Score components (each 0..1 unless noted), higher is better except penalty:
+
+- cache: model pack overlap with job cache keys
+- latency: inverse of EWMA latency (ms)
+- perf_norm: normalized device performance
+- eta: inverse of queue ETA
+- price_penalty: normalized [0..1] penalty based on the candidate's price relative to the cheapest candidate in the pool (0 = cheapest, 1 = most expensive)
+
+The effective score is roughly:
+
+  score = w_cache*cache + w_latency*latency + w_perf*perf_norm + w_eta*eta - w_price*price_penalty + other terms (priority, sticky, region)
+
+Default weights can be overridden via `SCORE_WEIGHTS` (JSON). See `internal/config/config.go` for the fields.
+
 ## Winner/Loser Handling
 
 - Gateway informs Relay via `POST /v1/decisions/{id}/finish` with `provider_id` and `ok=true|false`. Relay updates EWMA and active lease metrics. When a backup is a hedge loser (`ok=false`), Relay increments `gpy_lease_canceled_total`.

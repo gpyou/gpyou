@@ -1,6 +1,7 @@
 use anyhow::{Context, Result};
 use crate::merkle::LeafWithHash;
 use serde::Serialize;
+use std::collections::BTreeMap;
 
 #[derive(Serialize)]
 pub struct EpochMeta {
@@ -68,3 +69,47 @@ pub fn write_quarantine(dir: &std::path::Path, invalid: &[InvalidReceipt]) -> Re
     std::fs::write(&p, s).with_context(|| format!("write {}", p.display()))
 }
 
+// New: acceptance-format writers
+
+#[derive(serde::Serialize)]
+pub struct MerkleFile {
+    pub epoch: u64,
+    pub root: String,
+    pub leaves: Vec<LeafEntry>,
+    pub proofs: BTreeMap<String, Vec<String>>, // provider -> hex siblings
+}
+
+#[derive(serde::Serialize)]
+pub struct LeafEntry { pub provider: String, pub leaf_hash: String }
+
+pub fn write_acceptance_merkle(
+    out_dir: &std::path::Path,
+    epoch: u64,
+    root_hex: &str,
+    leaves: &[LeafWithHash],
+    proofs: &BTreeMap<String, Vec<String>>,
+) -> Result<()> {
+    ensure_dir(out_dir)?;
+    let mf = MerkleFile {
+        epoch,
+        root: root_hex.to_string(),
+        leaves: leaves.iter().map(|l| LeafEntry { provider: l.provider.clone(), leaf_hash: l.leaf_hash.clone() }).collect(),
+        proofs: proofs.clone(),
+    };
+    let path = out_dir.join(format!("merkle-{}.json", epoch));
+    let s = serde_json::to_string_pretty(&mf)?;
+    std::fs::write(&path, s).with_context(|| format!("write {}", path.display()))
+}
+
+pub fn write_acceptance_epoch(out_dir: &std::path::Path, meta: &EpochMeta) -> Result<()> {
+    ensure_dir(out_dir)?;
+    let path = out_dir.join(format!("epoch-{}.json", meta.epoch));
+    let s = serde_json::to_string_pretty(meta)?;
+    std::fs::write(&path, s).with_context(|| format!("write {}", path.display()))
+}
+
+pub fn write_acceptance_root(out_dir: &std::path::Path, epoch: u64, root_hex: &str) -> Result<()> {
+    ensure_dir(out_dir)?;
+    let path = out_dir.join(format!("root-{}.txt", epoch));
+    std::fs::write(&path, format!("{}\n", root_hex)).with_context(|| format!("write {}", path.display()))
+}
