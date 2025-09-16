@@ -25,12 +25,14 @@ Base path: `/v1`
 - DELETE `/v1/jobs/{id}`
   - Soft-cancel a job if still active (auth required). Cancels active leases and transitions job to `CANCELED`.
 
-## LLM Internal/Compat Endpoints
+## Namespaced Endpoints
 
-Compat endpoints for consumers who already use the LLM-prefixed routes:
+Explicit namespaces for client clarity. These are aliases of the above:
 
-- GET `/v1/llm/jobs/{id}` (same as public but under `/v1/llm/...`)
-- GET `/v1/llm/jobs/{id}/events` (SSE)
+- GET `/v1/jobs/llm/{id}` — LLM job status (alias of `/v1/llm/jobs/{id}`)
+- GET `/v1/jobs/studio/{id}` — Studio job status (alias of `/v1/studio/jobs/{id}`)
+- GET `/v1/llm/jobs/{id}` — LLM status (compat)
+- GET `/v1/llm/jobs/{id}/events` — LLM SSE (compat)
 
 ## Admin Endpoints
 
@@ -54,9 +56,9 @@ Admin endpoints require admin scope on the API key.
 
 ## Job Lifecycle
 
-`PENDING → ASSIGNED → RUNNING → COMPLETED | FAILED | CANCELED | EXPIRED`
+Queued → Assigned → Running → Completed | Failed | Canceled (| Expired)
 
-- PENDING: persisted and ready to schedule (`scheduled_at <= now()`).
+- PENDING (Queued): persisted and ready to schedule (`scheduled_at <= now()`).
 - ASSIGNED: dequeued for relay/provider; `dequeued_at` set.
 - RUNNING: provider ACK/first token; `started_at` set.
 - COMPLETED: final result persisted; token counts and `completed_at` set.
@@ -72,4 +74,3 @@ curl -N -H "Authorization: Bearer sk_..." \
 ```
 
 Each message is `event: status\ndata: {…}\n\n`.
-
