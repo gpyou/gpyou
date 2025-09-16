@@ -91,13 +91,18 @@ func (s *Scheduler) ScheduleChat(req types.ScheduleChatRequest) (types.ScheduleC
 		ms := time.Duration(minInt(1200, max(200, int(0.8*base)))) * time.Millisecond
 		hedgeAfter = ms
 	}
-	out := types.ScheduleChatResponse{
-		DecisionID:   decisionID,
-		LeaseID:      lease.LeaseID,
-		ExpiresAt:    lease.ExpiresAt,
-		Primary:      types.ProviderTarget{ProviderID: primary.HB.ProviderID, BaseURL: primary.HB.ProviderURL, Region: primary.HB.Region},
-		HedgeAfterMS: int(hedgeAfter.Milliseconds()),
-	}
+    // Approximate TTL seconds from current lease expiry
+    ttlSecs := int(time.Until(lease.ExpiresAt).Seconds())
+    if ttlSecs < 0 { ttlSecs = 0 }
+    out := types.ScheduleChatResponse{
+        DecisionID:   decisionID,
+        LeaseID:      lease.LeaseID,
+        ExpiresAt:    lease.ExpiresAt,
+        Primary:      types.ProviderTarget{ProviderID: primary.HB.ProviderID, BaseURL: primary.HB.ProviderURL, Region: primary.HB.Region},
+        HedgeAfterMS: int(hedgeAfter.Milliseconds()),
+        TTLSeconds:   ttlSecs,
+        HedgeGroupID: decisionID,
+    }
 
 	if s.hedging && req.AllowHedge && len(scored) > 1 {
 		backup := scored[1].P
