@@ -38,9 +38,9 @@ type Server struct {
 	sch  *scheduler.Scheduler
 	ls   leases.StoreIface
 	pkey *auth.ProviderKeyAuth
-	// readonly is dynamic; can be toggled by leader election
-	readonly atomic.Bool
-	router   http.Handler
+    // readonly is dynamic; can be toggled by leader election
+    readonly atomic.Bool
+    router   http.Handler
 	prog     *studio.ProgressDebouncer
 
 	// WS hub: providerID -> client

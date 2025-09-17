@@ -177,7 +177,7 @@ async fn lease_header_propagation_and_agent_ack() {
         top_p: None,
         gpu_count: None,
     };
-    let principal = api_gateway::auth::ApiPrincipal { project_id: uuid::Uuid::new_v4(), api_key_id: uuid::Uuid::new_v4(), prefix: "test".into() };
+    let principal = api_gateway::auth::ApiPrincipal { project_id: uuid::Uuid::new_v4(), api_key_id: uuid::Uuid::new_v4(), rl_refill: 1, rl_burst: 10, prefix: "test".into() };
     let headers = axum::http::HeaderMap::new();
     let resp = chat::chat_completions(State(state), ApiAuth(principal), headers, axum::Json(payload)).await.unwrap();
     assert_eq!(resp.status(), StatusCode::OK);

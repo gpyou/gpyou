@@ -101,7 +101,7 @@ async fn nonstream_idempotency_header_reuse() {
         model: "testmodel".into(), messages: vec![Message{ role:"user".into(), content:"hi".into() }],
         stream: false, temperature: None, max_tokens: None, top_p: None, gpu_count: None,
     };
-    let principal = api_gateway::auth::ApiPrincipal { project_id, api_key_id, prefix: "test".into() };
+    let principal = api_gateway::auth::ApiPrincipal { project_id, api_key_id, rl_refill: 1, rl_burst: 10, prefix: "test".into() };
 
     // First call (stores response in idempotency cache)
     let mut headers = HeaderMap::new();
@@ -226,7 +226,7 @@ async fn streaming_idempotency_bucket_reuses_job_id() {
         model: "testmodel".into(), messages: vec![Message{ role:"user".into(), content:"hi".into() }],
         stream: true, temperature: None, max_tokens: None, top_p: None, gpu_count: None,
     };
-    let principal = api_gateway::auth::ApiPrincipal { project_id, api_key_id, prefix:"test".into() };
+    let principal = api_gateway::auth::ApiPrincipal { project_id, api_key_id, rl_refill: 1, rl_burst: 10, prefix:"test".into() };
     let headers = HeaderMap::new();
 
     let resp1 = chat::chat_completions(axum::extract::State(state.clone()), api_gateway::auth::ApiAuth(principal.clone()), headers.clone(), axum::Json(payload)).await.unwrap();

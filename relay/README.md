@@ -20,7 +20,8 @@ GO_PORT=9090 GO_REGION=global go run ./cmd/relay
   - redis: shared leases across instances for correct sticky behavior.
 - Active/passive: set `SCHEDULER_READONLY=true` on passive nodes to accept heartbeats/metrics but return 503 for scheduling. You can toggle this for failover.
 - Readiness: `/readyz` checks registry health and surfaces scheduling status via `X-Relay-Scheduling: enabled|disabled`.
-- Pull fallback: `/v1/jobs/claim` is a stub endpoint for providers to poll for assignments. It currently returns 204 No Content unless a future queue is enabled.
+- Provider WS channel: providers can connect to `GET /v1/provider/ws?id={PROVIDER_ID}` (optionally include `&key=...` when `RELAY_PROVIDER_KEYS` is set) for instant push of assignments and to send lease keepalives. The agent advertises its WS capability and endpoint in heartbeats.
+- Pull fallback: `/v1/jobs/claim` lets providers poll for assignments if WS is unavailable (e.g., NAT/firewall). When WS is connected, Relay pushes assignments immediately; otherwise, providers should poll this endpoint.
 - Regional sharding: run separate relay groups per region by setting different `REDIS_PREFIX` (and optionally different Redis clusters) and configuring providers to heartbeat with their region. The scheduler already weights/filters by region.
 
 Environment vars:

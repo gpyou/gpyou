@@ -34,7 +34,7 @@ fn spawn_redis() -> (Child, String) {
 }
 
 async fn test_router(pool: RedisPool) -> Router {
-    let layer = RateLimitLayer::new(pool, "test".to_string(), 1, 2);
+    let layer = RateLimitLayer::new(pool, "test".to_string(), 1, 2, 1, 2);
     Router::new().route("/", get(|| async { "ok" })).layer(layer)
 }
 
@@ -94,11 +94,7 @@ async fn rate_limits_prefers_inserted_principal() {
     let pool = app_redis::connect(&url).await.unwrap();
     let app = test_router(pool).await;
 
-    let principal = ApiPrincipal {
-        project_id: Uuid::nil(),
-        api_key_id: Uuid::nil(),
-        prefix: "custompref".to_string(),
-    };
+    let principal = ApiPrincipal { project_id: Uuid::nil(), api_key_id: Uuid::nil(), rl_refill: 1, rl_burst: 2, prefix: "custompref".to_string() };
 
     let mut req1 = Request::builder().uri("/").body(axum::body::Body::empty()).unwrap();
     req1.extensions_mut().insert(principal.clone());

@@ -131,6 +131,8 @@ impl Default for Config {
             rate_limit_namespace: default_rate_limit_namespace(),
             rate_limit_refill: default_rate_limit_refill(),
             rate_limit_burst: default_rate_limit_burst(),
+            rate_limit_unauth_refill: default_rate_limit_unauth_refill(),
+            rate_limit_unauth_burst: default_rate_limit_unauth_burst(),
             gpy_eip712_kid: None,
             gpy_eip712_privkey: None,
             pricing_dynamic: default_pricing_dynamic(),
