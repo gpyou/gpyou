@@ -35,3 +35,9 @@ futures = "0.3"
 
 [features]
 default = []
+e2e = []
+
+[dev-dependencies]
+aws-config = { version = "1" }
+aws-sdk-s3 = { version = "1", features = ["rustls"] }
+tempfile = "3"

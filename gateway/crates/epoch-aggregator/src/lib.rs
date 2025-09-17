@@ -100,22 +100,22 @@ struct AggregatorProof<'a> {
 
 #[derive(Clone, Debug)]
 pub struct BuildArtifacts {
-    epoch: u64,
-    timing: EpochTiming,
-    rho: Decimal,
-    payout_share: Decimal,
-    total_receipts: u64,
-    total_usd: Decimal,
-    total_gpy: Decimal,
-    total_gpy_wei: U256,
-    generated_at: String,
-    signer_kid: i32,
-    root: [u8; 32],
-    root_hex: String,
-    leaves_with_hash: Vec<merkle::LeafWithHash>,
-    allocations: Vec<ProviderAllocation>,
-    proofs: BTreeMap<String, Vec<[u8; 32]>>,
-    invalid: Vec<io::InvalidReceipt>,
+    pub epoch: u64,
+    pub(crate) timing: EpochTiming,
+    pub rho: Decimal,
+    pub payout_share: Decimal,
+    pub total_receipts: u64,
+    pub total_usd: Decimal,
+    pub total_gpy: Decimal,
+    pub total_gpy_wei: U256,
+    pub generated_at: String,
+    pub signer_kid: i32,
+    pub root: [u8; 32],
+    pub root_hex: String,
+    pub leaves_with_hash: Vec<merkle::LeafWithHash>,
+    pub(crate) allocations: Vec<ProviderAllocation>,
+    pub proofs: BTreeMap<String, Vec<[u8; 32]>>,
+    pub invalid: Vec<io::InvalidReceipt>,
 }
 
 #[derive(Clone, Debug)]
@@ -135,13 +135,20 @@ pub struct PublishResult {
     pub manifest_uri: String,
 }
 
-pub async fn run(args: Args) -> Result<()> {
-    let build = build_epoch(&args).await?;
-    let local = write_local_artifacts(&args, &build)?;
+#[derive(Clone, Debug)]
+pub struct RunResult {
+    pub build: BuildArtifacts,
+    pub local: LocalArtifacts,
+    pub publish: Option<PublishResult>,
+}
+
+pub async fn run_epoch(args: &Args) -> Result<RunResult> {
+    let build = build_epoch(args).await?;
+    let local = write_local_artifacts(args, &build)?;
 
     let mut publish_result = None;
     if args.publish || args.submit {
-        let publish = publish_epoch(&args, &build, &local).await?;
+        let publish = publish_epoch(args, &build, &local).await?;
         publish_result = Some(publish);
     }
 
@@ -149,9 +156,19 @@ pub async fn run(args: Args) -> Result<()> {
         let publish = publish_result
             .as_ref()
             .context("--submit requires --publish (or publication in this run)")?;
-        submit_epoch(&args, &build, publish).await?;
+        submit_epoch(args, &build, publish).await?;
     }
 
+    Ok(RunResult {
+        build,
+        local,
+        publish: publish_result,
+    })
+}
+
+pub async fn run(args: Args) -> Result<()> {
+    let result = run_epoch(&args).await?;
+    let build = &result.build;
     println!(
         "epoch {}: providers={} receipts={} root={}",
         build.epoch,
