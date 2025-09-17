@@ -17,13 +17,24 @@ use crate::{auth::ApiPrincipal, redis::RedisPool};
 pub struct RateLimitLayer {
     pool: RedisPool,
     namespace: String,
-    refill: u64,
-    burst: u64,
+    // Defaults for authenticated API keys
+    auth_refill: u64,
+    auth_burst: u64,
+    // Limits for unauthenticated IPs
+    unauth_refill: u64,
+    unauth_burst: u64,
 }
 
 impl RateLimitLayer {
-    pub fn new(pool: RedisPool, namespace: String, refill: u64, burst: u64) -> Self {
-        Self { pool, namespace, refill, burst }
+    pub fn new(
+        pool: RedisPool,
+        namespace: String,
+        auth_refill: u64,
+        auth_burst: u64,
+        unauth_refill: u64,
+        unauth_burst: u64,
+    ) -> Self {
+        Self { pool, namespace, auth_refill, auth_burst, unauth_refill, unauth_burst }
     }
 }
 
@@ -35,8 +46,10 @@ impl<S> Layer<S> for RateLimitLayer {
             inner,
             pool: self.pool.clone(),
             namespace: self.namespace.clone(),
-            refill: self.refill,
-            burst: self.burst,
+            auth_refill: self.auth_refill,
+            auth_burst: self.auth_burst,
+            unauth_refill: self.unauth_refill,
+            unauth_burst: self.unauth_burst,
         }
     }
 }
@@ -46,8 +59,10 @@ pub struct RateLimiter<S> {
     inner: S,
     pool: RedisPool,
     namespace: String,
-    refill: u64,
-    burst: u64,
+    auth_refill: u64,
+    auth_burst: u64,
+    unauth_refill: u64,
+    unauth_burst: u64,
 }
 
 impl<S, ReqBody> Service<Request<ReqBody>> for RateLimiter<S>
@@ -68,8 +83,10 @@ where
         let mut svc = self.inner.clone();
         let pool = self.pool.clone();
         let ns = self.namespace.clone();
-        let refill = self.refill;
-        let burst = self.burst;
+        let auth_refill = self.auth_refill;
+        let auth_burst = self.auth_burst;
+        let unauth_refill = self.unauth_refill;
+        let unauth_burst = self.unauth_burst;
         // Evaluate bypass rules up-front (don't consume tokens for health/metrics/etc.)
         // Also allow disabling via empty namespace or zero burst.
 
@@ -78,7 +95,7 @@ where
             let path = req.uri().path().to_string();
 
             let bypass = ns.is_empty()
-                || burst == 0
+                || (auth_burst == 0 && unauth_burst == 0)
                 || method == Method::OPTIONS
                 || matches!(path.as_str(), "/health" | "/readyz" | "/metrics" | "/.well-known/gpy-signers.json");
             if bypass {
@@ -86,7 +103,8 @@ where
                 return Ok(resp);
             }
 
-            let key = extract_prefix(&req);
+            // Choose bucket by auth principal or client IP
+            let (key, refill, burst) = extract_bucket_key_and_params(&req, auth_refill, auth_burst, unauth_refill, unauth_burst);
             let allow = match check_rate_limit(&pool, &ns, &key, refill, burst).await {
                 Ok(v) => v,
                 Err(e) => {
@@ -109,24 +127,29 @@ where
     }
 }
 
-fn extract_prefix<B>(req: &Request<B>) -> String {
+fn extract_bucket_key_and_params<B>(req: &Request<B>, auth_refill: u64, auth_burst: u64, unauth_refill: u64, unauth_burst: u64) -> (String, u64, u64) {
     if let Some(p) = req.extensions().get::<ApiPrincipal>() {
-        return p.prefix.clone();
+        let refill = if p.rl_refill == 0 { auth_refill } else { p.rl_refill };
+        let burst = if p.rl_burst == 0 { auth_burst } else { p.rl_burst };
+        return (format!("key:{}", p.prefix), refill, burst);
     }
-    let prefix = req
-        .headers()
-        .get(http::header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.strip_prefix("Bearer "))
-        .unwrap_or_default()
-        .chars()
-        .take(8)
-        .collect::<String>();
-    if prefix.is_empty() {
-        "anon".to_string()
-    } else {
-        prefix
+    let ip = client_ip_from_headers(req).unwrap_or_else(|| "unknown".to_string());
+    (format!("ip:{}", ip), unauth_refill, unauth_burst)
+}
+
+fn client_ip_from_headers<B>(req: &Request<B>) -> Option<String> {
+    let headers = req.headers();
+    if let Some(xff) = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()) {
+        if let Some(ip) = xff.split(',').next().map(|s| s.trim()).filter(|s| !s.is_empty()) {
+            return Some(ip.to_string());
+        }
     }
+    for h in ["x-real-ip", "cf-connecting-ip"] {
+        if let Some(v) = headers.get(h).and_then(|v| v.to_str().ok()) {
+            if !v.trim().is_empty() { return Some(v.trim().to_string()); }
+        }
+    }
+    None
 }
 
 const LUA: &str = r#"
