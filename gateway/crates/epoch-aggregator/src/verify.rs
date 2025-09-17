@@ -1,7 +1,7 @@
 use anyhow::Result;
 use base64::Engine as _;
 use ethers_core::types::transaction::eip712::Eip712;
-use ethers_core::types::{Signature, H256, U256};
+use ethers_core::types::{Address, Signature, H256, U256};
 use ethers_core::utils::keccak256;
 use ring::hmac;
 use serde::Deserialize;
@@ -45,6 +45,7 @@ pub struct Eip712Parts<'a> {
     pub receipt_id: uuid::Uuid,
     pub project_id: uuid::Uuid,
     pub model_id: &'a str,
+    pub provider: Address,
     pub total_tokens: u64,
     pub started_at: u64,
     pub finished_at: u64,
@@ -85,7 +86,7 @@ fn eip712_digest(parts: &Eip712Parts<'_>) -> Result<H256> {
     });
     let receipt_id = uuid_to_bytes32(&parts.receipt_id);
     let project_id = uuid_to_bytes32(&parts.project_id);
-    let provider = [0u8; 20]; // provider not set in current gateway receipts
+    let provider = parts.provider;
     let model_hash = model_hash(parts.model_id);
     let usage = U256::from(parts.total_tokens);
     let started_at = parts.started_at;
@@ -96,7 +97,7 @@ fn eip712_digest(parts: &Eip712Parts<'_>) -> Result<H256> {
     let msg_json = json!({
         "receiptId":  format!("0x{}", hex::encode(receipt_id)),
         "projectId":  format!("0x{}", hex::encode(project_id)),
-        "provider":   format!("0x{}", hex::encode(provider)),
+        "provider":   format!("0x{}", hex::encode(provider.0)),
         "modelHash":  format!("0x{}", hex::encode(model_hash)),
         "usage":      usage.to_string(),
         "startedAt":  started_at,
