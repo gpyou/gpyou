@@ -18,6 +18,7 @@ async fn heartbeat_sends_expected_payload() {
     let cfg = Config {
         relay_base: server.uri(),
         provider_id: "prov".into(),
+        provider_key: "secret".into(),
         provider_url: "http://provider".into(),
         region: "us-east".into(),
         models: vec!["m1".into(), "m2".into()],
@@ -33,14 +34,16 @@ async fn heartbeat_sends_expected_payload() {
         per_job_vram_gb: 8.0,
     };
 
-    std::env::set_var("PROVIDER_KEY", "secret");
     let client = reqwest::Client::new();
     heartbeat::send(&cfg, &client).await.unwrap();
 
     let requests = server.received_requests().await.unwrap();
     assert_eq!(requests.len(), 1);
     let req = &requests[0];
-    assert_eq!(req.headers.get("x-provider-key").unwrap(), "secret");
+    assert_eq!(
+        req.headers.get("x-provider-key").unwrap(),
+        cfg.provider_key.as_str()
+    );
     let body: Value = serde_json::from_slice(&req.body).unwrap();
     assert_eq!(body["provider_id"], cfg.provider_id);
     assert_eq!(body["provider_url"], cfg.provider_url);
@@ -65,6 +68,7 @@ async fn heartbeat_contains_all_gpus() {
     let cfg = Config {
         relay_base: server.uri(),
         provider_id: "prov".into(),
+        provider_key: String::new(),
         provider_url: "http://provider".into(),
         region: "us-east".into(),
         models: vec!["m1".into()],

@@ -36,7 +36,9 @@ struct Heartbeat<'a> {
     version: &'static str,
 }
 
-fn is_zero_f32(v: &f32) -> bool { *v == 0.0 }
+fn is_zero_f32(v: &f32) -> bool {
+    *v == 0.0
+}
 
 pub async fn send(cfg: &Config, http: &reqwest::Client) -> anyhow::Result<()> {
     let mut caps: Vec<&'static str> = vec!["llm"];
@@ -102,10 +104,7 @@ pub async fn send(cfg: &Config, http: &reqwest::Client) -> anyhow::Result<()> {
     );
     let req = http
         .post(url)
-        .header(
-            "X-Provider-Key",
-            std::env::var("PROVIDER_KEY").unwrap_or_default(),
-        )
+        .header("X-Provider-Key", cfg.provider_key.as_str())
         .json(&hb);
     let res = req.send().await?;
     if let Err(e) = res.error_for_status_ref() {

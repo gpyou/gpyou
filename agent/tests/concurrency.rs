@@ -1,14 +1,17 @@
+use anyhow::Result;
 use gpyou_agent::{config::Config, provider};
-use provider::StudioRunner;
 use parking_lot::Mutex;
+use provider::StudioRunner;
 use serde_json::Value;
-use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
+use std::sync::{
+    atomic::{AtomicUsize, Ordering},
+    Arc,
+};
 use std::time::Duration;
 use tokio::sync::Semaphore;
 use uuid::Uuid;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
-use anyhow::Result;
 
 struct CountingRunner {
     running: Arc<AtomicUsize>,
@@ -64,6 +67,7 @@ async fn runs_two_jobs_concurrently_with_two_gpus() {
     let cfg = Config {
         relay_base: String::new(),
         provider_id: "prov".into(),
+        provider_key: String::new(),
         provider_url: "http://provider".into(),
         region: "us-east".into(),
         models: vec![],
@@ -117,10 +121,7 @@ impl StudioRunner for RejectRunner {
         _job_id: Uuid,
         spec: Value,
     ) -> Result<()> {
-        let requested = spec
-            .get("gpus")
-            .and_then(|v| v.as_u64())
-            .unwrap_or(1) as usize;
+        let requested = spec.get("gpus").and_then(|v| v.as_u64()).unwrap_or(1) as usize;
         if requested > cfg.gpus.len() {
             self.errors.fetch_add(1, Ordering::SeqCst);
             anyhow::bail!("insufficient gpus");
@@ -153,6 +154,7 @@ async fn rejects_job_requesting_too_many_gpus() {
     let cfg = Config {
         relay_base: String::new(),
         provider_id: "prov".into(),
+        provider_key: String::new(),
         provider_url: "http://provider".into(),
         region: "us-east".into(),
         models: vec![],

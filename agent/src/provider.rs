@@ -113,10 +113,7 @@ pub async fn run_provider_heartbeat(
         let url = format!("{}/v1/providers/heartbeat", base.trim_end_matches('/'));
         let res = http
             .post(&url)
-            .header(
-                "X-Provider-Key",
-                std::env::var("PROVIDER_KEY").unwrap_or_default(),
-            )
+            .header("X-Provider-Key", cfg.provider_key.as_str())
             .json(&body)
             .send()
             .await;

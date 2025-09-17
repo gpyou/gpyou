@@ -5,6 +5,7 @@ use std::time::Duration;
 pub struct Config {
     pub relay_base: String,
     pub provider_id: String,
+    pub provider_key: String,
     pub provider_url: String, // e.g. http://127.0.0.1:8000/v1 (vLLM)
     pub region: String,
     pub models: Vec<String>,
@@ -25,6 +26,7 @@ impl Config {
     pub fn from_env() -> Result<Self> {
         let relay_base = std::env::var("RELAY_BASE").context("RELAY_BASE is not set")?;
         let provider_id = std::env::var("PROVIDER_ID").context("PROVIDER_ID is not set")?;
+        let provider_key = std::env::var("PROVIDER_KEY").unwrap_or_default();
         let provider_url = std::env::var("PROVIDER_URL").context("PROVIDER_URL is not set")?;
         let region = std::env::var("REGION").context("REGION is not set")?;
         let models = std::env::var("MODELS")
@@ -90,6 +92,7 @@ impl Config {
         Ok(Self {
             relay_base,
             provider_id,
+            provider_key,
             provider_url,
             region,
             models,
