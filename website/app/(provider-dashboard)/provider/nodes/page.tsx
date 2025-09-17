@@ -3,6 +3,8 @@
 
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
+import { RELAY_BASE } from "@/lib/env";
+import { fetchJson } from "@/lib/http";
 import Breadcrumbs from "@/app/components/Breadcrumbs";
 
 type NodeRow = {
@@ -22,39 +24,30 @@ export default function ProviderNodesPage() {
   const [rows, setRows] = useState<NodeRow[]>([]);
 
   useEffect(() => {
-    // TODO: wire to a registry list endpoint when exposed by Relay.
-    // For now, hydrate summary stats from /api/metrics and keep sample rows.
-    fetch("/api/metrics", { cache: "no-store" }).then(async (r)=>{
-      if (!r.ok) return;
-      const m = await r.json();
-      // no-op: we surface nodesOnline in the summary below; table remains sample until list is available
-    }).catch(()=>{});
-    setRows([
-      {
-        id: "abcd1234",
-        name: "workstation-4090",
-        region: "us-east",
-        gpu: "RTX 4090",
-        vramGB: 24,
-        warmModels: 3,
-        status: "healthy",
-        pingMs: 52,
-        runningJobs: 1,
-        lastHeartbeat: new Date().toISOString(),
-      },
-      {
-        id: "ef99aa77",
-        name: "rig-l40s-1",
-        region: "eu-west",
-        gpu: "L40S",
-        vramGB: 48,
-        warmModels: 1,
-        status: "degraded",
-        pingMs: 96,
-        runningJobs: 0,
-        lastHeartbeat: new Date(Date.now() - 60_000).toISOString(),
-      },
-    ]);
+    (async () => {
+      try {
+        const r = await fetchJson<{ providers: any[] }>("/v1/providers", { base: RELAY_BASE, method: "GET" });
+        if (!r.ok || !r.data || !Array.isArray((r.data as any).providers)) {
+          return;
+        }
+        const list = (r.data as any).providers as any[];
+        const mapped: NodeRow[] = list.map((p: any) => ({
+          id: p.provider_id,
+          name: p.provider_url?.replace(/^https?:\/\//, "") || p.provider_id.slice(0,8),
+          region: p.region || "global",
+          gpu: Array.isArray(p.gpus) && p.gpus.length ? (p.gpus[0].name || "GPU") : "GPU",
+          vramGB: Array.isArray(p.gpus) && p.gpus.length ? Number(p.gpus[0].vram_gb || 0) : 0,
+          warmModels: Number(p.warm_models || 0),
+          status: (p.status as any) || "healthy",
+          pingMs: Math.round(Number(p.p95_ms || 0)),
+          runningJobs: Number(p.running_jobs || 0),
+          lastHeartbeat: new Date((Number(p.last_heartbeat_unix || 0) * 1000) || Date.now()).toISOString(),
+        }));
+        setRows(mapped);
+      } catch {
+        // ignore
+      }
+    })();
   }, []);
 
   const totals = useMemo(() => {
