@@ -93,13 +93,16 @@ pub fn routes() -> Router<AppState> {
         .route("/v1/embeddings", post(embeddings::embeddings))
         .route("/v1/models", get(models::models))
         .route("/v1/pricing", get(pricing::public_pricing))
+        .route("/v1/pricing/models", get(pricing::public_pricing_models))
         // Public job status (alias non-llm prefix, minimal view)
         .route("/v1/jobs/{id}", get(llm::job_status_public))
         .route("/v1/jobs/{id}", delete(llm::job_cancel))
         .route("/v1/jobs/{id}/events", get(llm::job_events))
         // Job status aliases (explicit namespaces for clients)
         .route("/v1/jobs/llm/{id}", get(llm::job_status))
+        .route("/v1/jobs/llm/{id}/events", get(llm::job_events))
         .route("/v1/jobs/studio/{id}", get(studio::job_status))
+        .route("/v1/jobs/studio/{id}/events", get(studio::job_events))
         // Health
         .route("/health", get(health::healthz))
         .route("/readyz", get(health::readyz))
@@ -115,8 +118,10 @@ pub fn routes() -> Router<AppState> {
             post(billing::credits_checkout),
         )
         .route("/v1/billing/balance", get(billing::credit_balance))
+        .route("/v1/billing/credits/summary", get(billing::credits_summary))
         .route("/v1/billing/stripe/webhook", post(billing::stripe_webhook))
         .route("/webhooks/stripe", post(stripe_webhook::stripe_webhook))
+        .route("/internal/stripe/webhook", post(stripe_webhook::internal_webhook))
         // Usage (for dashboard charts)
         .route("/v1/usage/daily", get(usage::daily))
         .route(
@@ -242,6 +247,7 @@ pub fn routes() -> Router<AppState> {
             "/v1/internal/providers/{id}/pricing",
             get(provider_pricing::get_pricing_internal).post(provider_pricing::upsert_pricing_internal),
         )
+        // removed legacy compat endpoint /internal/provider_pricing
         // Well-known signer registry
         .route(
             "/.well-known/gpy-signers.json",

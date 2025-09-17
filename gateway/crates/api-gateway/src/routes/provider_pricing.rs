@@ -31,6 +31,13 @@ pub struct ProviderRate {
     pub price_per_wu_credits: Option<f64>,
     #[serde(default, alias = "ttl_seconds")]
     pub ttl_secs: Option<u64>,
+    // Optional throughput hints (ephemeral; stored in Redis alongside quote)
+    #[serde(default, alias = "min_tokens_per_sec", alias = "min_tps")]
+    pub min_tokens_per_sec: Option<f64>,
+    #[serde(default, alias = "max_tokens_per_sec", alias = "max_tps")]
+    pub max_tokens_per_sec: Option<f64>,
+    #[serde(default, alias = "wu_rate", alias = "wu_per_sec")]
+    pub wu_per_sec: Option<f64>,
 }
 
 #[derive(Deserialize)]
@@ -159,6 +166,9 @@ pub async fn upsert_pricing(
                 "price_usd_per_1k_output": p_output_usd,
                 "price_usd_per_wu": p_wu_usd,
                 "ttl_secs": ttl,
+                "min_tokens_per_sec": rate.min_tokens_per_sec,
+                "max_tokens_per_sec": rate.max_tokens_per_sec,
+                "wu_per_sec": rate.wu_per_sec,
             }))
             .unwrap_or_default();
             let _: Result<(), _> = conn.set_ex(key, val, ttl).await;
@@ -222,6 +232,9 @@ pub async fn quote(
                     price_per_1k_tokens_credits: None,
                     price_per_wu_credits: None,
                     ttl_secs: Some(ttl),
+                    min_tokens_per_sec: None,
+                    max_tokens_per_sec: None,
+                    wu_per_sec: None,
                 });
             }
         }
@@ -370,4 +383,86 @@ pub async fn get_pricing_internal(
     // Reuse existing get_pricing via ProvOrAdmin::Provider
     let prov = ProvOrAdmin::Provider(provider_id);
     get_pricing(State(state), prov, Query(GetPricingQuery{ provider: None, model: None})).await
+}
+
+// Back-compat: a simple internal ingestion endpoint matching the acceptance test shape.
+// POST /internal/provider_pricing
+// {
+//   "provider_id": "p1",
+//   "model": "qwen",
+//   "price_per_1k_tokens": 0.0003,
+//   "price_per_wu": 0.00001,        // optional
+//   "ttl_sec": 120,
+//   "region": "*"                  // optional
+// }
+#[derive(Deserialize)]
+pub struct SimpleIngestReq {
+    pub provider_id: String,
+    pub model: String,
+    #[serde(default)]
+    pub region: Option<String>,
+    #[serde(default, alias = "price_per_1k_tokens", alias = "price_usd_per_1k_tokens")]
+    pub price_per_1k_tokens: Option<f64>,
+    #[serde(default, alias = "price_per_wu", alias = "price_usd_per_wu")]
+    pub price_per_wu: Option<f64>,
+    #[serde(default, alias = "ttl_sec", alias = "ttl_secs")]
+    pub ttl_sec: Option<u64>,
+}
+
+pub async fn upsert_pricing_compat_single(
+    State(state): State<AppState>,
+    Json(req): Json<SimpleIngestReq>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    if !state.cfg.pricing_dynamic {
+        return Err(ApiError::Anyhow(anyhow::anyhow!("dynamic pricing disabled")));
+    }
+    let model = req.model.to_lowercase();
+    let region = req
+        .region
+        .as_deref()
+        .map(|s| s.to_lowercase())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "*".to_string());
+    let ttl = req.ttl_sec.unwrap_or(state.cfg.quote_ttl_seconds);
+    let price_tok = req.price_per_1k_tokens.unwrap_or_else(|| {
+        let base = pricing::for_model(&model);
+        base.usd_per_1k_output
+    });
+    let price_wu = req.price_per_wu.unwrap_or_else(|| pricing::usd_per_wu());
+
+    sqlx::query(
+        r#"INSERT INTO provider_pricing (
+                provider, model, region,
+                price_usd_per_1k_prompt, price_usd_per_1k_output, price_usd_per_wu,
+                effective_from, ttl_secs, source)
+           VALUES ($1,$2,$3,$4,$5,$6, now(), $7, 'provider')"#,
+    )
+    .bind(&req.provider_id)
+    .bind(&model)
+    .bind(&region)
+    .bind(price_tok) // assume symmetric prompt/output for simple path
+    .bind(price_tok)
+    .bind(price_wu)
+    .bind(ttl as i32)
+    .execute(&state.db)
+    .await
+    .map_err(|e| ApiError::Anyhow(e.into()))?;
+
+    crate::metrics::GPY_PROVIDER_BIDS_INGESTED_TOTAL.inc();
+
+    if let Ok(mut conn) = state.redis.get().await {
+        let key = format!("provider:pricing:{}:{}:{}", req.provider_id, model, region);
+        let val = serde_json::to_string(&serde_json::json!({
+            "model": model,
+            "region": region,
+            "price_usd_per_1k_prompt": price_tok,
+            "price_usd_per_1k_output": price_tok,
+            "price_usd_per_wu": price_wu,
+            "ttl_secs": ttl,
+        }))
+        .unwrap_or_default();
+        let _: Result<(), _> = conn.set_ex(key, val, ttl).await;
+    }
+
+    Ok(Json(serde_json::json!({"status":"ok"})))
 }

@@ -89,6 +89,10 @@ services:
       CORS_ORIGINS: ${WEB_ORIGIN:-http://localhost:3000}
       RUST_LOG: info
       ENV: development
+      # Generous rate limits for simnet load test
+      RATE_LIMIT_NAMESPACE: rl
+      RATE_LIMIT_REFILL: "200"
+      RATE_LIMIT_BURST: "2000"
       # Dev overrides (optional for local testing)
       DEV_OVERRIDE_API_KEY: sk_dev_ChangeMe
       DEV_OVERRIDE_PROVIDER_KEY: pk_dev_ChangeMe
@@ -227,7 +231,7 @@ services:
   # Uses your local GGUF models via a bind mount. Adjust MODEL_PATH below to pick one.
   llama-cpp:
     profiles: [gguf]
-    image: ghcr.io/ggerganov/llama.cpp:server-cuda
+    image: ${LLAMA_CPP_IMAGE:-ghcr.io/ggerganov/llama.cpp:server-cuda}
     restart: unless-stopped
     # Change the model filename below to whichever you want to serve.
     # Common flags:
@@ -253,6 +257,30 @@ services:
             - driver: nvidia
               count: 1
               capabilities: [gpu]
+    ports:
+      - "8000:8000"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8000/v1/models || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 60
+    networks: [simnet]
+
+  # GGUF CPU-only path (profile: gguf-cpu) — avoids GPU requirement
+  llama-cpp-cpu:
+    profiles: [gguf-cpu]
+    image: ghcr.io/ggerganov/llama.cpp:server
+    restart: unless-stopped
+    command: [
+      "--server",
+      "--host", "0.0.0.0",
+      "--port", "8000",
+      "-m", "${LLAMA_MODEL_PATH}",
+      "-c", "4096",
+      "-np", "1"
+    ]
+    volumes:
+      - /media/echo/WD4TB/gpyou-models/llm/:/models:ro
     ports:
       - "8000:8000"
     healthcheck:

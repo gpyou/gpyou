@@ -158,6 +158,7 @@ async fn lease_header_propagation_and_agent_ack() {
         lease_assigned_ttl_ms: 3000,
         lease_running_idle_ttl_ms: 20000,
         ws_idle_seconds: 45,
+        ..Default::default()
     };
     let http = reqwest::Client::builder().build().unwrap();
     let db = api_gateway::db::connect(&cfg.database_url).await.unwrap();

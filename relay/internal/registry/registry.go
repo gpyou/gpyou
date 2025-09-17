@@ -2,23 +2,26 @@
 package registry
 
 import (
-	"context"
-	"log/slog"
-	"maps"
-	"slices"
-	"strings"
-	"sync"
-	"time"
+    "context"
+    "log/slog"
+    "maps"
+    "slices"
+    "strings"
+    "sync"
+    "time"
 
-	"github.com/gpyou/relay/internal/types"
+    "github.com/gpyou/relay/internal/types"
+    "github.com/gpyou/relay/internal/metrics"
 )
 
 type Provider struct {
-	HB       types.Heartbeat
-	LastSeen time.Time
-	// Learned metrics
-	EWMAms float64
-	InUse  int
+    HB       types.Heartbeat
+    LastSeen time.Time
+    // Learned metrics
+    EWMAms float64
+    InUse  int
+    // Cache inventory timestamps (per-key TTL)
+    cacheLast map[string]time.Time
 }
 
 type Registry struct {
@@ -39,22 +42,38 @@ func NewRegistry(l *slog.Logger, heartbeatTTL time.Duration) *Registry {
 }
 
 func (r *Registry) Upsert(hb types.Heartbeat) {
-	now := time.Now()
-	r.mu.Lock()
-	defer r.mu.Unlock()
+    now := time.Now()
+    r.mu.Lock()
+    defer r.mu.Unlock()
 	// Normalize legacy heartbeats that send single `gpu` instead of `gpus`
 	if len(hb.GPUs) == 0 && hb.GPU != nil {
 		hb.GPUs = []types.GPU{*hb.GPU}
 	}
-	p := r.byID[hb.ProviderID]
-	if p == nil {
-		p = &Provider{}
-	}
+    p := r.byID[hb.ProviderID]
+    if p == nil {
+        p = &Provider{cacheLast: make(map[string]time.Time)}
+        // Count provider joins
+        metrics.ProviderJoinTotal.WithLabelValues(strings.ToLower(hb.Region)).Inc()
+    }
 	// Seed EWMA if provided and not set
 	if p.EWMAms <= 0 && hb.P95ms > 0 {
 		p.EWMAms = hb.P95ms
 	}
-	p.HB = hb
+    // Update cache TTLs based on advertised base models
+    if p.cacheLast == nil { p.cacheLast = make(map[string]time.Time) }
+    for _, m := range hb.Cache.BaseModels {
+        pm := strings.ToLower(m)
+        p.cacheLast[pm] = now
+    }
+    // Normalize Heartbeat cache to only include fresh entries within TTL
+    fresh := make([]string, 0, len(p.cacheLast))
+    for m, ts := range p.cacheLast {
+        if now.Sub(ts) <= r.ttl {
+            fresh = append(fresh, m)
+        }
+    }
+    hb.Cache.BaseModels = fresh
+    p.HB = hb
 	p.LastSeen = now
 	if p.InUse < 0 {
 		p.InUse = 0
@@ -70,8 +89,10 @@ func (r *Registry) gc() {
 			r.mu.Lock()
 			for id, p := range r.byID {
 				if p.LastSeen.Before(exp) {
-					r.logger.Warn("provider expired", "provider_id", id)
-					delete(r.byID, id)
+            		r.logger.Warn("provider expired", "provider_id", id)
+                    // Count provider leaves with reason=expired
+                    metrics.ProviderLeaveTotal.WithLabelValues(strings.ToLower(p.HB.Region), "expired").Inc()
+            		delete(r.byID, id)
 				}
 			}
 			r.mu.Unlock()

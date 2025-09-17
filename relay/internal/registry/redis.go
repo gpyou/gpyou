@@ -24,10 +24,10 @@ import (
 // We treat expiry of <pfx>:prov:<id> as liveness signal. Snapshot/Candidates skip
 // missing or expired providers.
 type RedisRegistry struct {
-	log    *slog.Logger
-	cli    *redis.Client
-	prefix string
-	ttl    time.Duration
+    log    *slog.Logger
+    cli    *redis.Client
+    prefix string
+    ttl    time.Duration
 }
 
 type RedisConfig struct {
@@ -62,23 +62,39 @@ func (r *RedisRegistry) keyProvInUse(id string) string {
 	return fmt.Sprintf("%s:prov:%s:inuse", r.prefix, id)
 }
 func (r *RedisRegistry) keyProvEWMA(id string) string {
-	return fmt.Sprintf("%s:prov:%s:ewma", r.prefix, id)
+    return fmt.Sprintf("%s:prov:%s:ewma", r.prefix, id)
+}
+func (r *RedisRegistry) keyProvCacheSet(id string) string {
+    return fmt.Sprintf("%s:prov:%s:cset", r.prefix, id)
+}
+func (r *RedisRegistry) keyProvCacheItem(id, model string) string {
+    // model already expected to be lowercased by callers
+    return fmt.Sprintf("%s:prov:%s:cache:%s", r.prefix, id, model)
 }
 func (r *RedisRegistry) keySet() string { return fmt.Sprintf("%s:providers", r.prefix) }
 
 func (r *RedisRegistry) Upsert(hb types.Heartbeat) {
-	ctx := context.Background()
-	// store heartbeat JSON w/ TTL
-	raw, _ := json.Marshal(hb)
-	if err := r.cli.Set(ctx, r.keyProv(hb.ProviderID), raw, r.ttl).Err(); err != nil {
-		r.log.Error("redis set provider", "err", err)
-	}
-	// ensure membership in provider set
-	if err := r.cli.SAdd(ctx, r.keySet(), hb.ProviderID).Err(); err != nil {
-		r.log.Warn("redis sadd provider", "err", err)
-	}
-	// refresh inuse TTL to keep it in step with presence (avoid orphan negative)
-	_ = r.cli.Expire(ctx, r.keyProvInUse(hb.ProviderID), r.ttl).Err()
+    ctx := context.Background()
+    // store heartbeat JSON w/ TTL
+    raw, _ := json.Marshal(hb)
+    if err := r.cli.Set(ctx, r.keyProv(hb.ProviderID), raw, r.ttl).Err(); err != nil {
+        r.log.Error("redis set provider", "err", err)
+    }
+    // ensure membership in provider set
+    if err := r.cli.SAdd(ctx, r.keySet(), hb.ProviderID).Err(); err != nil {
+        r.log.Warn("redis sadd provider", "err", err)
+    }
+    // refresh inuse TTL to keep it in step with presence (avoid orphan negative)
+    _ = r.cli.Expire(ctx, r.keyProvInUse(hb.ProviderID), r.ttl).Err()
+
+    // Update cache inventory with per-entry TTLs
+    // Maintain a set of candidate models for introspection, and per-model keys with TTL
+    for _, m := range hb.Cache.BaseModels {
+        mm := strings.ToLower(m)
+        // best-effort; ignore errors individually
+        _ = r.cli.SAdd(ctx, r.keyProvCacheSet(hb.ProviderID), mm).Err()
+        _ = r.cli.Set(ctx, r.keyProvCacheItem(hb.ProviderID, mm), "1", r.ttl).Err()
+    }
 }
 
 func (r *RedisRegistry) Close() { _ = r.cli.Close() }
@@ -99,12 +115,25 @@ func (r *RedisRegistry) Snapshot() map[string]*Provider {
 			// skip expired/missing
 			continue
 		}
-		var hb types.Heartbeat
-		if e := json.Unmarshal(hbRaw, &hb); e != nil {
-			r.log.Warn("bad provider json", "id", id, "err", e)
-			continue
-		}
-		p := &Provider{HB: hb, LastSeen: time.Now()}
+        var hb types.Heartbeat
+        if e := json.Unmarshal(hbRaw, &hb); e != nil {
+            r.log.Warn("bad provider json", "id", id, "err", e)
+            continue
+        }
+        // Reconstruct fresh cache set by intersecting candidate set with live item keys
+        if members, e := r.cli.SMembers(ctx, r.keyProvCacheSet(id)).Result(); e == nil {
+            fresh := make([]string, 0, len(members))
+            for _, m := range members {
+                if ok := r.cli.Exists(ctx, r.keyProvCacheItem(id, strings.ToLower(m))).Val(); ok > 0 {
+                    fresh = append(fresh, strings.ToLower(m))
+                } else {
+                    // opportunistically prune dead members from the set
+                    _ = r.cli.SRem(ctx, r.keyProvCacheSet(id), m).Err()
+                }
+            }
+            hb.Cache.BaseModels = fresh
+        }
+        p := &Provider{HB: hb, LastSeen: time.Now()}
 		if in, e := r.cli.Get(ctx, r.keyProvInUse(id)).Int(); e == nil {
 			p.InUse = in
 		}

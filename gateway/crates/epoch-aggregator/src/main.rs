@@ -19,6 +19,10 @@ struct Args {
     #[arg(long)]
     epoch: Option<u64>,
 
+    /// Week anchor date, e.g. 2025-09-08 (UTC midnight). Overrides --epoch.
+    #[arg(long, value_name = "YYYY-MM-DD")]
+    epoch_week: Option<String>,
+
     /// Start unix (inclusive) override.
     #[arg(long)]
     start: Option<i64>,
@@ -35,8 +39,8 @@ struct Args {
     #[arg(long, value_parser = parse_decimal)]
     payout_share: Option<Decimal>,
 
-    /// Output directory (defaults to ./artifacts/epochs)
-    #[arg(long, default_value = "./artifacts/epochs")]
+    /// Output directory
+    #[arg(long, default_value = "gateway/crates/epoch-aggregator/artifacts")]
     out: String,
 
     /// Emit per-provider proofs
@@ -50,6 +54,10 @@ struct Args {
     /// Optional signer registry URL
     #[arg(long)]
     signer_registry: Option<String>,
+
+    /// Skip DB and generate empty epoch artifacts (dry-run)
+    #[arg(long)]
+    no_db: bool,
 }
 
 fn parse_decimal(s: &str) -> std::result::Result<Decimal, String> {
@@ -76,13 +84,18 @@ async fn main() -> Result<()> {
     dotenvy::dotenv().ok();
     let args = Args::parse();
 
-    let db_url = std::env::var("DATABASE_URL").context("DATABASE_URL is required")?;
-    let pool = db::connect(&db_url).await?;
-
     // Determine epoch window
     let (epoch, start_unix, end_unix) = if let (Some(s), Some(e)) = (args.start, args.end) {
         let epoch = weekly_epoch(s);
         (epoch, s, e)
+    } else if let Some(date_str) = args.epoch_week.as_deref() {
+        // Parse YYYY-MM-DD as UTC midnight
+        let nd = chrono::NaiveDate::parse_from_str(date_str, "%Y-%m-%d").context("--epoch-week parse")?;
+        let dt = chrono::DateTime::<chrono::Utc>::from_naive_utc_and_offset(nd.and_hms_opt(0,0,0).ok_or_else(|| anyhow::anyhow!("bad date"))?, chrono::Utc);
+        let s = dt.timestamp();
+        let e = s + 604_800;
+        let ep = weekly_epoch(s);
+        (ep, s, e)
     } else {
         let epoch = if let Some(ep) = args.epoch { ep } else {
             // last completed week
@@ -113,74 +126,70 @@ async fn main() -> Result<()> {
         .unwrap_or_else(|| "http://127.0.0.1:8080/.well-known/gpy-signers.json".to_string());
     let signer_reg = verify::SignerRegistry::fetch(&reg_url).await.unwrap_or_default();
 
-    // Load HMAC keys into a map kid->raw key
-    let mut hmac_keys: HashMap<String, Vec<u8>> = HashMap::new();
-    let rows = sqlx::query("SELECT kid, key_b64 FROM hmac_keys WHERE disabled_at IS NULL")
-        .fetch_all(&pool).await.unwrap_or_default();
-    for r in rows {
-        let kid: String = r.get("kid");
-        let kb64: String = r.get("key_b64");
-        if let Ok(raw) = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(kb64) { hmac_keys.insert(kid, raw); }
-    }
-
-    // Stream receipts and verify
+    // Optionally connect to DB
     let mut per_provider: BTreeMap<String, qos::ProviderStats> = BTreeMap::new();
     let mut total_receipts: u64 = 0;
     let mut invalid: Vec<io::InvalidReceipt> = Vec::new();
-    let mut stream = db::stream_receipts(&pool, &window).await?;
-    while let Some(item) = stream.next().await {
-        let r = match item { Ok(v) => v, Err(e) => { eprintln!("db stream err: {e}"); break; } };
-        // status filter: 2xx only count towards ok; others may count toward QoS error rate if included
-        // Verify signature: prefer EIP-712 if present, else HMAC
-        let mut is_valid = true;
-        if let (Some(kid), Some(sig), Some(bkh)) = (r.eip712_kid, r.eip712_sig.as_ref(), r.body_keccak256.as_ref()) {
-            if bkh.len() == 32 {
-                let mut bh = [0u8; 32]; bh.copy_from_slice(&bkh);
-                let parts = verify::Eip712Parts {
-                    receipt_id: r.id,
-                    project_id: r.project_id,
-                    model_id: &r.model_id,
-                    total_tokens: (r.prompt_tokens as i64 + r.output_tokens as i64).max(0) as u64,
-                    started_at: r.started_at.timestamp() as u64,
-                    finished_at: r.ended_at.timestamp() as u64,
-                    body_hash: bh,
-                    kid: kid as u16,
-                };
-                if let Some(exp) = signer_reg.get(kid as u16) {
-                    match verify::verify_eip712(&parts, sig, exp) {
-                        verify::VerifyResult::Valid => {},
-                        verify::VerifyResult::Invalid(reason) => { is_valid = false; invalid.push(io::InvalidReceipt { receipt_id: r.id.to_string(), reason: format!("eip712: {reason}") }); }
+    if !args.no_db {
+        match std::env::var("DATABASE_URL") {
+            Ok(db_url) => {
+                let pool_opt = match db::connect(&db_url).await { Ok(p) => Some(p), Err(e) => { eprintln!("db connect failed: {e}; continuing dry-run with 0 receipts"); None } };
+                if let Some(pool) = pool_opt {
+                    // Load HMAC keys into a map kid->raw key
+                    let mut hmac_keys: HashMap<String, Vec<u8>> = HashMap::new();
+                    let rows = sqlx::query("SELECT kid, key_b64 FROM hmac_keys WHERE disabled_at IS NULL")
+                        .fetch_all(&pool).await.unwrap_or_default();
+                    for r in rows {
+                        let kid: String = r.get("kid");
+                        let kb64: String = r.get("key_b64");
+                        if let Ok(raw) = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(kb64) { hmac_keys.insert(kid, raw); }
+                    }
+                    let mut stream = db::stream_receipts(&pool, &window).await?;
+                    while let Some(item) = stream.next().await {
+                        let r = match item { Ok(v) => v, Err(e) => { eprintln!("db stream err: {e}"); break; } };
+                        // Verify signature: prefer EIP-712 if present, else HMAC
+                        let mut is_valid = true;
+                        if let (Some(kid), Some(sig), Some(bkh)) = (r.eip712_kid, r.eip712_sig.as_ref(), r.body_keccak256.as_ref()) {
+                            if bkh.len() == 32 {
+                                let mut bh = [0u8; 32]; bh.copy_from_slice(&bkh);
+                                let parts = verify::Eip712Parts {
+                                    receipt_id: r.id,
+                                    project_id: r.project_id,
+                                    model_id: &r.model_id,
+                                    total_tokens: (r.prompt_tokens as i64 + r.output_tokens as i64).max(0) as u64,
+                                    started_at: r.started_at.timestamp() as u64,
+                                    finished_at: r.ended_at.timestamp() as u64,
+                                    body_hash: bh,
+                                    kid: kid as u16,
+                                };
+                                if let Some(exp) = signer_reg.get(kid as u16) {
+                                    match verify::verify_eip712(&parts, sig, exp) { verify::VerifyResult::Valid => {}, verify::VerifyResult::Invalid(reason) => { is_valid = false; invalid.push(io::InvalidReceipt { receipt_id: r.id.to_string(), reason: format!("eip712: {reason}") }); } }
+                                } else {
+                                    is_valid = false; invalid.push(io::InvalidReceipt { receipt_id: r.id.to_string(), reason: format!("eip712: unknown kid {}", kid) });
+                                }
+                            } else { is_valid = false; invalid.push(io::InvalidReceipt { receipt_id: r.id.to_string(), reason: "eip712: bad body_keccak256".into() }); }
+                        } else {
+                            if let Some(key) = hmac_keys.get(&r.sig_kid) {
+                                match verify::verify_hmac(&r.body_sha256, &r.sig_mac_b64, key) { verify::VerifyResult::Valid => {}, verify::VerifyResult::Invalid(reason) => { is_valid = false; invalid.push(io::InvalidReceipt { receipt_id: r.id.to_string(), reason: format!("hmac: {reason}") }); } }
+                            } else { is_valid = false; invalid.push(io::InvalidReceipt { receipt_id: r.id.to_string(), reason: format!("hmac: unknown kid {}", r.sig_kid) }); }
+                        }
+
+                        if !is_valid { continue; }
+                        total_receipts += 1;
+
+                        // Provider mapping — dev stub: derive from model_id until real mapping exists
+                        let provider = hex20_from_model(&r.model_id);
+                        let entry = per_provider.entry(provider).or_insert_with(|| qos::ProviderStats { ok_count: 0, err_count: 0, latencies_ms: Vec::new(), usd_total: Decimal::ZERO });
+                        if (200..300).contains(&r.status_code) { entry.ok_count += 1; } else { entry.err_count += 1; }
+                        entry.latencies_ms.push(r.latency_ms);
+                        if let Some(us) = r.price_usd.as_deref().and_then(|s| Decimal::from_str_exact(s).ok()) { entry.usd_total += us; }
                     }
                 } else {
-                    is_valid = false;
-                    invalid.push(io::InvalidReceipt { receipt_id: r.id.to_string(), reason: format!("eip712: unknown kid {}", kid) });
+                    eprintln!("db not available; continuing with 0 receipts");
                 }
-            } else {
-                is_valid = false;
-                invalid.push(io::InvalidReceipt { receipt_id: r.id.to_string(), reason: "eip712: bad body_keccak256".into() });
             }
-        } else {
-            // Fallback to HMAC verification
-            if let Some(key) = hmac_keys.get(&r.sig_kid) {
-                match verify::verify_hmac(&r.body_sha256, &r.sig_mac_b64, key) {
-                    verify::VerifyResult::Valid => {},
-                    verify::VerifyResult::Invalid(reason) => { is_valid = false; invalid.push(io::InvalidReceipt { receipt_id: r.id.to_string(), reason: format!("hmac: {reason}") }); }
-                }
-            } else {
-                is_valid = false;
-                invalid.push(io::InvalidReceipt { receipt_id: r.id.to_string(), reason: format!("hmac: unknown kid {}", r.sig_kid) });
-            }
+            Err(_) => { eprintln!("DATABASE_URL not set; continuing dry-run with 0 receipts"); }
         }
-
-        if !is_valid { continue; }
-        total_receipts += 1;
-
-        // Provider mapping — dev stub: derive from model_id until real mapping exists
-        let provider = hex20_from_model(&r.model_id);
-        let entry = per_provider.entry(provider).or_insert_with(|| qos::ProviderStats { ok_count: 0, err_count: 0, latencies_ms: Vec::new(), usd_total: Decimal::ZERO });
-        if (200..300).contains(&r.status_code) { entry.ok_count += 1; } else { entry.err_count += 1; }
-        entry.latencies_ms.push(r.latency_ms);
-        if let Some(us) = r.price_usd.as_deref().and_then(|s| Decimal::from_str_exact(s).ok()) { entry.usd_total += us; }
     }
 
     // Build leaves
@@ -218,19 +227,19 @@ async fn main() -> Result<()> {
     }
     let root = merkle::build_merkle(&leaf_hashes);
 
-    // Write artifacts
-    let out_dir = std::path::Path::new(&args.out).join(format!("{}", epoch));
-    io::ensure_dir(&out_dir)?;
-    io::write_leaves_jsonl(&out_dir, &leaves_with_hash)?;
-    io::write_epoch_root(&out_dir, &root)?;
-    if args.with_proofs {
-        for (i, (prov, _)) in leaves_nohash.iter().enumerate() {
-            let proof = merkle::build_proof(&leaf_hashes, i);
-            let leaf_hash_hex = leaves_with_hash[i].leaf_hash.clone();
-            io::write_proof(&out_dir, prov, &proof, &leaf_hash_hex)?;
-        }
+    // Build proofs map for acceptance merkle json
+    let mut proofs_map: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for (i, (prov, _)) in leaves_nohash.iter().enumerate() {
+        let proof = merkle::build_proof(&leaf_hashes, i)
+            .into_iter()
+            .map(|h| format!("0x{}", hex::encode(h)))
+            .collect::<Vec<_>>();
+        proofs_map.insert(prov.clone(), proof);
     }
-    if args.quarantine && !invalid.is_empty() { io::write_quarantine(&out_dir, &invalid)?; }
+
+    // Write artifacts (acceptance format)
+    let out_dir = std::path::Path::new(&args.out);
+    io::ensure_dir(out_dir)?;
 
     // Epoch JSON
     let generated_at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
@@ -248,15 +257,27 @@ async fn main() -> Result<()> {
         generated_at,
         signer_kid: 1,
     };
-    io::write_epoch_json(&out_dir, &meta)?;
+    // New files per acceptance
+    let root_hex_prefixed = format!("0x{}", hex::encode(root));
+    io::write_acceptance_root(out_dir, epoch, &root_hex_prefixed)?;
+    io::write_acceptance_epoch(out_dir, &meta)?;
+    io::write_acceptance_merkle(out_dir, epoch, &root_hex_prefixed, &leaves_with_hash, &proofs_map)?;
 
-    println!(
-        "epoch {}: providers={}, receipts={}, root=0x{}",
-        epoch,
-        per_provider.len(),
-        total_receipts,
-        hex::encode(root)
-    );
+    // Legacy outputs (kept for compatibility)
+    let legacy_dir = out_dir.join(format!("{}", epoch));
+    io::ensure_dir(&legacy_dir)?;
+    io::write_leaves_jsonl(&legacy_dir, &leaves_with_hash)?;
+    io::write_epoch_root(&legacy_dir, &root)?;
+    if args.with_proofs {
+        for (i, (prov, _)) in leaves_nohash.iter().enumerate() {
+            let proof = merkle::build_proof(&leaf_hashes, i);
+            let leaf_hash_hex = leaves_with_hash[i].leaf_hash.clone();
+            io::write_proof(&legacy_dir, prov, &proof, &leaf_hash_hex)?;
+        }
+    }
+    if args.quarantine && !invalid.is_empty() { io::write_quarantine(&legacy_dir, &invalid)?; }
+
+    println!("epoch {}: providers={}, receipts={}, root=0x{}", epoch, per_provider.len(), total_receipts, hex::encode(root));
 
     Ok(())
 }

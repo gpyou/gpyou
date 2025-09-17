@@ -46,12 +46,24 @@ func (s *Scheduler) ScheduleChat(req types.ScheduleChatRequest) (types.ScheduleC
 		P     *registry.Provider
 		Score float64
 	}
-	var scored []sc
-	for _, p := range cands {
-		price := priceFor(p, req.Kind)
-		metrics.SchedulerCandidatePriceUSDPer1kOutput.WithLabelValues(req.Model, regionLabel).Observe(price)
-		scored = append(scored, sc{P: p, Score: s.score(p, req, price)})
-	}
+    var scored []sc
+    // Compute price normalization across candidates to derive a [0,1] penalty where 0 = cheapest
+    minPrice := 1e18
+    maxPrice := 0.0
+    for _, p := range cands {
+        price := priceFor(p, req.Kind)
+        if price < minPrice { minPrice = price }
+        if price > maxPrice { maxPrice = price }
+    }
+    denom := maxPrice - minPrice
+    if denom < 1e-12 { denom = 0 }
+    for _, p := range cands {
+        price := priceFor(p, req.Kind)
+        metrics.SchedulerCandidatePriceUSDPer1kOutput.WithLabelValues(req.Model, regionLabel).Observe(price)
+        var pricePenalty float64
+        if denom == 0 { pricePenalty = 0 } else { pricePenalty = (price - minPrice) / denom }
+        scored = append(scored, sc{P: p, Score: s.score(p, req, pricePenalty)})
+    }
 	sort.Slice(scored, func(i, j int) bool { return scored[i].Score > scored[j].Score })
 	primary := scored[0].P
 	metrics.SchedulerSelectedPriceUSDPer1kOutput.WithLabelValues(req.Model, regionLabel).Observe(priceFor(primary, req.Kind))
@@ -149,13 +161,13 @@ func (s *Scheduler) Finish(_ string, providerID string, _ bool, latencyMS int64)
 	s.reg.UpdateEWMA(providerID, latencyMS, alpha)
 }
 
-func (s *Scheduler) score(p *registry.Provider, req types.ScheduleChatRequest, price float64) float64 {
-	w := s.weights
-	cache := overlap(p.HB.Cache.BaseModels, req.CacheKeys) // 0..1
-	prio := priority(req.Priority)                         // 0.3/0.6/1.0
-	eta := clamp01(1.0 - float64(p.HB.ETAms)/5000.0)
-	lat := clamp01(inv(ms(p.EWMAms))) // 1/ewma
-	perf := clamp01(p.HB.PerfNorm / 1.5)
+func (s *Scheduler) score(p *registry.Provider, req types.ScheduleChatRequest, pricePenalty float64) float64 {
+    w := s.weights
+    cache := overlap(p.HB.Cache.BaseModels, req.CacheKeys) // 0..1
+    prio := priority(req.Priority)                         // 0.3/0.6/1.0
+    eta := clamp01(1.0 - float64(p.HB.ETAms)/5000.0)
+    lat := clamp01(inv(ms(p.EWMAms))) // 1/ewma
+    perf := clamp01(p.HB.PerfNorm / 1.5)
 	sticky := 0.0
 	if req.StickyLease != "" {
 		if l, ok := s.leases.Get(req.StickyLease); ok && l.ProviderID == p.HB.ProviderID && l.ExpiresAt.After(time.Now()) {
@@ -166,8 +178,7 @@ func (s *Scheduler) score(p *registry.Provider, req types.ScheduleChatRequest, p
 	if eqFold(first(req.Region, s.region), p.HB.Region) || req.Region == "" {
 		region = 1.0
 	}
-	pricePenalty := clamp01(price)
-	return cache*w.Cache + prio*w.Priority + eta*w.ETA + lat*w.Latency + perf*w.PerfNorm + sticky*w.Sticky + region*w.Region - pricePenalty*w.Price
+    return cache*w.Cache + prio*w.Priority + eta*w.ETA + lat*w.Latency + perf*w.PerfNorm + sticky*w.Sticky + region*w.Region - pricePenalty*w.Price
 }
 
 func priceFor(p *registry.Provider, kind string) float64 {
