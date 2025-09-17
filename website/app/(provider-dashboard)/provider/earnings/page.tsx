@@ -1,103 +1,119 @@
 // app/(provider-dashboard)/provider/earnings/page.tsx
 "use client";
 
-import { useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import type { Address, Hex } from "viem";
 import Breadcrumbs from "@/app/components/Breadcrumbs";
+import ClaimTable from "@/components/providers/ClaimTable";
+import { getPublicClient, getWalletClient, getTokenMeta } from "@/lib/claims/client";
+import { getAccountProof, getEpochOnchain, getManifestFromUri, isClaimed } from "@/lib/claims/fetchers";
+import { leafHash, verifyProof } from "@/lib/claims/merkle";
+import type { EpochRow } from "@/lib/claims/types";
 
-type EpochRow = {
-  epoch: string;       // e.g., "2025-W34"
-  tokens: number;      // output tokens served
-  usdEst: number;      // estimate prior to final claim
-  uptimeMult: number;  // multiplier (0.8–1.2)
-  p95Mult: number;     // multiplier (0.8–1.2)
-  errorMult: number;   // multiplier (0.8–1.0+)
-};
+async function fetchEpochsRegistry(): Promise<(string|number)[]> {
+  try {
+    const res = await fetch("/epochs.json", { cache: "no-store" });
+    if (!res.ok) return [];
+    return (await res.json()) as (string|number)[];
+  } catch { return []; }
+}
 
 export default function ProviderEarningsPage() {
-  const [rows] = useState<EpochRow[]>([
-    { epoch: "2025-W35", tokens: 24_500_000, usdEst: 36.75, uptimeMult: 1.08, p95Mult: 1.02, errorMult: 0.99 },
-    { epoch: "2025-W34", tokens: 19_900_000, usdEst: 30.10, uptimeMult: 1.05, p95Mult: 0.98, errorMult: 1.00 },
-  ]);
+  const [account, setAccount] = useState<Address | null>(null);
+  const [chainId, setChainId] = useState<number | null>(null);
+  const [rows, setRows] = useState<EpochRow[]>([]);
+  const [decimals, setDecimals] = useState<number>(18);
+  const [symbol, setSymbol] = useState<string>("GPY");
+  const [err, setErr] = useState<string | null>(null);
 
-  const totals = useMemo(() => {
-    const tokens = rows.reduce((a, r) => a + r.tokens, 0);
-    const usd = rows.reduce((a, r) => a + r.usdEst * r.uptimeMult * r.p95Mult * r.errorMult, 0);
-    return { tokens, usd };
-  }, [rows]);
+  const connect = useCallback(async () => {
+    const wc = await getWalletClient();
+    if (!wc) { setErr("No wallet found. Please install MetaMask or a compatible wallet."); return; }
+    const [acc] = await wc.requestAccounts();
+    const cid = await wc.getChainId();
+    setAccount(acc); setChainId(cid);
+  }, []);
 
-  const currency = (n: number) =>
-    n.toLocaleString(undefined, { style: "currency", currency: "USD", maximumFractionDigits: 2 });
+  useEffect(() => { (async () => { try { const meta = await getTokenMeta(); setDecimals(meta.decimals); setSymbol(meta.symbol); } catch {} })(); }, []);
 
-  const pill = (txt: string) => <span className="rounded-md bg-neutral-800 px-2 py-0.5 text-xs text-neutral-200">{txt}</span>;
+  useEffect(() => { (async () => {
+    if (!account) return;
+    setErr(null);
+    try {
+      const registry = await fetchEpochsRegistry();
+      const ids = registry.map((x)=> BigInt(x as any)).slice(-12);
+      const out: EpochRow[] = [];
+      for (const eid of ids) {
+        const on = await getEpochOnchain(eid);
+        if (!on) continue;
+        let status: EpochRow["status"] = "No Entry";
+        let amountWei: bigint | undefined;
+        let proof: Hex[] | undefined;
+        let claimed: boolean | undefined;
+        try {
+          const manifest = await getManifestFromUri(on.manifestUri);
+          if (manifest.merkleRoot.toLowerCase() !== on.merkleRoot.toLowerCase()) {
+            status = "Blocked";
+          } else {
+            const ap = await getAccountProof(manifest.proofsBaseURI, account);
+            if (ap) {
+              amountWei = BigInt(ap.amount); proof = ap.proof as Hex[];
+              const ok = verifyProof(leafHash(account, amountWei), proof, on.merkleRoot);
+              if (ok) { claimed = await isClaimed(eid, account); status = claimed ? "Claimed" : "Claimable"; }
+              else { status = "Blocked"; }
+            }
+          }
+        } catch {
+          status = "Manifest Unavailable";
+        }
+        out.push({ epochId: eid, submittedAt: on.submittedAt, manifestUri: on.manifestUri, merkleRoot: on.merkleRoot, amountWei, proof, claimed, status });
+      }
+      out.sort((a,b)=> (a.epochId> b.epochId? -1: 1));
+      setRows(out);
+    } catch(e:any) { setErr(e?.message || String(e)); }
+  })(); }, [account]);
+
+  const onClaim = useCallback(async (epochId: bigint, amountWei: bigint, proof: Hex[], to?: Address) => {
+    const wc = await getWalletClient();
+    if (!wc) throw new Error("Wallet not connected");
+    const [from] = await wc.requestAccounts();
+    const functionName = to && to !== "0x0000000000000000000000000000000000000000" ? "claimTo" : "claim";
+    const args = functionName === "claimTo" ? [epochId, to as Address, amountWei, proof] : [epochId, amountWei, proof];
+    const client = getPublicClient();
+    // Send via injected provider
+    const tx = await wc.rawProvider.request({
+      method: "eth_sendTransaction",
+      params: [{ from, to: (await import("@/lib/claims/client")).getContractAddress(), data: (await import("viem"))
+        .encodeFunctionData({ abi: (await import("@/lib/claims/abi")).MERKLE_PAYOUTS_ABI, functionName, args }) }],
+    });
+    return tx as `0x${string}`;
+  }, []);
 
   return (
     <main className="min-h-screen bg-neutral-950 text-neutral-100">
       <section className="px-6 py-10 md:py-14">
         <div className="mx-auto max-w-6xl">
           <Breadcrumbs overrides={{ provider: "Provider Dashboard", earnings: "Earnings" }} />
-          <h1 className="mt-3 text-3xl font-semibold tracking-tight">Earnings</h1>
-          <p className="mt-2 max-w-3xl text-neutral-300">
-            Per-epoch totals with quality multipliers. Final payouts settle weekly when you submit claims.
-          </p>
+          <h1 className="mt-3 text-3xl font-semibold tracking-tight">Earnings & Claims</h1>
+          <p className="mt-2 max-w-3xl text-neutral-300">Connect a wallet to view claimable epochs and submit on-chain claims.</p>
 
-          <div className="mt-6 grid gap-3 sm:grid-cols-3">
-            <Stat label="Lifetime tokens" value={rows.length ? rows.reduce((a, r) => a + r.tokens, 0).toLocaleString() : 0} />
-            <Stat label="Lifetime USD (est.)" value={currency(totals.usd)} />
-            <Stat label="Epochs" value={rows.length} />
+          <div className="mt-4">
+            {account ? (
+              <div className="rounded-xl border border-neutral-800/70 bg-neutral-900/40 px-3 py-2 text-sm font-mono">{account}</div>
+            ) : (
+              <button onClick={connect} className="rounded-xl bg-[var(--c-copper)] px-4 py-2 text-sm font-semibold text-black hover:opacity-90">Connect Wallet</button>
+            )}
           </div>
 
-          <div className="mt-6 overflow-x-auto rounded-2xl border border-neutral-800">
-            <table className="w-full min-w-[820px] table-fixed border-collapse text-sm">
-              <thead className="bg-neutral-900/60 text-left text-neutral-300">
-                <tr>
-                  {["Epoch", "Tokens", "USD (base est.)", "Uptime ×", "p95 ×", "Errors ×", "Adj. USD"].map((h) => (
-                    <th key={h} className="px-4 py-3 font-medium">{h}</th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {rows.map((r) => {
-                  const adj = r.usdEst * r.uptimeMult * r.p95Mult * r.errorMult;
-                  return (
-                    <tr key={r.epoch} className="border-t border-neutral-800">
-                      <td className="px-4 py-3 font-medium text-neutral-100">{r.epoch}</td>
-                      <td className="px-4 py-3">{r.tokens.toLocaleString()}</td>
-                      <td className="px-4 py-3">{currency(r.usdEst)}</td>
-                      <td className="px-4 py-3">{pill(r.uptimeMult.toFixed(2))}</td>
-                      <td className="px-4 py-3">{pill(r.p95Mult.toFixed(2))}</td>
-                      <td className="px-4 py-3">{pill(r.errorMult.toFixed(2))}</td>
-                      <td className="px-4 py-3">{currency(adj)}</td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
+          {err && <div className="mt-3 text-sm text-red-400">{err}</div>}
 
-          <div className="mt-3 text-xs text-neutral-500">
-            Multipliers are derived from uptime, latency, and correctness checks; see docs for the banding and S-curve logic.
-          </div>
-
-          {/* “How it’s calculated” explainer */}
-          <div className="mt-8 rounded-2xl border border-neutral-800 bg-neutral-900/40 p-5">
-            <h2 className="text-base font-semibold text-neutral-200">How earnings are calculated</h2>
-            <ul className="mt-2 list-disc pl-5 text-sm text-neutral-300">
-              <li><span className="font-medium">Base:</span> tokens_served × base_rate(model tier, region).</li>
-              <li><span className="font-medium">Multipliers:</span> uptime (S-curve), error rate (inverse), p95 latency adherence (banded).</li>
-              <li><span className="font-medium">Finalization:</span> weekly claim aggregates signed usage receipts into a Merkle proof.</li>
-            </ul>
-          </div>
+          {account && (
+            <div className="mt-6">
+              <ClaimTable rows={rows} account={account} decimals={decimals} tokenSymbol={symbol} onClaim={onClaim} chainId={chainId} />
+            </div>
+          )}
         </div>
       </section>
     </main>
-  );
-}
-
-function Stat({ label, value }: { label: string; value: number | string }) {
-  return (
-    <div className="rounded-2xl border border-neutral-800 bg-neutral-900/40 p-5">
-      <div className="text-2xl font-semibold text-neutral-100">{value}</div>
-      <div className="mt-1 text-sm text-neutral-400">{label}</div>
-    </div>
   );
 }
