@@ -2,10 +2,10 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import Breadcrumbs from "@/app/components/Breadcrumbs";
 import { RELAY_BASE } from "@/lib/env";
 import { fetchJson } from "@/lib/http";
-import Breadcrumbs from "@/app/components/Breadcrumbs";
 
 type NodeRow = {
   id: string;
@@ -22,33 +22,56 @@ type NodeRow = {
 
 export default function ProviderNodesPage() {
   const [rows, setRows] = useState<NodeRow[]>([]);
+  const [region, setRegion] = useState<string>("");
+  const [regions, setRegions] = useState<string[]>([]);
+  const [offset, setOffset] = useState<number>(0);
+  const [limit] = useState<number>(50);
+  const [total, setTotal] = useState<number>(0);
+  const [loading, setLoading] = useState<boolean>(false);
+  const [err, setErr] = useState<string | null>(null);
 
-  useEffect(() => {
-    (async () => {
-      try {
-        const r = await fetchJson<{ providers: any[] }>("/v1/providers", { base: RELAY_BASE, method: "GET" });
-        if (!r.ok || !r.data || !Array.isArray((r.data as any).providers)) {
-          return;
-        }
-        const list = (r.data as any).providers as any[];
-        const mapped: NodeRow[] = list.map((p: any) => ({
-          id: p.provider_id,
-          name: p.provider_url?.replace(/^https?:\/\//, "") || p.provider_id.slice(0,8),
-          region: p.region || "global",
-          gpu: Array.isArray(p.gpus) && p.gpus.length ? (p.gpus[0].name || "GPU") : "GPU",
-          vramGB: Array.isArray(p.gpus) && p.gpus.length ? Number(p.gpus[0].vram_gb || 0) : 0,
-          warmModels: Number(p.warm_models || 0),
-          status: (p.status as any) || "healthy",
-          pingMs: Math.round(Number(p.p95_ms || 0)),
-          runningJobs: Number(p.running_jobs || 0),
-          lastHeartbeat: new Date((Number(p.last_heartbeat_unix || 0) * 1000) || Date.now()).toISOString(),
-        }));
-        setRows(mapped);
-      } catch {
-        // ignore
+  const load = useCallback(async (opts?: { reset?: boolean }) => {
+    setLoading(true);
+    setErr(null);
+    try {
+      const q = new URLSearchParams();
+      if (region.trim()) q.set("region", region.trim());
+      q.set("offset", String(opts?.reset ? 0 : offset));
+      q.set("limit", String(limit));
+      const r = await fetchJson<{ providers: any[]; total?: number; offset?: number; limit?: number }>(`/v1/providers?${q.toString()}`, { base: RELAY_BASE, method: "GET" });
+      if (!r.ok || !r.data || !Array.isArray((r.data as any).providers)) {
+        throw new Error(r.rawText || `HTTP ${r.status}`);
       }
-    })();
-  }, []);
+      const data = r.data as any;
+      const list: any[] = data.providers || [];
+      const mapped: NodeRow[] = list.map((p: any) => ({
+        id: p.provider_id,
+        name: p.provider_url?.replace(/^https?:\/\//, "") || String(p.provider_id).slice(0,8),
+        region: p.region || "global",
+        gpu: Array.isArray(p.gpus) && p.gpus.length ? (p.gpus[0].name || "GPU") : "GPU",
+        vramGB: Array.isArray(p.gpus) && p.gpus.length ? Number(p.gpus[0].vram_gb || 0) : 0,
+        warmModels: Number(p.warm_models || 0),
+        status: (p.status as any) || "healthy",
+        pingMs: Math.round(Number(p.p95_ms || 0)),
+        runningJobs: Number(p.running_jobs || 0),
+        lastHeartbeat: new Date((Number(p.last_heartbeat_unix || 0) * 1000) || Date.now()).toISOString(),
+      }));
+      setRows(mapped);
+      setTotal(Number.isFinite(data.total) ? Number(data.total) : mapped.length);
+      // derive suggestions from this page
+      const uniq = new Set<string>();
+      mapped.forEach((r) => { if (r.region) uniq.add(r.region); });
+      setRegions(Array.from(uniq).sort());
+      if (opts?.reset) setOffset(0);
+    } catch (e: any) {
+      setErr(e?.message || "failed to load nodes");
+    } finally {
+      setLoading(false);
+    }
+  }, [RELAY_BASE, region, offset, limit]);
+
+  useEffect(() => { load(); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, []);
+  useEffect(() => { load({ reset: true }); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, [region]);
 
   const totals = useMemo(() => {
     const online = rows.filter((r) => r.status !== "offline").length;
@@ -75,6 +98,28 @@ export default function ProviderNodesPage() {
             <Stat label="Online" value={totals.online} />
             <Stat label="Warm models" value={totals.warm} />
             <Stat label="Running jobs" value={totals.jobs} />
+          </div>
+
+          {/* Filters */}
+          <div className="mt-4 grid gap-3 rounded-2xl border border-neutral-800 bg-neutral-900/40 p-4 md:grid-cols-[1fr_120px_120px]">
+            <label className="text-sm">
+              <div className="mb-1 text-neutral-300">Region</div>
+              <input
+                list="region-list"
+                value={region}
+                onChange={(e)=>setRegion(e.target.value)}
+                placeholder="all regions"
+                className="w-full rounded-lg border border-neutral-700 bg-neutral-950 px-3 py-2 text-sm"
+              />
+              <datalist id="region-list">
+                {regions.map((r)=>(<option key={r} value={r} />))}
+              </datalist>
+            </label>
+            <div className="flex items-end gap-2 text-sm">
+              <button disabled={loading || offset===0} onClick={()=>{ setOffset(Math.max(0, offset - limit)); setTimeout(()=>load(), 0); }} className="rounded-lg border border-neutral-700 bg-neutral-100/5 px-3 py-2 hover:bg-neutral-100/10 disabled:opacity-50">Prev</button>
+              <button disabled={loading || (offset + rows.length) >= total} onClick={()=>{ setOffset(offset + limit); setTimeout(()=>load(), 0); }} className="rounded-lg border border-neutral-700 bg-neutral-100/5 px-3 py-2 hover:bg-neutral-100/10 disabled:opacity-50">Next</button>
+            </div>
+            <div className="flex items-end justify-end text-xs text-neutral-400">{loading?"Loading…": err? <span className="text-red-400">{err}</span> : `Showing ${rows.length} of ${total}`}</div>
           </div>
 
           <div className="mt-6 overflow-x-auto rounded-2xl border border-neutral-800">
