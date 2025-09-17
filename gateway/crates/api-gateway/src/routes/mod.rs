@@ -99,7 +99,9 @@ pub fn routes() -> Router<AppState> {
         .route("/v1/jobs/{id}/events", get(llm::job_events))
         // Job status aliases (explicit namespaces for clients)
         .route("/v1/jobs/llm/{id}", get(llm::job_status))
+        .route("/v1/jobs/llm/{id}/events", get(llm::job_events))
         .route("/v1/jobs/studio/{id}", get(studio::job_status))
+        .route("/v1/jobs/studio/{id}/events", get(studio::job_events))
         // Health
         .route("/health", get(health::healthz))
         .route("/readyz", get(health::readyz))

@@ -30,7 +30,9 @@ Base path: `/v1`
 Explicit namespaces for client clarity. These are aliases of the above:
 
 - GET `/v1/jobs/llm/{id}` — LLM job status (alias of `/v1/llm/jobs/{id}`)
+- GET `/v1/jobs/llm/{id}/events` — LLM SSE (alias of `/v1/llm/jobs/{id}/events`)
 - GET `/v1/jobs/studio/{id}` — Studio job status (alias of `/v1/studio/jobs/{id}`)
+- GET `/v1/jobs/studio/{id}/events` — Studio SSE (alias of `/v1/studio/jobs/{id}/events`)
 - GET `/v1/llm/jobs/{id}` — LLM status (compat)
 - GET `/v1/llm/jobs/{id}/events` — LLM SSE (compat)
 
