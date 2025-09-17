@@ -30,10 +30,16 @@ func TestRedisCacheTTLFiltering(t *testing.T) {
         t.Fatalf("expected cache [foo], got %+v", p)
     }
 
-    // Fast-forward time beyond TTL and ensure snapshot filters the stale entry
-    mr.FastForward(2 * time.Second)
+    // Fast-forward half the TTL, refresh provider without refreshing cache
+    mr.FastForward(500 * time.Millisecond)
+    rr.Upsert(types.Heartbeat{ProviderID: "p1", ProviderURL: "http://p1", MaxConcurrency: 1})
+
+    // Advance time so that cache TTL (1s from first upsert) has expired, but provider TTL (1s from second upsert) is still alive
+    mr.FastForward(800 * time.Millisecond)
     snap2 := rr.Snapshot()
-    if p := snap2["p1"]; p == nil || len(p.HB.Cache.BaseModels) != 0 {
-        t.Fatalf("expected empty cache after ttl, got %+v", p)
+    if p := snap2["p1"]; p == nil {
+        t.Fatalf("expected provider to remain alive after refresh")
+    } else if len(p.HB.Cache.BaseModels) != 0 {
+        t.Fatalf("expected empty cache after ttl, got %+v", p.HB.Cache.BaseModels)
     }
 }
