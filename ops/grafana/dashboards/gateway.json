@@ -36,7 +36,7 @@
       "title": "Error Rate (FAILED/EXPIRED/CANCELED)",
       "gridPos": {"x": 12, "y": 6, "w": 12, "h": 6},
       "targets": [
-        {"expr": "sum(rate(gpy_llm_jobs_total{status=~\\"FAILED|EXPIRED|CANCELED\\"}[5m])) / clamp_min(sum(rate(gpy_llm_jobs_total[5m])), 1)", "legendFormat": "error_rate"}
+        {"expr": "sum(rate(gpy_llm_jobs_total{status=~\"FAILED|EXPIRED|CANCELED\"}[5m])) / clamp_min(sum(rate(gpy_llm_jobs_total[5m])), 1)", "legendFormat": "error_rate"}
       ]
     },
     {
@@ -58,4 +58,3 @@
     }
   ]
 }
-

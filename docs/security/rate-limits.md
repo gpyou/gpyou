@@ -2,10 +2,10 @@
 
 Gateway enforces two token-bucket rate limit classes backed by Redis:
 
-- Per-key limits: each API key has its own sustained (`rl_refill` tokens/sec) and burst (`rl_burst` tokens). Defaults are `1 rps` and `60` burst unless customized per key.
-- Unauthenticated IP limits: requests without an API key are throttled by client IP (via `X-Forwarded-For`/`X-Real-IP`) with independent defaults.
+- Per-key limits: each API key has its own sustained (`rl_refill` tokens/sec) and burst (`rl_burst` tokens) settings. These are stored on `api_keys` and applied to requests authenticated with that key. Defaults are `1 rps` with a `60` burst unless customized.
+- Unauthenticated IP limits: for requests without an API key, a separate token bucket is keyed by client IP (via `X-Forwarded-For`/`X-Real-IP`) with independent defaults.
 
-Configuration (env → Config):
+Configuration knobs (env via `Config`):
 
 - `RATE_LIMIT_NAMESPACE` – Redis key namespace
 - `RATE_LIMIT_REFILL`, `RATE_LIMIT_BURST` – defaults for authenticated keys
@@ -18,5 +18,4 @@ Behavior:
 
 Per-key customization:
 
-- Update `api_keys.rl_refill` and `api_keys.rl_burst` per key; cache refreshes on verification.
-
+- Update `api_keys.rl_refill` and `api_keys.rl_burst` per key. Redis cache is automatically kept fresh on verification.

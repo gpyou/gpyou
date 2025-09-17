@@ -5,9 +5,7 @@ SIMNET_ENV ?= .env.simnet
 # - USE_GGUF=1 → llama.cpp GGUF profile (GPU if available)
 # - else       → vLLM profile (GPU)
 USE_GGUF ?= 0
-
 USE_GGUF_CPU ?= 0
-
 SIMNET_PROFILE := $(if $(filter 1,$(USE_GGUF)),gguf,$(if $(filter 1,$(USE_GGUF_CPU)),gguf-cpu,gpu))
 LLM_BASE_URL := $(if $(filter 1,$(USE_GGUF)),http://llama-cpp:8000/v1,$(if $(filter 1,$(USE_GGUF_CPU)),http://llama-cpp-cpu:8000/v1,http://vllm:8000/v1))
 

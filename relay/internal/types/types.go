@@ -25,6 +25,10 @@ type Heartbeat struct {
     RunningJobs         int       `json:"running_jobs"`
     MaxConcurrency      int       `json:"max_concurrency"`
     PerfNorm            float64   `json:"perf_norm"`
+    // Recent performance as tokens/sec (optional; used to derive PerfNorm when unset)
+    PerfTPS             float64   `json:"perf_tps,omitempty"`
+    // Current load [0..1] (optional; advisory)
+    Load                float64   `json:"load,omitempty"`
     Cache               CacheInfo `json:"cache"`
     PriceUSDPer1kOutput float64   `json:"price_usd_per_1k_output,omitempty"`
     PriceUSDPerWU       float64   `json:"price_usd_per_wu,omitempty"`
@@ -44,13 +48,13 @@ type Heartbeat struct {
 // Currently used for lease keepalives.
 type WSProviderMsg struct {
     Type    string `json:"type"`     // "keepalive"
-    LeaseID string `json:"lease_id"` // target lease to refresh
+    LeaseID string `json:"lease_id"` // target lease to refresh (Relay lease id)
 }
 
 // WSAssignment represents a single assignment delivered to a provider over WS.
 type WSAssignment struct {
-    LeaseID    string `json:"lease_id"`
-    JobID      string `json:"job_id,omitempty"`
+    LeaseID    string `json:"lease_id"`          // Relay lease id
+    JobID      string `json:"job_id,omitempty"`  // optional context
     TTLSeconds int    `json:"ttl_seconds,omitempty"`
 }
 

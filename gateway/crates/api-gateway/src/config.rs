@@ -26,7 +26,7 @@ pub struct Config {
     pub rate_limit_refill: u64,
     #[serde(default = "default_rate_limit_burst")]
     pub rate_limit_burst: u64,
-    // Unauthenticated IP throttling (per IP)
+    // Unauthenticated IP throttling (per IP bucket)
     #[serde(default = "default_rate_limit_unauth_refill")]
     pub rate_limit_unauth_refill: u64,
     #[serde(default = "default_rate_limit_unauth_burst")]

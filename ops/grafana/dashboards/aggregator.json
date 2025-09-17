@@ -7,10 +7,10 @@
   "panels": [
     {
       "type": "graph",
-      "title": "Bids Ingest (rate)",
+      "title": "Receipts Ingest (rate)",
       "gridPos": {"x": 0, "y": 0, "w": 12, "h": 6},
       "targets": [
-        {"expr": "sum(rate(gpy_provider_bids_ingested_total[5m]))", "legendFormat": "ingest"}
+        {"expr": "sum(rate(gpy_provider_bids_ingested_total[5m]))", "legendFormat": "bids_ingested"}
       ]
     },
     {
@@ -18,9 +18,8 @@
       "title": "Active Bids",
       "gridPos": {"x": 12, "y": 0, "w": 12, "h": 6},
       "targets": [
-        {"expr": "sum(gpy_active_provider_bids)", "legendFormat": "active"}
+        {"expr": "sum(gpy_active_provider_bids)", "legendFormat": "active_bids"}
       ]
     }
   ]
 }
-
