@@ -22,7 +22,13 @@ export default function ProviderNodesPage() {
   const [rows, setRows] = useState<NodeRow[]>([]);
 
   useEffect(() => {
-    // TODO: wire to /api/provider/nodes (relay+agent heartbeats)
+    // TODO: wire to a registry list endpoint when exposed by Relay.
+    // For now, hydrate summary stats from /api/metrics and keep sample rows.
+    fetch("/api/metrics", { cache: "no-store" }).then(async (r)=>{
+      if (!r.ok) return;
+      const m = await r.json();
+      // no-op: we surface nodesOnline in the summary below; table remains sample until list is available
+    }).catch(()=>{});
     setRows([
       {
         id: "abcd1234",
