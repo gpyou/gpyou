@@ -36,3 +36,6 @@ go.work.sum
 .gocache
 .gobuildcache
 .gopath
+
+# Ignore compiled Relay binary
+/relay/relay
