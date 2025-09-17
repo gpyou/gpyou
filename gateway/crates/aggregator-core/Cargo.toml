@@ -29,6 +29,10 @@ rand = { workspace = true }
 base64 = { workspace = true }
 ring = { workspace = true }
 uuid = { workspace = true }
+aws-config = { version = "1" }
+aws-sdk-s3 = { version = "1", features = ["rustls"] }
+aws-smithy-types = { version = "1" }
+async-trait = "0.1"
 
 # ethers
 ethers-core = { workspace = true }

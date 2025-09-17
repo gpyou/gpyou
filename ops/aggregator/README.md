@@ -45,6 +45,9 @@ ETH_PRIVATE_KEY=0x... gpy-agg submit --epoch 2025_37
 - CHAIN_ID
 - MERKLE_PAYOUTS_ADDR
 - ETH_PRIVATE_KEY
-- S3_BUCKET, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, S3_REGION
+- EPOCH_BUCKET (overrides `storage.bucket` when set for S3 publishes)
+- AWS_REGION (overrides `storage.region` for S3 publishes)
+- AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY (AWS credentials used by the publisher; include AWS_SESSION_TOKEN for temporary creds)
 - AGG_POLICY_MIN_PAYOUT_WEI, AGG_POLICY_MAX_ZSCORE
+- S3_TEST_BUCKET, S3_TEST_REGION (optional; enable the ignored end-to-end S3 test)
 
