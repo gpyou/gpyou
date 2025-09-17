@@ -69,9 +69,10 @@ func New(log *slog.Logger, cfg config.Config, reg registry.Store, sch *scheduler
 	r.HandleFunc("/debug/pprof/symbol", pprof.Symbol)
 	r.HandleFunc("/debug/pprof/trace", pprof.Trace)
 
-	// v0 endpoints
-	r.Post("/v1/provider/heartbeat", s.providerHeartbeat)
-	r.Post("/v1/jobs/assign", s.jobsAssign)
+    // v0 endpoints
+    r.Post("/v1/provider/heartbeat", s.providerHeartbeat)
+    r.Get("/v1/providers", s.listProviders)
+    r.Post("/v1/jobs/assign", s.jobsAssign)
     r.Post("/v1/jobs/release", s.jobsRelease)
     // Pull fallback: providers may poll for assignments
     r.Post("/v1/jobs/claim", s.jobsClaim)
@@ -226,6 +227,74 @@ func (s *Server) providerHeartbeat(w http.ResponseWriter, r *http.Request) {
 	metrics.HeartbeatTotal.WithLabelValues("ok").Inc()
 	metrics.ProvidersGauge.Set(float64(s.reg.Size()))
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// listProviders returns a read-only snapshot suitable for dashboards.
+// It intentionally omits sensitive fields and normalizes structure.
+func (s *Server) listProviders(w http.ResponseWriter, r *http.Request) {
+    // Build rows from registry snapshot
+    snap := s.reg.Snapshot()
+    now := time.Now()
+    type gpu struct {
+        Name   string  `json:"name,omitempty"`
+        VRAMGB float64 `json:"vram_gb,omitempty"`
+    }
+    type row struct {
+        ProviderID      string   `json:"provider_id"`
+        ProviderURL     string   `json:"provider_url"`
+        Region          string   `json:"region"`
+        GPUs            []gpu    `json:"gpus"`
+        AvailableVRAMGB float64  `json:"available_vram_gb"`
+        RunningJobs     int      `json:"running_jobs"`
+        MaxConcurrency  int      `json:"max_concurrency"`
+        PerfNorm        float64  `json:"perf_norm"`
+        WarmModels      int      `json:"warm_models"`
+        Models          []string `json:"models"`
+        P95ms           float64  `json:"p95_ms,omitempty"`
+        Version         string   `json:"version,omitempty"`
+        LastHeartbeat   int64    `json:"last_heartbeat_unix"`
+        Status          string   `json:"status"` // healthy|degraded|offline
+    }
+    out := make([]row, 0, len(snap))
+    for _, p := range snap {
+        hb := p.HB
+        // Normalize legacy single gpu field
+        gpus := hb.GPUs
+        if len(gpus) == 0 && hb.GPU != nil {
+            gpus = []types.GPU{*hb.GPU}
+        }
+        // Health derived from heartbeat timestamp vs TTL
+        status := "healthy"
+        age := now.Sub(hb.Ts)
+        if age > s.cfg.HeartbeatTTL {
+            status = "offline"
+        } else if age > (s.cfg.HeartbeatTTL / 2) {
+            status = "degraded"
+        }
+        rr := row{
+            ProviderID:      hb.ProviderID,
+            ProviderURL:     hb.ProviderURL,
+            Region:          hb.Region,
+            AvailableVRAMGB: hb.AvailableVRAM,
+            RunningJobs:     hb.RunningJobs,
+            MaxConcurrency:  hb.MaxConcurrency,
+            PerfNorm:        hb.PerfNorm,
+            WarmModels:      len(hb.Cache.BaseModels),
+            Models:          hb.Models,
+            P95ms:           hb.P95ms,
+            Version:         hb.Version,
+            LastHeartbeat:   hb.Ts.Unix(),
+            Status:          status,
+        }
+        if len(gpus) > 0 {
+            rr.GPUs = make([]gpu, 0, len(gpus))
+            for _, g := range gpus {
+                rr.GPUs = append(rr.GPUs, gpu{Name: g.Name, VRAMGB: g.VRAMGB})
+            }
+        }
+        out = append(out, rr)
+    }
+    s.write(w, http.StatusOK, map[string]any{"providers": out})
 }
 
 // Back-compat with Gateway’s /v1/schedule/chat
