@@ -2,6 +2,8 @@
 # Generated files
 target/
 out/
+!out/MerklePayouts.sol/
+!out/MerklePayouts.sol/MerklePayouts.json
 lib/
 .env
 .env.example

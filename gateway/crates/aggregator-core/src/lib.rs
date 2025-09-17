@@ -79,17 +79,23 @@ pub struct BuildTotals { pub n_accounts: usize, pub gross_wei: String, pub quara
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Manifest {
-    pub epochId: String,
-    pub merkleRoot: String,
+    #[serde(rename = "epochId")]
+    pub epoch_id: String,
+    #[serde(rename = "merkleRoot")]
+    pub merkle_root: String,
     pub algo: String,
     pub leaf: String,
     pub from: String,
     pub to: String,
-    pub generatedAt: String,
-    pub generatorVersion: String,
+    #[serde(rename = "generatedAt")]
+    pub generated_at: String,
+    #[serde(rename = "generatorVersion")]
+    pub generator_version: String,
     pub counts: ManifestCounts,
-    pub totalsWei: ManifestTotals,
-    pub proofsBaseURI: String,
+    #[serde(rename = "totalsWei")]
+    pub totals_wei: ManifestTotals,
+    #[serde(rename = "proofsBaseURI")]
+    pub proofs_base_uri: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -99,8 +105,10 @@ pub struct ManifestTotals { pub gross: String, pub quarantined: String, pub net:
 
 #[derive(Debug, Clone, Serialize)]
 pub struct SummaryArtifact {
-    pub epochId: String,
-    pub merkleRoot: String,
+    #[serde(rename = "epochId")]
+    pub epoch_id: String,
+    #[serde(rename = "merkleRoot")]
+    pub merkle_root: String,
     pub submitter: String,
     pub sha256: std::collections::BTreeMap<String, String>,
     pub signature: String,
@@ -230,17 +238,17 @@ pub fn build_epoch(params: BuildParams<'_>) -> Result<BuildResult> {
 
     let generated_at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
     let manifest = Manifest {
-        epochId: params.epoch_id.to_string(),
-        merkleRoot: format!("0x{}", hex::encode(root)),
+        epoch_id: params.epoch_id.to_string(),
+        merkle_root: format!("0x{}", hex::encode(root)),
         algo: "keccak256-packed".into(),
         leaf: "account+uint256".into(),
         from: params.from.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
         to: params.to.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
-        generatedAt: generated_at,
-        generatorVersion: env!("CARGO_PKG_VERSION").to_string(),
+        generated_at,
+        generator_version: env!("CARGO_PKG_VERSION").to_string(),
         counts: ManifestCounts { accounts: totals.n_accounts, receipts: 0, quarantined: quarantine.len() },
-        totalsWei: ManifestTotals { gross: totals.gross_wei.clone(), quarantined: totals.quarantine_wei.clone(), net: totals.net_wei.clone() },
-        proofsBaseURI: "".into(),
+        totals_wei: ManifestTotals { gross: totals.gross_wei.clone(), quarantined: totals.quarantine_wei.clone(), net: totals.net_wei.clone() },
+        proofs_base_uri: "".into(),
     };
 
     Ok(BuildResult { epoch_id: params.epoch_id.to_string(), root: H256::from(root), leaves, proofs, totals, manifest, quarantine })

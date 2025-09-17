@@ -86,7 +86,7 @@ async fn main() -> Result<()> {
             let remote = publisher.publish_dir(&base, &format!("epochs/{}", epoch)).await?;
             let man_path = base.join("manifest.json");
             let mut manifest: core::Manifest = serde_json::from_slice(&std::fs::read(&man_path)?)?;
-            manifest.proofsBaseURI = format!("{}/proofs", remote.trim_end_matches('/'));
+            manifest.proofs_base_uri = format!("{}/proofs", remote.trim_end_matches('/'));
             core::storage::write_json_pretty(&man_path, &manifest)?;
             println!("published to {}", remote);
         }
@@ -115,11 +115,11 @@ async fn main() -> Result<()> {
             // pre-check token balance
             let token_addr = core::chain::get_token_address(&c).await?;
             let bal = core::chain::erc20_balance_of(client.clone(), token_addr, contract_addr).await?;
-            let net = core::parse_u256_dec(&man.totalsWei.net).unwrap_or(U256::zero());
+            let net = core::parse_u256_dec(&man.totals_wei.net).unwrap_or(U256::zero());
             if bal < net { eprintln!("warning: contract balance {} < net_wei {}", bal, net); }
 
             // submit
-            let base_uri = man.proofsBaseURI.trim_end_matches('/').trim_end_matches("proofs").trim_end_matches('/');
+            let base_uri = man.proofs_base_uri.trim_end_matches('/').trim_end_matches("proofs").trim_end_matches('/');
             let manifest_uri = format!("{}/manifest.json", base_uri);
             let tx_hash = core::chain::submit_root(&c, epoch.parse::<u64>()?, root32, &manifest_uri).await?;
             println!("submitRoot sent tx 0x{}", hex::encode(tx_hash.0));
@@ -149,7 +149,7 @@ async fn main() -> Result<()> {
             let remote = publisher.publish_dir(&base, &format!("epochs/{}", epoch)).await?;
             let man_path = base.join("manifest.json");
             let mut manifest: core::Manifest = serde_json::from_slice(&std::fs::read(&man_path)?)?;
-            manifest.proofsBaseURI = format!("{}/proofs", remote.trim_end_matches('/'));
+            manifest.proofs_base_uri = format!("{}/proofs", remote.trim_end_matches('/'));
             core::storage::write_json_pretty(&man_path, &manifest)?;
 
             // submit
@@ -160,12 +160,12 @@ async fn main() -> Result<()> {
             // pre-check
             let token_addr = core::chain::get_token_address(&c).await?;
             let bal = core::chain::erc20_balance_of(client.clone(), token_addr, contract_addr).await?;
-            let net = core::parse_u256_dec(&manifest.totalsWei.net).unwrap_or(U256::zero());
+            let net = core::parse_u256_dec(&manifest.totals_wei.net).unwrap_or(U256::zero());
             if bal < net { eprintln!("warning: contract balance {} < net_wei {}", bal, net); }
 
             let root_hex = std::fs::read_to_string(base.join("root.txt"))?;
             let mut root32 = [0u8; 32]; hex::decode_to_slice(root_hex.trim().trim_start_matches("0x"), &mut root32)?;
-            let base_uri = manifest.proofsBaseURI.trim_end_matches('/').trim_end_matches("proofs").trim_end_matches('/');
+            let base_uri = manifest.proofs_base_uri.trim_end_matches('/').trim_end_matches("proofs").trim_end_matches('/');
             let manifest_uri = format!("{}/manifest.json", base_uri);
             let tx_hash = core::chain::submit_root(&c, epoch.parse::<u64>()?, root32, &manifest_uri).await?;
             println!("submitted epoch {} tx=0x{}", epoch, hex::encode(tx_hash.0));

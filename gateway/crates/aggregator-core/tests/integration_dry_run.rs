@@ -20,7 +20,7 @@ fn dry_run_small_fixture() {
     let br = core::build_epoch(core::BuildParams { epoch_id: "e1", from, to, receipts, min_payout_wei: ethers_core::types::U256::from(0u64), max_zscore: None }).unwrap();
     // Two accounts after aggregation: 0x11... gets 1000+3000=4000; 0x22... gets 2000
     assert_eq!(br.leaves.len(), 2);
-    assert!(!br.manifest.merkleRoot.is_empty());
+    assert!(!br.manifest.merkle_root.is_empty());
 }
 
 #[tokio::test]
