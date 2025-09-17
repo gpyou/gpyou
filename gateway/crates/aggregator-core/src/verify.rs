@@ -57,24 +57,24 @@ fn eip712_digest(parts: &Eip712Parts<'_>) -> Result<H256> {
         ]
     });
     let domain = json!({ "name": "GPYou Receipts", "version": "1" });
-    let receiptId = uuid_to_bytes32(&parts.receipt_id);
-    let projectId = uuid_to_bytes32(&parts.project_id);
+    let receipt_id = uuid_to_bytes32(&parts.receipt_id);
+    let project_id = uuid_to_bytes32(&parts.project_id);
     let provider = [0u8; 20];
-    let modelHash = model_hash(parts.model_id);
+    let model_hash = model_hash(parts.model_id);
     let usage = U256::from(parts.total_tokens);
-    let startedAt = parts.started_at;
-    let finishedAt = parts.finished_at;
-    let bodyHash = parts.body_hash;
-    let epoch = (finishedAt as u64 / 604_800) as u32;
+    let started_at = parts.started_at;
+    let finished_at = parts.finished_at;
+    let body_hash = parts.body_hash;
+    let epoch = (finished_at / 604_800) as u32;
     let msg_json = json!({
-        "receiptId":  format!("0x{}", hex::encode(receiptId)),
-        "projectId":  format!("0x{}", hex::encode(projectId)),
+        "receiptId":  format!("0x{}", hex::encode(receipt_id)),
+        "projectId":  format!("0x{}", hex::encode(project_id)),
         "provider":   format!("0x{}", hex::encode(provider)),
-        "modelHash":  format!("0x{}", hex::encode(modelHash)),
+        "modelHash":  format!("0x{}", hex::encode(model_hash)),
         "usage":      usage.to_string(),
-        "startedAt":  startedAt,
-        "finishedAt": finishedAt,
-        "bodyHash":   format!("0x{}", hex::encode(bodyHash)),
+        "startedAt":  started_at,
+        "finishedAt": finished_at,
+        "bodyHash":   format!("0x{}", hex::encode(body_hash)),
         "epoch":      epoch,
         "kid":        parts.kid,
     });

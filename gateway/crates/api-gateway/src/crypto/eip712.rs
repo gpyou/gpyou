@@ -9,14 +9,20 @@ use serde::Serialize;
 // GPYReceipt typed-data fields (used to build a TypedData payload)
 #[derive(Debug, Clone, Serialize)]
 pub struct GPYReceiptFields<'a> {
-    pub receiptId: [u8; 32],
-    pub projectId: [u8; 32],
+    #[serde(rename = "receiptId")]
+    pub receipt_id: [u8; 32],
+    #[serde(rename = "projectId")]
+    pub project_id: [u8; 32],
     pub provider: [u8; 20],
-    pub modelHash: [u8; 32],
+    #[serde(rename = "modelHash")]
+    pub model_hash: [u8; 32],
     pub usage: U256,
-    pub startedAt: u64,
-    pub finishedAt: u64,
-    pub bodyHash: [u8; 32],
+    #[serde(rename = "startedAt")]
+    pub started_at: u64,
+    #[serde(rename = "finishedAt")]
+    pub finished_at: u64,
+    #[serde(rename = "bodyHash")]
+    pub body_hash: [u8; 32],
     pub epoch: u32,
     pub kid: u16,
     #[serde(skip_serializing)]
@@ -86,16 +92,28 @@ pub fn build_message(
     body_json_bytes: &[u8],
     kid: u16,
 ) -> GPYReceiptFields<'static> {
-    let receiptId = uuid_to_bytes32(&receipt_id);
-    let projectId = uuid_to_bytes32_from_project(&project_id);
+    let receipt_id_bytes = uuid_to_bytes32(&receipt_id);
+    let project_id_bytes = uuid_to_bytes32_from_project(&project_id);
     let provider = provider_addr.unwrap_or_else(zero_address);
-    let modelHash = model_hash(model_id);
+    let model_hash_bytes = model_hash(model_id);
     let usage = U256::from(usage_total_tokens);
-    let startedAt = started_at.timestamp() as u64;
-    let finishedAt = finished_at.timestamp() as u64;
-    let bodyHash = keccak32(body_json_bytes);
+    let started_at_secs = started_at.timestamp() as u64;
+    let finished_at_secs = finished_at.timestamp() as u64;
+    let body_hash_bytes = keccak32(body_json_bytes);
     let epoch = epoch_week(finished_at.timestamp());
-    GPYReceiptFields { receiptId, projectId, provider, modelHash, usage, startedAt, finishedAt, bodyHash, epoch, kid, _phantom: core::marker::PhantomData }
+    GPYReceiptFields {
+        receipt_id: receipt_id_bytes,
+        project_id: project_id_bytes,
+        provider,
+        model_hash: model_hash_bytes,
+        usage,
+        started_at: started_at_secs,
+        finished_at: finished_at_secs,
+        body_hash: body_hash_bytes,
+        epoch,
+        kid,
+        _phantom: core::marker::PhantomData,
+    }
 }
 
 pub fn build_message_from_parts(
@@ -109,21 +127,21 @@ pub fn build_message_from_parts(
     body_hash: [u8; 32],
     kid: u16,
 ) -> GPYReceiptFields<'static> {
-    let receiptId = uuid_to_bytes32(&receipt_id);
-    let projectId = uuid_to_bytes32_from_project(&project_id);
+    let receipt_id_bytes = uuid_to_bytes32(&receipt_id);
+    let project_id_bytes = uuid_to_bytes32_from_project(&project_id);
     let provider = provider_addr.unwrap_or_else(zero_address);
-    let modelHash = model_hash(model_id);
+    let model_hash_bytes = model_hash(model_id);
     let usage = U256::from(usage_total_tokens);
-    let epoch = (finished_at as u64 / 604_800) as u32;
+    let epoch = (finished_at / 604_800) as u32;
     GPYReceiptFields {
-        receiptId,
-        projectId,
+        receipt_id: receipt_id_bytes,
+        project_id: project_id_bytes,
         provider,
-        modelHash,
+        model_hash: model_hash_bytes,
         usage,
-        startedAt: started_at,
-        finishedAt: finished_at,
-        bodyHash: body_hash,
+        started_at,
+        finished_at,
+        body_hash,
         epoch,
         kid,
         _phantom: core::marker::PhantomData,
@@ -158,14 +176,14 @@ pub fn eip712_digest(msg: &GPYReceiptFields<'_>) -> Result<H256> {
 
     // Message as JSON values
     let message_json = json!({
-        "receiptId":  format!("0x{}", hex::encode(msg.receiptId)),
-        "projectId":  format!("0x{}", hex::encode(msg.projectId)),
+        "receiptId":  format!("0x{}", hex::encode(msg.receipt_id)),
+        "projectId":  format!("0x{}", hex::encode(msg.project_id)),
         "provider":   format!("0x{}", hex::encode(msg.provider)),
-        "modelHash":  format!("0x{}", hex::encode(msg.modelHash)),
+        "modelHash":  format!("0x{}", hex::encode(msg.model_hash)),
         "usage":      msg.usage.to_string(),
-        "startedAt":  msg.startedAt,
-        "finishedAt": msg.finishedAt,
-        "bodyHash":   format!("0x{}", hex::encode(msg.bodyHash)),
+        "startedAt":  msg.started_at,
+        "finishedAt": msg.finished_at,
+        "bodyHash":   format!("0x{}", hex::encode(msg.body_hash)),
         "epoch":      msg.epoch,
         "kid":        msg.kid,
     });
