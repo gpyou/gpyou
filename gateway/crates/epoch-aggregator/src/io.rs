@@ -1,5 +1,5 @@
-use anyhow::{Context, Result};
 use crate::merkle::LeafWithHash;
+use anyhow::{Context, Result};
 use serde::Serialize;
 use std::collections::BTreeMap;
 
@@ -20,7 +20,10 @@ pub struct EpochMeta {
 }
 
 #[derive(Serialize)]
-pub struct EpochWindow { pub start: i64, pub end: i64 }
+pub struct EpochWindow {
+    pub start: i64,
+    pub end: i64,
+}
 
 pub fn ensure_dir(path: &std::path::Path) -> Result<()> {
     std::fs::create_dir_all(path).with_context(|| format!("mkdir -p {}", path.display()))
@@ -28,7 +31,8 @@ pub fn ensure_dir(path: &std::path::Path) -> Result<()> {
 
 pub fn write_epoch_root(dir: &std::path::Path, root: &[u8; 32]) -> Result<()> {
     let p = dir.join("epoch.root");
-    std::fs::write(&p, format!("0x{}\n", hex::encode(root))).with_context(|| format!("write {}", p.display()))
+    std::fs::write(&p, format!("0x{}\n", hex::encode(root)))
+        .with_context(|| format!("write {}", p.display()))
 }
 
 pub fn write_leaves_jsonl(dir: &std::path::Path, leaves: &[LeafWithHash]) -> Result<()> {
@@ -49,19 +53,36 @@ pub fn write_epoch_json(dir: &std::path::Path, meta: &EpochMeta) -> Result<()> {
 }
 
 #[derive(Serialize)]
-pub struct ProofFile { pub leaf_hash: String, pub proof: Vec<String> }
+pub struct ProofFile {
+    pub leaf_hash: String,
+    pub proof: Vec<String>,
+}
 
-pub fn write_proof(dir: &std::path::Path, provider_hex: &str, proof: &[[u8; 32]], leaf_hash_hex: &str) -> Result<()> {
+pub fn write_proof(
+    dir: &std::path::Path,
+    provider_hex: &str,
+    proof: &[[u8; 32]],
+    leaf_hash_hex: &str,
+) -> Result<()> {
     let proofs_dir = dir.join("proofs");
     ensure_dir(&proofs_dir)?;
     let p = proofs_dir.join(format!("{}.json", provider_hex));
-    let pf = ProofFile { leaf_hash: leaf_hash_hex.to_string(), proof: proof.iter().map(|h| format!("0x{}", hex::encode(h))).collect() };
+    let pf = ProofFile {
+        leaf_hash: leaf_hash_hex.to_string(),
+        proof: proof
+            .iter()
+            .map(|h| format!("0x{}", hex::encode(h)))
+            .collect(),
+    };
     let s = serde_json::to_string_pretty(&pf)?;
     std::fs::write(&p, s).with_context(|| format!("write {}", p.display()))
 }
 
-#[derive(serde::Serialize)]
-pub struct InvalidReceipt { pub receipt_id: String, pub reason: String }
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct InvalidReceipt {
+    pub receipt_id: String,
+    pub reason: String,
+}
 
 pub fn write_quarantine(dir: &std::path::Path, invalid: &[InvalidReceipt]) -> Result<()> {
     let p = dir.join("epoch_invalid.json");
@@ -80,7 +101,10 @@ pub struct MerkleFile {
 }
 
 #[derive(serde::Serialize)]
-pub struct LeafEntry { pub provider: String, pub leaf_hash: String }
+pub struct LeafEntry {
+    pub provider: String,
+    pub leaf_hash: String,
+}
 
 pub fn write_acceptance_merkle(
     out_dir: &std::path::Path,
@@ -93,7 +117,13 @@ pub fn write_acceptance_merkle(
     let mf = MerkleFile {
         epoch,
         root: root_hex.to_string(),
-        leaves: leaves.iter().map(|l| LeafEntry { provider: l.provider.clone(), leaf_hash: l.leaf_hash.clone() }).collect(),
+        leaves: leaves
+            .iter()
+            .map(|l| LeafEntry {
+                provider: l.provider.clone(),
+                leaf_hash: l.leaf_hash.clone(),
+            })
+            .collect(),
         proofs: proofs.clone(),
     };
     let path = out_dir.join(format!("merkle-{}.json", epoch));
@@ -111,5 +141,6 @@ pub fn write_acceptance_epoch(out_dir: &std::path::Path, meta: &EpochMeta) -> Re
 pub fn write_acceptance_root(out_dir: &std::path::Path, epoch: u64, root_hex: &str) -> Result<()> {
     ensure_dir(out_dir)?;
     let path = out_dir.join(format!("root-{}.txt", epoch));
-    std::fs::write(&path, format!("{}\n", root_hex)).with_context(|| format!("write {}", path.display()))
+    std::fs::write(&path, format!("{}\n", root_hex))
+        .with_context(|| format!("write {}", path.display()))
 }

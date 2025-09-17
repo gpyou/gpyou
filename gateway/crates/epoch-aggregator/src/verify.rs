@@ -1,9 +1,9 @@
-use anyhow::{Context, Result};
-use ethers_core::types::{H256, U256, Signature};
+use anyhow::Result;
+use base64::Engine as _;
 use ethers_core::types::transaction::eip712::Eip712;
+use ethers_core::types::{Signature, H256, U256};
 use ethers_core::utils::keccak256;
 use ring::hmac;
-use base64::Engine as _;
 use serde::Deserialize;
 
 #[derive(Clone, Debug, Default)]
@@ -12,9 +12,17 @@ pub struct SignerRegistry {
 }
 
 #[derive(Deserialize)]
-struct RegistryDoc { version: u32, signers: Vec<RegSigner> }
+struct RegistryDoc {
+    #[allow(dead_code)]
+    version: u32,
+    signers: Vec<RegSigner>,
+}
 #[derive(Deserialize)]
-struct RegSigner { kid: u16, address: String, status: String }
+struct RegSigner {
+    kid: u16,
+    address: String,
+    status: String,
+}
 
 impl SignerRegistry {
     pub async fn fetch(url: &str) -> Result<Self> {
@@ -28,7 +36,9 @@ impl SignerRegistry {
         Ok(Self { active })
     }
 
-    pub fn get(&self, kid: u16) -> Option<&ethers_core::types::Address> { self.active.get(&kid) }
+    pub fn get(&self, kid: u16) -> Option<&ethers_core::types::Address> {
+        self.active.get(&kid)
+    }
 }
 
 pub struct Eip712Parts<'a> {
@@ -48,7 +58,9 @@ fn uuid_to_bytes32(u: &uuid::Uuid) -> [u8; 32] {
     out
 }
 
-fn model_hash(model_id: &str) -> [u8; 32] { keccak256(model_id.as_bytes()) }
+fn model_hash(model_id: &str) -> [u8; 32] {
+    keccak256(model_id.as_bytes())
+}
 
 fn eip712_digest(parts: &Eip712Parts<'_>) -> Result<H256> {
     use serde_json::json;
@@ -99,9 +111,11 @@ fn eip712_digest(parts: &Eip712Parts<'_>) -> Result<H256> {
         "primaryType": "GPYReceipt",
         "message": msg_json,
     });
-    let td: ethers_core::types::transaction::eip712::TypedData = serde_json::from_value(td_val)
-        .map_err(|e| anyhow::anyhow!("typed data build: {e}"))?;
-    let digest_bytes = td.encode_eip712().map_err(|e| anyhow::anyhow!("typed data digest: {e}"))?;
+    let td: ethers_core::types::transaction::eip712::TypedData =
+        serde_json::from_value(td_val).map_err(|e| anyhow::anyhow!("typed data build: {e}"))?;
+    let digest_bytes = td
+        .encode_eip712()
+        .map_err(|e| anyhow::anyhow!("typed data digest: {e}"))?;
     Ok(H256::from(digest_bytes))
 }
 
@@ -115,8 +129,11 @@ pub fn verify_hmac(body_sha256: &[u8], sig_mac_b64: &str, key_bytes: &[u8]) -> V
     match base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(sig_mac_b64) {
         Ok(mac) => {
             let tag = hmac::sign(&key, body_sha256);
-            if tag.as_ref() == mac.as_slice() { VerifyResult::Valid }
-            else { VerifyResult::Invalid("hmac mismatch".to_string()) }
+            if tag.as_ref() == mac.as_slice() {
+                VerifyResult::Valid
+            } else {
+                VerifyResult::Invalid("hmac mismatch".to_string())
+            }
         }
         Err(e) => VerifyResult::Invalid(format!("invalid base64: {e}")),
     }
@@ -127,7 +144,9 @@ pub fn verify_eip712(
     sig_bytes: &[u8],
     expected_addr: &ethers_core::types::Address,
 ) -> VerifyResult {
-    if sig_bytes.len() != 65 { return VerifyResult::Invalid("bad sig length".into()); }
+    if sig_bytes.len() != 65 {
+        return VerifyResult::Invalid("bad sig length".into());
+    }
     let mut r32 = [0u8; 32];
     let mut s32 = [0u8; 32];
     r32.copy_from_slice(&sig_bytes[0..32]);
@@ -136,11 +155,21 @@ pub fn verify_eip712(
     let r_u = U256::from_big_endian(&r32);
     let s_u = U256::from_big_endian(&s32);
     let signature = Signature { r: r_u, s: s_u, v };
-    let digest = match eip712_digest(parts) { Ok(d) => d, Err(e) => return VerifyResult::Invalid(format!("digest error: {e}")) };
+    let digest = match eip712_digest(parts) {
+        Ok(d) => d,
+        Err(e) => return VerifyResult::Invalid(format!("digest error: {e}")),
+    };
     match signature.recover(digest) {
         Ok(addr) => {
-            if &addr == expected_addr { VerifyResult::Valid }
-            else { VerifyResult::Invalid(format!("recovered {} != expected {}", hex::encode(addr.0), hex::encode(expected_addr.0))) }
+            if &addr == expected_addr {
+                VerifyResult::Valid
+            } else {
+                VerifyResult::Invalid(format!(
+                    "recovered {} != expected {}",
+                    hex::encode(addr.0),
+                    hex::encode(expected_addr.0)
+                ))
+            }
         }
         Err(e) => VerifyResult::Invalid(format!("recover error: {e}")),
     }
