@@ -24,6 +24,13 @@ GO_PORT=9090 GO_REGION=global go run ./cmd/relay
 - Pull fallback: `/v1/jobs/claim` lets providers poll for assignments if WS is unavailable (e.g., NAT/firewall). When WS is connected, Relay pushes assignments immediately; otherwise, providers should poll this endpoint.
 - Regional sharding: run separate relay groups per region by setting different `REDIS_PREFIX` (and optionally different Redis clusters) and configuring providers to heartbeat with their region. The scheduler already weights/filters by region.
 
+Endpoints
+
+- `POST /v1/provider/heartbeat` — provider heartbeats (see types in `internal/types/types.go`).
+- `GET  /v1/providers` — read-only snapshot of the current registry for dashboards (provider_id, region, GPUs, warm models, status, p95, etc.). Supports `?region=<id>` (case-insensitive), `?offset=<n>` and `?limit=<n>` (1–500).
+- `POST /v1/jobs/assign` — new schedule surface mapping to scheduler AssignCompat.
+- `POST /v1/jobs/release` — finish/telemetry for decisions (also `POST /v1/decisions/{id}/finish`).
+
 Environment vars:
 
 ```bash

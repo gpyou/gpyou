@@ -69,6 +69,7 @@ pub async fn verify_api_key(db: &Db, cache: &RedisPool, presented: &str) -> Resu
         // Disabled keys are rejected
         let disabled_at: Option<chrono::DateTime<chrono::Utc>> = row.get("disabled_at");
         if disabled_at.is_some() { return Ok(None); }
+
         let id: Uuid = row.get("id");
         let project_id: Uuid = row.get("project_id");
         let hash_bytes: Vec<u8> = row.get("hash");
