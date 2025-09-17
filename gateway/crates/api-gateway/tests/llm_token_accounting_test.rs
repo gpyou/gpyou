@@ -76,7 +76,7 @@ async fn token_accounting_records_completion_tokens() {
         model: "testmodel".into(), messages: vec![Message{ role:"user".into(), content:"hi".into() }],
         stream: false, temperature: None, max_tokens: None, top_p: None, gpu_count: None,
     };
-    let principal = api_gateway::auth::ApiPrincipal { project_id, api_key_id, prefix: "test".into() };
+    let principal = api_gateway::auth::ApiPrincipal { project_id, api_key_id, rl_refill: 1, rl_burst: 10, prefix: "test".into() };
     let headers = axum::http::HeaderMap::new();
     let resp = chat::chat_completions(axum::extract::State(state), api_gateway::auth::ApiAuth(principal), headers, axum::Json(payload)).await.unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
