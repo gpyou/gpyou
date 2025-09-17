@@ -84,10 +84,7 @@ func New(log *slog.Logger, cfg config.Config, reg registry.Store, sch *scheduler
 
     // v0 endpoints
     r.Post("/v1/provider/heartbeat", s.providerHeartbeat)
-<<<<<<< HEAD
-=======
     r.Get("/v1/provider/ws", s.providerWS)
->>>>>>> origin/main
     r.Get("/v1/providers", s.listProviders)
     r.Post("/v1/jobs/assign", s.jobsAssign)
     r.Post("/v1/jobs/release", s.jobsRelease)
@@ -246,18 +243,6 @@ func (s *Server) providerHeartbeat(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-<<<<<<< HEAD
-// listProviders returns a read-only snapshot suitable for dashboards.
-// It intentionally omits sensitive fields and normalizes structure.
-func (s *Server) listProviders(w http.ResponseWriter, r *http.Request) {
-    // Build rows from registry snapshot
-    snap := s.reg.Snapshot()
-    now := time.Now()
-    type gpu struct {
-        Name   string  `json:"name,omitempty"`
-        VRAMGB float64 `json:"vram_gb,omitempty"`
-    }
-=======
 // ——— Provider WebSocket (agent NAT path) ———
 
 type wsClient struct {
@@ -374,7 +359,6 @@ func (s *Server) listProviders(w http.ResponseWriter, r *http.Request) {
     now := time.Now()
 
     type gpu struct { Name string `json:"name,omitempty"`; VRAMGB float64 `json:"vram_gb,omitempty"` }
->>>>>>> origin/main
     type row struct {
         ProviderID      string   `json:"provider_id"`
         ProviderURL     string   `json:"provider_url"`
@@ -389,50 +373,6 @@ func (s *Server) listProviders(w http.ResponseWriter, r *http.Request) {
         P95ms           float64  `json:"p95_ms,omitempty"`
         Version         string   `json:"version,omitempty"`
         LastHeartbeat   int64    `json:"last_heartbeat_unix"`
-<<<<<<< HEAD
-        Status          string   `json:"status"` // healthy|degraded|offline
-    }
-    out := make([]row, 0, len(snap))
-    for _, p := range snap {
-        hb := p.HB
-        // Normalize legacy single gpu field
-        gpus := hb.GPUs
-        if len(gpus) == 0 && hb.GPU != nil {
-            gpus = []types.GPU{*hb.GPU}
-        }
-        // Health derived from heartbeat timestamp vs TTL
-        status := "healthy"
-        age := now.Sub(hb.Ts)
-        if age > s.cfg.HeartbeatTTL {
-            status = "offline"
-        } else if age > (s.cfg.HeartbeatTTL / 2) {
-            status = "degraded"
-        }
-        rr := row{
-            ProviderID:      hb.ProviderID,
-            ProviderURL:     hb.ProviderURL,
-            Region:          hb.Region,
-            AvailableVRAMGB: hb.AvailableVRAM,
-            RunningJobs:     hb.RunningJobs,
-            MaxConcurrency:  hb.MaxConcurrency,
-            PerfNorm:        hb.PerfNorm,
-            WarmModels:      len(hb.Cache.BaseModels),
-            Models:          hb.Models,
-            P95ms:           hb.P95ms,
-            Version:         hb.Version,
-            LastHeartbeat:   hb.Ts.Unix(),
-            Status:          status,
-        }
-        if len(gpus) > 0 {
-            rr.GPUs = make([]gpu, 0, len(gpus))
-            for _, g := range gpus {
-                rr.GPUs = append(rr.GPUs, gpu{Name: g.Name, VRAMGB: g.VRAMGB})
-            }
-        }
-        out = append(out, rr)
-    }
-    s.write(w, http.StatusOK, map[string]any{"providers": out})
-=======
         Status          string   `json:"status"`
     }
 
@@ -490,7 +430,6 @@ func (s *Server) listProviders(w http.ResponseWriter, r *http.Request) {
     }
     if offset+limit < total { resp["next_offset"] = offset + limit }
     s.write(w, http.StatusOK, resp)
->>>>>>> origin/main
 }
 
 // Back-compat with Gateway’s /v1/schedule/chat
