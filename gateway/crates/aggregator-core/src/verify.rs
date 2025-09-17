@@ -1,4 +1,4 @@
-use anyhow::{Context, Result};
+use anyhow::Result;
 use ethers_core::types::{H256, U256, Signature};
 use ethers_core::types::transaction::eip712::Eip712;
 use ethers_core::utils::keccak256;
@@ -10,7 +10,7 @@ use serde::Deserialize;
 pub struct SignerRegistry { pub active: std::collections::HashMap<u16, ethers_core::types::Address> }
 
 #[derive(Deserialize)]
-struct RegistryDoc { version: u32, signers: Vec<RegSigner> }
+struct RegistryDoc { #[allow(dead_code)] version: u32, signers: Vec<RegSigner> }
 #[derive(Deserialize)]
 struct RegSigner { kid: u16, address: String, status: String }
 

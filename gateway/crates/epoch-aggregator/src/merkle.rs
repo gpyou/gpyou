@@ -1,5 +1,4 @@
-use anyhow::Result;
-use ethers_core::utils::keccak256;
+use ethers_core::{types::U256, utils::keccak256};
 use rust_decimal::Decimal;
 
 #[derive(Clone, Debug)]
@@ -9,7 +8,7 @@ pub struct LeafNoHash {
     pub usd_total: Decimal,
     pub rho_usd_per_gpy: Decimal,
     pub payout_share: Decimal,
-    pub gpy: Decimal,
+    pub gpy: U256,
     pub receipt_count: u64,
 }
 
@@ -25,7 +24,9 @@ pub struct LeafWithHash {
     pub leaf_hash: String,
 }
 
-fn to_decimal_str(d: &Decimal) -> String { d.normalize().to_string() }
+fn to_decimal_str(d: &Decimal) -> String {
+    d.normalize().to_string()
+}
 
 pub fn canonical_json_without_hash(leaf: &LeafNoHash) -> String {
     // Fixed field order, numbers stringified as decimals
@@ -39,13 +40,15 @@ pub fn canonical_json_without_hash(leaf: &LeafNoHash) -> String {
         to_decimal_str(&leaf.usd_total),
         to_decimal_str(&leaf.rho_usd_per_gpy),
         to_decimal_str(&leaf.payout_share),
-        to_decimal_str(&leaf.gpy),
+        leaf.gpy.to_string(),
         leaf.receipt_count
     );
     s
 }
 
-pub fn compute_leaf_hash(json_without_hash: &str) -> [u8; 32] { keccak256(json_without_hash.as_bytes()) }
+pub fn compute_leaf_hash(json_without_hash: &str) -> [u8; 32] {
+    keccak256(json_without_hash.as_bytes())
+}
 
 pub fn attach_hash(leaf: LeafNoHash) -> LeafWithHash {
     let cj = canonical_json_without_hash(&leaf);
@@ -56,14 +59,16 @@ pub fn attach_hash(leaf: LeafNoHash) -> LeafWithHash {
         usd_total: to_decimal_str(&leaf.usd_total),
         rho_usd_per_gpy: to_decimal_str(&leaf.rho_usd_per_gpy),
         payout_share: to_decimal_str(&leaf.payout_share),
-        gpy: to_decimal_str(&leaf.gpy),
+        gpy: leaf.gpy.to_string(),
         receipt_count: leaf.receipt_count,
         leaf_hash: format!("0x{}", hex::encode(h)),
     }
 }
 
 pub fn build_merkle(leaves: &[[u8; 32]]) -> [u8; 32] {
-    if leaves.is_empty() { return [0u8; 32]; }
+    if leaves.is_empty() {
+        return [0u8; 32];
+    }
     let mut level: Vec<[u8; 32]> = leaves.to_vec();
     while level.len() > 1 {
         let mut next: Vec<[u8; 32]> = Vec::with_capacity((level.len() + 1) / 2);
@@ -87,13 +92,17 @@ pub fn build_merkle(leaves: &[[u8; 32]]) -> [u8; 32] {
 pub fn build_proof(leaves: &[[u8; 32]], index: usize) -> Vec<[u8; 32]> {
     // Standard binary Merkle proof (sibling per level)
     let mut proof = Vec::new();
-    if leaves.is_empty() || index >= leaves.len() { return proof; }
+    if leaves.is_empty() || index >= leaves.len() {
+        return proof;
+    }
     let mut idx = index;
     let mut level: Vec<[u8; 32]> = leaves.to_vec();
     while level.len() > 1 {
         let is_right = idx % 2 == 1;
         let sib_idx = if is_right { idx - 1 } else { idx + 1 };
-        if sib_idx < level.len() { proof.push(level[sib_idx]); }
+        if sib_idx < level.len() {
+            proof.push(level[sib_idx]);
+        }
         // ascend
         let mut next = Vec::with_capacity((level.len() + 1) / 2);
         for pair in level.chunks(2) {
@@ -102,7 +111,9 @@ pub fn build_proof(leaves: &[[u8; 32]], index: usize) -> Vec<[u8; 32]> {
                 data.extend_from_slice(&pair[0]);
                 data.extend_from_slice(&pair[1]);
                 keccak256(&data)
-            } else { pair[0] };
+            } else {
+                pair[0]
+            };
             next.push(node);
         }
         level = next;
@@ -128,4 +139,3 @@ mod tests {
         assert_eq!(root, expected);
     }
 }
-

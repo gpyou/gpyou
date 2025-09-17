@@ -1,6 +1,6 @@
 use anyhow::{Context, Result};
 use futures::Stream;
-use sqlx::{Row, PgPool};
+use sqlx::{PgPool, Row};
 use tokio_stream::StreamExt;
 use uuid::Uuid;
 
@@ -17,13 +17,14 @@ pub struct ReceiptRow {
     pub output_tokens: i32,
     pub price_usd: Option<String>,
     pub eip712_kid: Option<i16>,
-    pub eip712_sig: Option<Vec<u8>>, // 65 bytes
+    pub eip712_sig: Option<Vec<u8>>,     // 65 bytes
     pub body_keccak256: Option<Vec<u8>>, // 32 bytes
     pub body_sha256: Vec<u8>,
     pub sig_kid: String,
     pub sig_mac_b64: String,
 }
 
+#[derive(Clone, Debug)]
 pub struct Window {
     pub start: chrono::DateTime<chrono::Utc>,
     pub end: chrono::DateTime<chrono::Utc>,
@@ -50,28 +51,26 @@ pub async fn stream_receipts<'a>(
     .bind(window.end)
     .fetch(pool)
     .map(|row_res| {
-        row_res
-            .map_err(|e| anyhow::anyhow!(e))
-            .and_then(|r| {
-                Ok(ReceiptRow {
-                    id: r.get("id"),
-                    project_id: r.get("project_id"),
-                    model_id: r.get("model_id"),
-                    started_at: r.get("started_at"),
-                    ended_at: r.get("ended_at"),
-                    latency_ms: r.get("latency_ms"),
-                    status_code: r.get("status_code"),
-                    prompt_tokens: r.get("prompt_tokens"),
-                    output_tokens: r.get("output_tokens"),
-                    price_usd: r.try_get::<Option<String>, _>("price_usd").ok().flatten(),
-                    eip712_kid: r.try_get("eip712_kid").ok(),
-                    eip712_sig: r.try_get("eip712_sig").ok(),
-                    body_keccak256: r.try_get("body_keccak256").ok(),
-                    body_sha256: r.get("body_sha256"),
-                    sig_kid: r.get("sig_kid"),
-                    sig_mac_b64: r.get("sig_mac_b64"),
-                })
+        row_res.map_err(|e| anyhow::anyhow!(e)).and_then(|r| {
+            Ok(ReceiptRow {
+                id: r.get("id"),
+                project_id: r.get("project_id"),
+                model_id: r.get("model_id"),
+                started_at: r.get("started_at"),
+                ended_at: r.get("ended_at"),
+                latency_ms: r.get("latency_ms"),
+                status_code: r.get("status_code"),
+                prompt_tokens: r.get("prompt_tokens"),
+                output_tokens: r.get("output_tokens"),
+                price_usd: r.try_get::<Option<String>, _>("price_usd").ok().flatten(),
+                eip712_kid: r.try_get("eip712_kid").ok(),
+                eip712_sig: r.try_get("eip712_sig").ok(),
+                body_keccak256: r.try_get("body_keccak256").ok(),
+                body_sha256: r.get("body_sha256"),
+                sig_kid: r.get("sig_kid"),
+                sig_mac_b64: r.get("sig_mac_b64"),
             })
+        })
     });
     Ok(s)
 }
