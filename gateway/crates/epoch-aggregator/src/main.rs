@@ -126,27 +126,15 @@ async fn main() -> Result<()> {
         .unwrap_or_else(|| "http://127.0.0.1:8080/.well-known/gpy-signers.json".to_string());
     let signer_reg = verify::SignerRegistry::fetch(&reg_url).await.unwrap_or_default();
 
-<<<<<<< HEAD
-    // Optionally connect to DB
-=======
     // Optionally query DB
->>>>>>> feat/agent-ws-channel
     let mut per_provider: BTreeMap<String, qos::ProviderStats> = BTreeMap::new();
     let mut total_receipts: u64 = 0;
     let mut invalid: Vec<io::InvalidReceipt> = Vec::new();
     if !args.no_db {
-<<<<<<< HEAD
-        match std::env::var("DATABASE_URL") {
-            Ok(db_url) => {
-                let pool_opt = match db::connect(&db_url).await { Ok(p) => Some(p), Err(e) => { eprintln!("db connect failed: {e}; continuing dry-run with 0 receipts"); None } };
-                if let Some(pool) = pool_opt {
-                    // Load HMAC keys into a map kid->raw key
-=======
         if let Ok(db_url) = std::env::var("DATABASE_URL") {
             match db::connect(&db_url).await {
                 Ok(pool) => {
-                    // HMAC keys
->>>>>>> feat/agent-ws-channel
+                    // Load HMAC keys into a map kid->raw key
                     let mut hmac_keys: HashMap<String, Vec<u8>> = HashMap::new();
                     let rows = sqlx::query("SELECT kid, key_b64 FROM hmac_keys WHERE disabled_at IS NULL")
                         .fetch_all(&pool).await.unwrap_or_default();
@@ -155,10 +143,7 @@ async fn main() -> Result<()> {
                         let kb64: String = r.get("key_b64");
                         if let Ok(raw) = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(kb64) { hmac_keys.insert(kid, raw); }
                     }
-<<<<<<< HEAD
-=======
-                    // stream
->>>>>>> feat/agent-ws-channel
+                    // Stream receipts
                     let mut stream = db::stream_receipts(&pool, &window).await?;
                     while let Some(item) = stream.next().await {
                         let r = match item { Ok(v) => v, Err(e) => { eprintln!("db stream err: {e}"); break; } };
@@ -179,13 +164,7 @@ async fn main() -> Result<()> {
                                 };
                                 if let Some(exp) = signer_reg.get(kid as u16) {
                                     match verify::verify_eip712(&parts, sig, exp) { verify::VerifyResult::Valid => {}, verify::VerifyResult::Invalid(reason) => { is_valid = false; invalid.push(io::InvalidReceipt { receipt_id: r.id.to_string(), reason: format!("eip712: {reason}") }); } }
-<<<<<<< HEAD
-                                } else {
-                                    is_valid = false; invalid.push(io::InvalidReceipt { receipt_id: r.id.to_string(), reason: format!("eip712: unknown kid {}", kid) });
-                                }
-=======
                                 } else { is_valid = false; invalid.push(io::InvalidReceipt { receipt_id: r.id.to_string(), reason: format!("eip712: unknown kid {}", kid) }); }
->>>>>>> feat/agent-ws-channel
                             } else { is_valid = false; invalid.push(io::InvalidReceipt { receipt_id: r.id.to_string(), reason: "eip712: bad body_keccak256".into() }); }
                         } else {
                             if let Some(key) = hmac_keys.get(&r.sig_kid) {
@@ -201,11 +180,11 @@ async fn main() -> Result<()> {
                         entry.latencies_ms.push(r.latency_ms);
                         if let Some(us) = r.price_usd.as_deref().and_then(|s| Decimal::from_str_exact(s).ok()) { entry.usd_total += us; }
                     }
-                } else {
-                    eprintln!("db not available; continuing with 0 receipts");
                 }
+                Err(e) => { eprintln!("db connect failed: {e}; continuing dry-run with 0 receipts"); }
             }
-            Err(_) => { eprintln!("DATABASE_URL not set; continuing dry-run with 0 receipts"); }
+        } else {
+            eprintln!("DATABASE_URL not set; continuing dry-run with 0 receipts");
         }
     }
 
