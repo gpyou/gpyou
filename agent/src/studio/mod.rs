@@ -11,7 +11,7 @@ use sha2::{Digest, Sha256};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 use tokio::time::sleep;
-use tracing::{debug, info, warn};
+use tracing::{debug, warn};
 use uuid::Uuid;
 
 #[derive(Debug, Deserialize)]
@@ -820,11 +820,11 @@ if __name__ == '__main__':
         .arg(out_path.to_string_lossy().to_string())
         .arg(spec.width.to_string())
         .arg(spec.height.to_string())
-        .output()
+        .status()
         .await;
 
     let bytes: Vec<u8> = match child_res {
-        Ok(out) if out.status.success() => match tokio::fs::read(&out_path).await {
+        Ok(status) if status.success() => match tokio::fs::read(&out_path).await {
             Ok(b) => b,
             Err(_) => Vec::new(),
         },
