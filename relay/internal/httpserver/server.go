@@ -243,7 +243,6 @@ func (s *Server) providerHeartbeat(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-<<<<<<< HEAD
 // ——— Provider WebSocket (agent NAT path) ———
 
 type wsClient struct {
@@ -333,17 +332,33 @@ func (s *Server) pushQueuedAssignments(providerID string) {
     if len(items) == 0 { return }
     // Send in a single envelope
     _ = cli.conn.WriteJSON(types.WSRelayMsg{Type: "assign", Assignments: items})
-=======
-// listProviders returns a read-only snapshot suitable for dashboards.
-// It intentionally omits sensitive fields and normalizes structure.
+}
+
+// listProviders returns a read-only snapshot suitable for dashboards with optional filters and pagination.
+// Query params:
+//   - region: string (case-insensitive)
+//   - offset: int >= 0 (default 0)
+//   - limit:  int [1,500] (default 100)
 func (s *Server) listProviders(w http.ResponseWriter, r *http.Request) {
-    // Build rows from registry snapshot
+    q := r.URL.Query()
+    region := strings.TrimSpace(q.Get("region"))
+    offset := 0
+    limit := 100
+    if v := strings.TrimSpace(q.Get("offset")); v != "" {
+        if n, err := strconv.Atoi(v); err == nil && n >= 0 { offset = n }
+    }
+    if v := strings.TrimSpace(q.Get("limit")); v != "" {
+        if n, err := strconv.Atoi(v); err == nil {
+            if n < 1 { n = 1 }
+            if n > 500 { n = 500 }
+            limit = n
+        }
+    }
+
     snap := s.reg.Snapshot()
     now := time.Now()
-    type gpu struct {
-        Name   string  `json:"name,omitempty"`
-        VRAMGB float64 `json:"vram_gb,omitempty"`
-    }
+
+    type gpu struct { Name string `json:"name,omitempty"`; VRAMGB float64 `json:"vram_gb,omitempty"` }
     type row struct {
         ProviderID      string   `json:"provider_id"`
         ProviderURL     string   `json:"provider_url"`
@@ -358,49 +373,63 @@ func (s *Server) listProviders(w http.ResponseWriter, r *http.Request) {
         P95ms           float64  `json:"p95_ms,omitempty"`
         Version         string   `json:"version,omitempty"`
         LastHeartbeat   int64    `json:"last_heartbeat_unix"`
-        Status          string   `json:"status"` // healthy|degraded|offline
+        Status          string   `json:"status"`
     }
-    out := make([]row, 0, len(snap))
+
+    // Collect and filter
+    type item struct { HB types.Heartbeat }
+    items := make([]item, 0, len(snap))
     for _, p := range snap {
         hb := p.HB
-        // Normalize legacy single gpu field
+        if region != "" && hb.Region != "" && !strings.EqualFold(region, hb.Region) { continue }
+        items = append(items, item{HB: hb})
+    }
+    // Sort by most recent heartbeat
+    sort.Slice(items, func(i, j int) bool { return items[i].HB.Ts.After(items[j].HB.Ts) })
+
+    total := len(items)
+    if offset > total { offset = total }
+    end := offset + limit
+    if end > total { end = total }
+
+    out := make([]row, 0, end-offset)
+    for _, it := range items[offset:end] {
+        hb := it.HB
         gpus := hb.GPUs
-        if len(gpus) == 0 && hb.GPU != nil {
-            gpus = []types.GPU{*hb.GPU}
-        }
-        // Health derived from heartbeat timestamp vs TTL
+        if len(gpus) == 0 && hb.GPU != nil { gpus = []types.GPU{*hb.GPU} }
         status := "healthy"
         age := now.Sub(hb.Ts)
-        if age > s.cfg.HeartbeatTTL {
-            status = "offline"
-        } else if age > (s.cfg.HeartbeatTTL / 2) {
-            status = "degraded"
-        }
+        if age > s.cfg.HeartbeatTTL { status = "offline" } else if age > (s.cfg.HeartbeatTTL/2) { status = "degraded" }
         rr := row{
-            ProviderID:      hb.ProviderID,
-            ProviderURL:     hb.ProviderURL,
-            Region:          hb.Region,
+            ProviderID: hb.ProviderID,
+            ProviderURL: hb.ProviderURL,
+            Region: hb.Region,
             AvailableVRAMGB: hb.AvailableVRAM,
-            RunningJobs:     hb.RunningJobs,
-            MaxConcurrency:  hb.MaxConcurrency,
-            PerfNorm:        hb.PerfNorm,
-            WarmModels:      len(hb.Cache.BaseModels),
-            Models:          hb.Models,
-            P95ms:           hb.P95ms,
-            Version:         hb.Version,
-            LastHeartbeat:   hb.Ts.Unix(),
-            Status:          status,
+            RunningJobs: hb.RunningJobs,
+            MaxConcurrency: hb.MaxConcurrency,
+            PerfNorm: hb.PerfNorm,
+            WarmModels: len(hb.Cache.BaseModels),
+            Models: hb.Models,
+            P95ms: hb.P95ms,
+            Version: hb.Version,
+            LastHeartbeat: hb.Ts.Unix(),
+            Status: status,
         }
         if len(gpus) > 0 {
             rr.GPUs = make([]gpu, 0, len(gpus))
-            for _, g := range gpus {
-                rr.GPUs = append(rr.GPUs, gpu{Name: g.Name, VRAMGB: g.VRAMGB})
-            }
+            for _, g := range gpus { rr.GPUs = append(rr.GPUs, gpu{Name: g.Name, VRAMGB: g.VRAMGB}) }
         }
         out = append(out, rr)
     }
-    s.write(w, http.StatusOK, map[string]any{"providers": out})
->>>>>>> feat/security-hardening
+
+    resp := map[string]any{
+        "providers": out,
+        "total": total,
+        "offset": offset,
+        "limit": limit,
+    }
+    if offset+limit < total { resp["next_offset"] = offset + limit }
+    s.write(w, http.StatusOK, resp)
 }
 
 // Back-compat with Gateway’s /v1/schedule/chat
