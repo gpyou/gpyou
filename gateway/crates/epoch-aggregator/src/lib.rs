@@ -3,6 +3,7 @@
 pub mod db;
 pub mod io;
 pub mod merkle;
+pub mod providers;
 pub mod qos;
 pub mod verify;
 
@@ -19,10 +20,10 @@ use rust_decimal::{Decimal, RoundingStrategy};
 use sha2::{Digest, Sha256};
 use sqlx::Row;
 use std::collections::{BTreeMap, HashMap};
-use std::convert::TryFrom;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use thiserror::Error;
 use tokio_stream::StreamExt as _;
 
 #[derive(Parser, Debug, Clone)]
@@ -176,10 +177,53 @@ fn epoch_bounds(epoch: u64) -> (i64, i64) {
     (start, end)
 }
 
-fn hex20_from_model(model_id: &str) -> String {
-    let k = ethers_core::utils::keccak256(model_id.as_bytes());
-    let addr = &k[12..32];
-    format!("0x{}", hex::encode(addr))
+fn provider_hex(addr: &Address) -> String {
+    format!("{:#x}", addr)
+}
+
+#[derive(Debug, Error)]
+enum ProviderResolutionError {
+    #[error("missing provider mapping")]
+    MissingMapping,
+    #[error("invalid registry_provider_id length {length} (value={value})")]
+    InvalidRegistryId { length: usize, value: String },
+    #[error("invalid payout_address: {0}")]
+    InvalidPayoutAddress(String),
+    #[error("registry lookup failed: {0}")]
+    RegistryLookupFailed(String),
+    #[error("registry {0} missing payout address")]
+    RegistryMissing(String),
+}
+
+async fn resolve_provider_address(
+    row: &db::ReceiptRow,
+    registry: &providers::ProviderRegistry,
+) -> std::result::Result<Address, ProviderResolutionError> {
+    if let Some(addr_str) = row.payout_address.as_deref() {
+        return addr_str
+            .parse::<Address>()
+            .map_err(|_| ProviderResolutionError::InvalidPayoutAddress(addr_str.to_string()));
+    }
+
+    let raw = row
+        .registry_provider_id
+        .as_ref()
+        .ok_or(ProviderResolutionError::MissingMapping)?;
+    if raw.len() != 32 {
+        return Err(ProviderResolutionError::InvalidRegistryId {
+            length: raw.len(),
+            value: format!("0x{}", hex::encode(raw)),
+        });
+    }
+    let provider_id = H256::from_slice(raw);
+    match registry.resolve(provider_id).await {
+        Ok(Some(addr)) if addr != Address::zero() => Ok(addr),
+        Ok(Some(_)) | Ok(None) => Err(ProviderResolutionError::RegistryMissing(format!(
+            "{:#x}",
+            provider_id
+        ))),
+        Err(e) => Err(ProviderResolutionError::RegistryLookupFailed(e.to_string())),
+    }
 }
 
 fn determine_epoch(args: &Args) -> Result<EpochTiming> {
@@ -256,6 +300,14 @@ async fn build_epoch(args: &Args) -> Result<BuildArtifacts> {
         .await
         .unwrap_or_default();
 
+    let provider_registry = match providers::ProviderRegistry::connect_from_env().await {
+        Ok(reg) => reg,
+        Err(e) => {
+            eprintln!("provider registry resolver unavailable: {e}");
+            providers::ProviderRegistry::new()
+        }
+    };
+
     let mut per_provider: BTreeMap<String, qos::ProviderStats> = BTreeMap::new();
     let mut total_receipts: u64 = 0;
     let mut invalid: Vec<io::InvalidReceipt> = Vec::new();
@@ -288,6 +340,17 @@ async fn build_epoch(args: &Args) -> Result<BuildArtifacts> {
                                 break;
                             }
                         };
+                        let provider_addr =
+                            match resolve_provider_address(&r, &provider_registry).await {
+                                Ok(addr) => addr,
+                                Err(err) => {
+                                    invalid.push(io::InvalidReceipt {
+                                        receipt_id: r.id.to_string(),
+                                        reason: format!("provider: {err}"),
+                                    });
+                                    continue;
+                                }
+                            };
                         let mut is_valid = true;
                         if let (Some(kid), Some(sig), Some(bkh)) = (
                             r.eip712_kid,
@@ -301,6 +364,7 @@ async fn build_epoch(args: &Args) -> Result<BuildArtifacts> {
                                     receipt_id: r.id,
                                     project_id: r.project_id,
                                     model_id: &r.model_id,
+                                    provider: provider_addr,
                                     total_tokens: (r.prompt_tokens as i64 + r.output_tokens as i64)
                                         .max(0)
                                         as u64,
@@ -356,7 +420,7 @@ async fn build_epoch(args: &Args) -> Result<BuildArtifacts> {
                             continue;
                         }
                         total_receipts += 1;
-                        let provider = hex20_from_model(&r.model_id);
+                        let provider = provider_hex(&provider_addr);
                         let entry =
                             per_provider
                                 .entry(provider)
@@ -797,6 +861,88 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ethers_core::types::{Address, H256};
+    use uuid::Uuid;
+
+    fn sample_receipt() -> db::ReceiptRow {
+        db::ReceiptRow {
+            id: Uuid::now_v7(),
+            project_id: Uuid::now_v7(),
+            model_id: "test-model".to_string(),
+            provider_id: None,
+            registry_provider_id: None,
+            payout_address: None,
+            started_at: chrono::Utc::now(),
+            ended_at: chrono::Utc::now(),
+            latency_ms: 100,
+            status_code: 200,
+            prompt_tokens: 10,
+            output_tokens: 5,
+            price_usd: None,
+            eip712_kid: None,
+            eip712_sig: None,
+            eip712_signer: None,
+            body_keccak256: None,
+            body_sha256: vec![0u8; 32],
+            sig_kid: "kid".to_string(),
+            sig_mac_b64: String::new(),
+        }
+    }
+
+    #[tokio::test]
+    async fn provider_resolution_prefers_payout_address() {
+        let resolver = providers::ProviderRegistry::new();
+        let mut receipt = sample_receipt();
+        receipt.payout_address = Some("0x00000000000000000000000000000000000000aa".into());
+        let addr = resolve_provider_address(&receipt, &resolver)
+            .await
+            .expect("provider address");
+        let expected: Address = "0x00000000000000000000000000000000000000aa"
+            .parse()
+            .unwrap();
+        assert_eq!(addr, expected);
+        assert_eq!(
+            provider_hex(&addr),
+            "0x00000000000000000000000000000000000000aa"
+        );
+    }
+
+    #[tokio::test]
+    async fn provider_resolution_uses_registry_fallback() {
+        let resolver = providers::ProviderRegistry::new();
+        let provider_id = H256::from_low_u64_be(7);
+        let payout: Address = "0x00000000000000000000000000000000000000bb"
+            .parse()
+            .unwrap();
+        resolver.insert_override(provider_id, payout).await;
+        let mut receipt = sample_receipt();
+        receipt.registry_provider_id = Some(provider_id.to_fixed_bytes().to_vec());
+        let addr = resolve_provider_address(&receipt, &resolver)
+            .await
+            .expect("registry payout");
+        assert_eq!(addr, payout);
+        assert_eq!(
+            provider_hex(&addr),
+            "0x00000000000000000000000000000000000000bb"
+        );
+    }
+
+    #[tokio::test]
+    async fn provider_resolution_quarantines_without_mapping() {
+        let resolver = providers::ProviderRegistry::new();
+        let mut receipt = sample_receipt();
+        let err = resolve_provider_address(&receipt, &resolver)
+            .await
+            .expect_err("missing mapping");
+        assert!(matches!(err, ProviderResolutionError::MissingMapping));
+
+        let provider_id = H256::from_low_u64_be(8);
+        receipt.registry_provider_id = Some(provider_id.to_fixed_bytes().to_vec());
+        let err = resolve_provider_address(&receipt, &resolver)
+            .await
+            .expect_err("registry missing");
+        assert!(matches!(err, ProviderResolutionError::RegistryMissing(_)));
+    }
 
     #[tokio::test]
     async fn submit_helper_forwards_arguments() {
