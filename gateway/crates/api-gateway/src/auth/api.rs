@@ -32,7 +32,7 @@ pub async fn verify_api_key(db: &Db, cache: &RedisPool, presented: &str) -> Resu
 
     if let Ok(mut conn) = cache.get().await {
         if let Ok(Some(val)) = conn.get::<_, Option<String>>(&cache_key).await {
-            // New cache shape: project_id:api_key_id:refill:burst:argon2_phc
+            // Cache entry: project_id:api_key_id:refill:burst:argon2_phc (legacy: project_id:api_key_id:argon2_phc)
             let parts: Vec<&str> = val.split(':').collect();
             if parts.len() == 5 {
                 if let (Ok(project_id), Ok(id), Ok(refill), Ok(burst)) = (

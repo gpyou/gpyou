@@ -59,3 +59,15 @@ Notes
   - `website/lib/env.ts` resolves bases from env → localStorage → defaults.
   - `website/lib/http.ts` provides `fetchJson` and `withProviderAuth`.
 
+Pricing & Quotes (DEV)
+
+- Public pricing endpoints:
+  - `GET /v1/pricing` — summary with Studio WU
+  - `GET /v1/pricing/models` — effective model pricing in credits with TTL hints
+- Provider pricing (dynamic):
+  - `PUT /v1/provider/pricing` — upsert asks (supports USD or credits, optional TTL)
+  - `GET /v1/provider/pricing` — view current asks (includes TTL and expiry)
+  - `POST /v1/provider/quote` — generate a time-limited quote id
+  - `POST /v1/internal/providers/{id}/pricing` — internal variant (auth: Provider)
+  - `POST /internal/provider_pricing` — simple ingest for local testing (no auth):
+    `{ "provider_id":"p1", "model":"qwen", "price_per_1k_tokens":0.0003, "ttl_sec":120 }`

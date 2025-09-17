@@ -25,12 +25,18 @@ struct Heartbeat<'a> {
     running_jobs: i32,
     max_concurrency: i32,
     perf_norm: f32,
+    #[serde(skip_serializing_if = "is_zero_f32")]
+    perf_tps: f32,
+    #[serde(skip_serializing_if = "is_zero_f32")]
+    load: f32,
     cache: Cache,
     queue_eta_ms: i32,
     models: Vec<String>,
     p95_ms: i32,
     version: &'static str,
 }
+
+fn is_zero_f32(v: &f32) -> bool { *v == 0.0 }
 
 pub async fn send(cfg: &Config, http: &reqwest::Client) -> anyhow::Result<()> {
     let mut caps: Vec<&'static str> = vec!["llm"];
@@ -73,6 +79,13 @@ pub async fn send(cfg: &Config, http: &reqwest::Client) -> anyhow::Result<()> {
         running_jobs: state::get_running_jobs(),
         max_concurrency: cfg.max_concurrency,
         perf_norm: cfg.perf_norm,
+        // Optional advisories
+        perf_tps: 0.0,
+        load: {
+            let mc = cfg.max_concurrency.max(1);
+            let rj = state::get_running_jobs().max(0) as f32;
+            (rj / mc as f32).clamp(0.0, 1.0)
+        },
         cache: Cache {
             base_models: vllm_models.clone(),
             loras: 0,

@@ -11,6 +11,8 @@ import (
 	"net/http/pprof"
 	"net/url"
 	"os"
+	"sort"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -25,6 +27,8 @@ import (
 	"github.com/gpyou/relay/internal/scheduler"
 	"github.com/gpyou/relay/internal/types"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
+	"github.com/gorilla/websocket"
+	"sync"
 )
 
 type Server struct {
@@ -38,6 +42,13 @@ type Server struct {
 	readonly atomic.Bool
 	router   http.Handler
 	prog     *studio.ProgressDebouncer
+
+	// WS hub: providerID -> client
+	wsMu    sync.RWMutex
+	wsConns map[string]*wsClient
+	// Assignment queue per provider for WS push / pull fallback
+	qMu     sync.Mutex
+	assignQ map[string][]types.WSAssignment
 }
 
 func New(log *slog.Logger, cfg config.Config, reg registry.Store, sch *scheduler.Scheduler, ls leases.StoreIface) *Server {
@@ -50,6 +61,8 @@ func New(log *slog.Logger, cfg config.Config, reg registry.Store, sch *scheduler
 		pkey: auth.NewProviderKeyAuthFromEnv(),
 		prog: studio.NewProgressDebouncer(),
 	}
+	s.wsConns = make(map[string]*wsClient)
+	s.assignQ = make(map[string][]types.WSAssignment)
 	s.readonly.Store(cfg.Readonly)
 	r := chi.NewRouter()
 
@@ -71,6 +84,10 @@ func New(log *slog.Logger, cfg config.Config, reg registry.Store, sch *scheduler
 
     // v0 endpoints
     r.Post("/v1/provider/heartbeat", s.providerHeartbeat)
+<<<<<<< HEAD
+=======
+    r.Get("/v1/provider/ws", s.providerWS)
+>>>>>>> origin/main
     r.Get("/v1/providers", s.listProviders)
     r.Post("/v1/jobs/assign", s.jobsAssign)
     r.Post("/v1/jobs/release", s.jobsRelease)
@@ -229,6 +246,7 @@ func (s *Server) providerHeartbeat(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+<<<<<<< HEAD
 // listProviders returns a read-only snapshot suitable for dashboards.
 // It intentionally omits sensitive fields and normalizes structure.
 func (s *Server) listProviders(w http.ResponseWriter, r *http.Request) {
@@ -239,6 +257,124 @@ func (s *Server) listProviders(w http.ResponseWriter, r *http.Request) {
         Name   string  `json:"name,omitempty"`
         VRAMGB float64 `json:"vram_gb,omitempty"`
     }
+=======
+// ——— Provider WebSocket (agent NAT path) ———
+
+type wsClient struct {
+    id   string
+    conn *websocket.Conn
+}
+
+func (s *Server) providerWS(w http.ResponseWriter, r *http.Request) {
+    // provider id from query param
+    id := r.URL.Query().Get("id")
+    if id == "" {
+        http.Error(w, "missing provider id (query id)", http.StatusBadRequest)
+        return
+    }
+    // Optional provider key check
+    if s.pkey.Enabled() {
+        if !s.pkey.Check(id, r.Header.Get("X-Provider-Key")) {
+            http.Error(w, "unauthorized provider", http.StatusUnauthorized)
+            return
+        }
+    }
+    // Upgrade
+    up := websocket.Upgrader{
+        CheckOrigin: func(r *http.Request) bool { return true },
+        EnableCompression: true,
+    }
+    c, err := up.Upgrade(w, r, nil)
+    if err != nil { return }
+
+    // Replace any existing connection
+    s.wsMu.Lock()
+    if prev, ok := s.wsConns[id]; ok {
+        _ = prev.conn.Close()
+    }
+    s.wsConns[id] = &wsClient{id: id, conn: c}
+    s.wsMu.Unlock()
+
+    // Send hello
+    _ = c.WriteJSON(types.WSRelayMsg{Type: "hello", Role: "provider"})
+
+    // Attempt to drain any queued assignments immediately
+    s.pushQueuedAssignments(id)
+
+    // Heartbeat/idle management
+    idle := 60 * time.Second
+    _ = c.SetReadDeadline(time.Now().Add(idle))
+    c.SetPongHandler(func(string) error {
+        return c.SetReadDeadline(time.Now().Add(idle))
+    })
+
+    // Read loop: provider -> relay messages
+    for {
+        var msg types.WSProviderMsg
+        if err := c.ReadJSON(&msg); err != nil {
+            break
+        }
+        switch strings.ToLower(msg.Type) {
+        case "keepalive":
+            if msg.LeaseID != "" {
+                s.ls.Refresh(msg.LeaseID)
+            }
+        default:
+            // ignore
+        }
+    }
+
+    // cleanup
+    s.wsMu.Lock()
+    if cur, ok := s.wsConns[id]; ok && cur.conn == c {
+        delete(s.wsConns, id)
+    }
+    s.wsMu.Unlock()
+    _ = c.Close()
+}
+
+// pushQueuedAssignments flushes any queued assignments to a connected client.
+func (s *Server) pushQueuedAssignments(providerID string) {
+    s.wsMu.RLock()
+    cli, ok := s.wsConns[providerID]
+    s.wsMu.RUnlock()
+    if !ok { return }
+    // Pop snapshot of queue under lock
+    s.qMu.Lock()
+    items := s.assignQ[providerID]
+    if len(items) > 0 { s.assignQ[providerID] = nil }
+    s.qMu.Unlock()
+    if len(items) == 0 { return }
+    // Send in a single envelope
+    _ = cli.conn.WriteJSON(types.WSRelayMsg{Type: "assign", Assignments: items})
+}
+
+// listProviders returns a read-only snapshot suitable for dashboards with optional filters and pagination.
+// Query params:
+//   - region: string (case-insensitive)
+//   - offset: int >= 0 (default 0)
+//   - limit:  int [1,500] (default 100)
+func (s *Server) listProviders(w http.ResponseWriter, r *http.Request) {
+    q := r.URL.Query()
+    region := strings.TrimSpace(q.Get("region"))
+    offset := 0
+    limit := 100
+    if v := strings.TrimSpace(q.Get("offset")); v != "" {
+        if n, err := strconv.Atoi(v); err == nil && n >= 0 { offset = n }
+    }
+    if v := strings.TrimSpace(q.Get("limit")); v != "" {
+        if n, err := strconv.Atoi(v); err == nil {
+            if n < 1 { n = 1 }
+            if n > 500 { n = 500 }
+            limit = n
+        }
+    }
+
+    snap := s.reg.Snapshot()
+    now := time.Now()
+
+    type gpu struct { Name string `json:"name,omitempty"`; VRAMGB float64 `json:"vram_gb,omitempty"` }
+>>>>>>> origin/main
     type row struct {
         ProviderID      string   `json:"provider_id"`
         ProviderURL     string   `json:"provider_url"`
@@ -253,6 +389,7 @@ func (s *Server) listProviders(w http.ResponseWriter, r *http.Request) {
         P95ms           float64  `json:"p95_ms,omitempty"`
         Version         string   `json:"version,omitempty"`
         LastHeartbeat   int64    `json:"last_heartbeat_unix"`
+<<<<<<< HEAD
         Status          string   `json:"status"` // healthy|degraded|offline
     }
     out := make([]row, 0, len(snap))
@@ -295,6 +432,65 @@ func (s *Server) listProviders(w http.ResponseWriter, r *http.Request) {
         out = append(out, rr)
     }
     s.write(w, http.StatusOK, map[string]any{"providers": out})
+=======
+        Status          string   `json:"status"`
+    }
+
+    // Collect and filter
+    type item struct { HB types.Heartbeat }
+    items := make([]item, 0, len(snap))
+    for _, p := range snap {
+        hb := p.HB
+        if region != "" && hb.Region != "" && !strings.EqualFold(region, hb.Region) { continue }
+        items = append(items, item{HB: hb})
+    }
+    // Sort by most recent heartbeat
+    sort.Slice(items, func(i, j int) bool { return items[i].HB.Ts.After(items[j].HB.Ts) })
+
+    total := len(items)
+    if offset > total { offset = total }
+    end := offset + limit
+    if end > total { end = total }
+
+    out := make([]row, 0, end-offset)
+    for _, it := range items[offset:end] {
+        hb := it.HB
+        gpus := hb.GPUs
+        if len(gpus) == 0 && hb.GPU != nil { gpus = []types.GPU{*hb.GPU} }
+        status := "healthy"
+        age := now.Sub(hb.Ts)
+        if age > s.cfg.HeartbeatTTL { status = "offline" } else if age > (s.cfg.HeartbeatTTL/2) { status = "degraded" }
+        rr := row{
+            ProviderID: hb.ProviderID,
+            ProviderURL: hb.ProviderURL,
+            Region: hb.Region,
+            AvailableVRAMGB: hb.AvailableVRAM,
+            RunningJobs: hb.RunningJobs,
+            MaxConcurrency: hb.MaxConcurrency,
+            PerfNorm: hb.PerfNorm,
+            WarmModels: len(hb.Cache.BaseModels),
+            Models: hb.Models,
+            P95ms: hb.P95ms,
+            Version: hb.Version,
+            LastHeartbeat: hb.Ts.Unix(),
+            Status: status,
+        }
+        if len(gpus) > 0 {
+            rr.GPUs = make([]gpu, 0, len(gpus))
+            for _, g := range gpus { rr.GPUs = append(rr.GPUs, gpu{Name: g.Name, VRAMGB: g.VRAMGB}) }
+        }
+        out = append(out, rr)
+    }
+
+    resp := map[string]any{
+        "providers": out,
+        "total": total,
+        "offset": offset,
+        "limit": limit,
+    }
+    if offset+limit < total { resp["next_offset"] = offset + limit }
+    s.write(w, http.StatusOK, resp)
+>>>>>>> origin/main
 }
 
 // Back-compat with Gateway’s /v1/schedule/chat
@@ -483,14 +679,33 @@ func (s *Server) internalAssign(w http.ResponseWriter, r *http.Request) {
 	metrics.HedgeFanoutGauge.WithLabelValues(req.Model).Set(fanout)
 	metrics.HedgeFanoutHistogram.WithLabelValues(req.Model).Observe(fanout)
 
-	out := internalAssignResp{
-		DecisionID:   resp.DecisionID,
-		HedgeAfterMS: resp.HedgeAfterMS,
-		Primary:      resp.Primary,
-		Backup:       resp.Backup,
-		LeaseIDs:     lr.LeaseIDs,
-	}
-	s.write(w, http.StatusOK, out)
+    out := internalAssignResp{
+        DecisionID:   resp.DecisionID,
+        HedgeAfterMS: resp.HedgeAfterMS,
+        Primary:      resp.Primary,
+        Backup:       resp.Backup,
+        LeaseIDs:     lr.LeaseIDs,
+    }
+    // Stage push to providers (WS or pull)
+    providers := []string{out.Primary.ProviderID}
+    if out.Backup != nil { providers = append(providers, out.Backup.ProviderID) }
+    ttlSecs := int(s.cfg.LeaseTTL.Seconds())
+    for i, pid := range providers {
+        if i < len(out.LeaseIDs) {
+            s.enqueueAssignment(pid, out.LeaseIDs[i], ttlSecs)
+        }
+    }
+    s.write(w, http.StatusOK, out)
+}
+
+// enqueueAssignment stages an assignment for a provider and attempts immediate WS push.
+func (s *Server) enqueueAssignment(providerID, leaseID string, ttlSeconds int) {
+    if providerID == "" || leaseID == "" { return }
+    a := types.WSAssignment{LeaseID: leaseID, TTLSeconds: ttlSeconds}
+    s.qMu.Lock()
+    s.assignQ[providerID] = append(s.assignQ[providerID], a)
+    s.qMu.Unlock()
+    s.pushQueuedAssignments(providerID)
 }
 
 // ---- URL validation helpers ----

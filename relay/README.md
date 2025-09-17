@@ -49,6 +49,11 @@ SCHEDULER_READONLY=false
 
 With the Redis backend, run multiple relay instances behind a load balancer. The gateway is stateless and can be scaled similarly.
 
+## Scoring Inputs
+
+- Cache overlap: scheduler prefers providers that advertise the requested model in cache. Cache entries are tracked per-provider with a TTL equal to the heartbeat TTL; stale entries are ignored automatically.
+- Performance: providers can send a normalized `perf_norm` in heartbeats. When absent, Relay derives a coarse normalization from `perf_tps` (tokens/sec).
+
 ## Auto Active/Passive (Leader Election)
 
 - Enable Redis-backed leader election to automate active/passive:
@@ -79,6 +84,24 @@ Ports:
 - `relay2`: http://localhost:9092
 
 Note: container images are distroless; health checks are provided by external probe containers.
+
+## Scoring (with Price Penalty)
+
+The scheduler computes a composite score per candidate provider using configurable weights. The scoring includes a price penalty term so that, holding latency and performance constant, cheaper providers are preferred.
+
+Score components (each 0..1 unless noted), higher is better except penalty:
+
+- cache: model pack overlap with job cache keys
+- latency: inverse of EWMA latency (ms)
+- perf_norm: normalized device performance
+- eta: inverse of queue ETA
+- price_penalty: normalized [0..1] penalty based on the candidate's price relative to the cheapest candidate in the pool (0 = cheapest, 1 = most expensive)
+
+The effective score is roughly:
+
+  score = w_cache*cache + w_latency*latency + w_perf*perf_norm + w_eta*eta - w_price*price_penalty + other terms (priority, sticky, region)
+
+Default weights can be overridden via `SCORE_WEIGHTS` (JSON). See `internal/config/config.go` for the fields.
 
 ## Winner/Loser Handling
 

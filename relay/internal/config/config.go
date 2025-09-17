@@ -21,10 +21,10 @@ type ScoreWeights struct {
 }
 
 func defaultWeights() ScoreWeights {
-	return ScoreWeights{
-		Cache: 0.30, Priority: 0.15, ETA: 0.15, Latency: 0.15,
-		PerfNorm: 0.10, Sticky: 0.05, Region: 0.10, Price: 0,
-	}
+    return ScoreWeights{
+        Cache: 0.30, Priority: 0.10, ETA: 0.15, Latency: 0.20,
+        PerfNorm: 0.10, Sticky: 0.05, Region: 0.05, Price: 0.05,
+    }
 }
 
 func (w *ScoreWeights) clamp() {

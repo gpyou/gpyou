@@ -28,7 +28,7 @@ Required variables:
 | `MODELS` | Comma-separated list of model names served by the provider. |
 | `GPU_NAMES` | Comma-separated list of GPU names. `GPU_NAME` is also supported for single GPU setups. |
 | `GPU_VRAM_GB` | Comma-separated GPU memory in gigabytes matching `GPU_NAMES`, or a single value. |
-| `PERF_NORM` | Normalized performance score for the hardware. |
+| `PERF_NORM` | Normalized performance score for the hardware. If omitted, you may send `perf_tps` in heartbeats and Relay will derive a normalized score. |
 | `MAX_CONCURRENCY` | Maximum number of concurrent jobs. |
 | `HEARTBEAT_MS` | Interval in milliseconds between heartbeat requests. |
 

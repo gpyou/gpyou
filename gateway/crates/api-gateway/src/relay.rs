@@ -68,7 +68,8 @@ pub async fn schedule_chat(
         priority: "standard",
         min_vram_gb: 0.0,
         gpu_count,
-        cache_keys: &[],
+        // Hint scheduler to prioritize providers advertising this model in cache
+        cache_keys: &[model],
         lease_id: None,
         allow_hedge: Some(allow_hedge),
     };

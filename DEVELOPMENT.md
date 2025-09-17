@@ -46,6 +46,23 @@ These are enabled only in non-production and are intended for local development.
 The publishable key is re-exposed to the browser as `NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY` via `next.config.ts`.
 3. To test webhooks, run `stripe listen --forward-to http://localhost:8787/stripe/webhook` and set the printed `STRIPE_WEBHOOK_SECRET`.
 
+For local/manual testing without Stripe CLI you can simulate a successful checkout using the internal webhook shim:
+
+```
+curl -X POST http://localhost:8080/internal/stripe/webhook \
+  -H 'Content-Type: application/json' \
+  -d '{"stripe_session_id":"cs_test_123"}'
+
+# Or with a Stripe-like payload (subset):
+curl -X POST http://localhost:8080/internal/stripe/webhook \
+  -H 'Content-Type: application/json' \
+  -d '{"id":"evt_test_1","type":"checkout.session.completed","data":{"object":{"id":"cs_test_123"}}}'
+
+# Inspect balance and recent credits transactions for the logged-in user
+curl -s --cookie "session=..." http://localhost:8080/v1/billing/credits/summary | jq
+```
+
+
 Use test keys for local/staging and live keys in production. Switch modes by updating these environment variables in your deployment config.
 
 ## Services
