@@ -5,6 +5,7 @@ import { useEffect, useState } from "react";
 import { GATEWAY_BASE, RELAY_BASE, setToLS, getFromLS } from "@/lib/env";
 import { fetchJson, withProviderAuth, type JsonResult } from "@/lib/http";
 import ResultPanel from "@/app/components/ResultPanel";
+import { fetchJson } from "@/lib/http";
 
 function getLS<T>(k: string, d: T): T { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch { return d; } }
 
@@ -40,6 +41,8 @@ export default function AdminProvidersPage() {
 
   const [relayResult, setRelayResult] = useState<JsonResult | null>(null);
   const [gwResult, setGwResult] = useState<JsonResult | null>(null);
+  const [provList, setProvList] = useState<any[] | null>(null);
+  const [provErr, setProvErr] = useState<string | null>(null);
 
   async function sendRelayHeartbeat() {
     const r = await fetchJson("/v1/provider/heartbeat", {
@@ -71,6 +74,14 @@ export default function AdminProvidersPage() {
       },
     });
     setGwResult(r);
+  }
+
+  // Admin provider list (Gateway DB)
+  async function loadProviders() {
+    setProvErr(null);
+    const r = await fetchJson<any[]>(`/v1/admin/providers`, { base: gateway, method: "GET", credentials: "include" });
+    if (r.ok && Array.isArray(r.data)) setProvList(r.data!);
+    else setProvErr(r.error?.message || r.rawText || `HTTP ${r.status}`);
   }
 
   // Health checks (optional /readyz)
@@ -141,6 +152,40 @@ export default function AdminProvidersPage() {
               <ResultPanel title={`Gateway ${gateway}/readyz`} result={healthGateway} />
               <ResultPanel title={`Relay ${relay}/readyz`} result={healthRelay} />
             </div>
+          </div>
+
+          {/* Provider list (admin) */}
+          <div className="mt-4 rounded-2xl border border-neutral-800 bg-neutral-900/40 p-5">
+            <div className="flex items-center justify-between">
+              <h2 className="text-base font-semibold text-neutral-200">Providers (Gateway)</h2>
+              <button onClick={loadProviders} className="rounded-lg border border-neutral-700 bg-neutral-100/5 px-3 py-2 text-sm hover:bg-neutral-100/10">Refresh</button>
+            </div>
+            {provErr && <div className="mt-2 text-sm text-red-400">{provErr}</div>}
+            {Array.isArray(provList) && (
+              <div className="mt-3 overflow-x-auto rounded-lg border border-neutral-800">
+                <table className="w-full min-w-[760px] table-fixed border-collapse text-sm">
+                  <thead className="bg-neutral-900/60 text-left text-neutral-300">
+                    <tr>{["ID","Display","Email","Phone","Status","Devices","Wallet"].map(h => <th key={h} className="px-3 py-2 font-medium">{h}</th>)}</tr>
+                  </thead>
+                  <tbody>
+                    {provList!.map((p:any) => (
+                      <tr key={p.id} className="border-t border-neutral-800">
+                        <td className="px-3 py-2 font-mono text-xs">{p.id}</td>
+                        <td className="px-3 py-2">{p.display_name || "—"}</td>
+                        <td className="px-3 py-2">{p.email || "—"}</td>
+                        <td className="px-3 py-2">{p.phone_e164 || "—"}</td>
+                        <td className="px-3 py-2">{p.status}</td>
+                        <td className="px-3 py-2">{p.devices}</td>
+                        <td className="px-3 py-2 font-mono text-xs">{p.payout_address || "—"}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+            {!provList && !provErr && (
+              <div className="mt-2 text-sm text-neutral-400">Click Refresh to load.</div>
+            )}
           </div>
 
           {/* Heartbeats */}
