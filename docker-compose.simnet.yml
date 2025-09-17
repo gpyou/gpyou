@@ -89,6 +89,10 @@ services:
       CORS_ORIGINS: ${WEB_ORIGIN:-http://localhost:3000}
       RUST_LOG: info
       ENV: development
+      # Generous rate limits for simnet load test
+      RATE_LIMIT_NAMESPACE: rl
+      RATE_LIMIT_REFILL: "200"
+      RATE_LIMIT_BURST: "2000"
       # Dev overrides (optional for local testing)
       DEV_OVERRIDE_API_KEY: sk_dev_ChangeMe
       DEV_OVERRIDE_PROVIDER_KEY: pk_dev_ChangeMe

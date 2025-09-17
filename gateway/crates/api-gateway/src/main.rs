@@ -75,8 +75,8 @@ async fn main() -> anyhow::Result<()> {
                 .collect::<Vec<_>>();
             CorsLayer::new()
                 .allow_origin(AllowOrigin::list(list))
-                .allow_methods([Method::GET, Method::POST, Method::OPTIONS])
-                .allow_headers([http::header::AUTHORIZATION, http::header::CONTENT_TYPE])
+                .allow_methods([Method::GET, Method::POST, Method::DELETE, Method::PUT, Method::PATCH, Method::OPTIONS])
+                .allow_headers([http::header::AUTHORIZATION, http::header::CONTENT_TYPE, http::header::HeaderName::from_static("idempotency-key")])
                 .allow_credentials(true)
         }
     };
@@ -87,6 +87,8 @@ async fn main() -> anyhow::Result<()> {
         cfg.rate_limit_namespace.clone(),
         cfg.rate_limit_refill,
         cfg.rate_limit_burst,
+        cfg.rate_limit_unauth_refill,
+        cfg.rate_limit_unauth_burst,
     );
 
     let app = routes::routes()

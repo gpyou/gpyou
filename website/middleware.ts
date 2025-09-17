@@ -11,7 +11,7 @@ export async function middleware(req: NextRequest) {
     return NextResponse.next();
   }
 
-  // Harden API routes with CSRF guard and tight CORS (same-origin only)
+  // Harden API routes: same-origin CORS and CSRF block for mutations
   if (pathname.startsWith("/api")) {
     const method = req.method.toUpperCase();
     const requestOrigin = req.headers.get("origin") || "";
@@ -19,10 +19,7 @@ export async function middleware(req: NextRequest) {
     const sameOrigin = requestOrigin === origin || referer.startsWith(origin + "/");
 
     if (method === "OPTIONS") {
-      // CORS preflight: only allow same-origin
-      if (!sameOrigin) {
-        return new NextResponse("CORS preflight blocked", { status: 403 });
-      }
+      if (!sameOrigin) return new NextResponse("CORS preflight blocked", { status: 403 });
       const res = new NextResponse(null, { status: 204 });
       res.headers.set("Access-Control-Allow-Origin", origin);
       res.headers.set("Access-Control-Allow-Methods", "GET,POST,PUT,PATCH,DELETE,OPTIONS");
@@ -31,15 +28,9 @@ export async function middleware(req: NextRequest) {
       res.headers.set("Vary", "Origin");
       return res;
     }
-
-    // For state-changing methods, enforce CSRF same-origin
-    if (["POST", "PUT", "PATCH", "DELETE"].includes(method)) {
-      if (!sameOrigin) {
-        return NextResponse.json({ error: "CSRF blocked" }, { status: 403 });
-      }
+    if (["POST", "PUT", "PATCH", "DELETE"].includes(method) && !sameOrigin) {
+      return NextResponse.json({ error: "CSRF blocked" }, { status: 403 });
     }
-
-    // For allowed same-origin calls, continue
     return NextResponse.next();
   }
 

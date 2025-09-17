@@ -26,6 +26,11 @@ pub struct Config {
     pub rate_limit_refill: u64,
     #[serde(default = "default_rate_limit_burst")]
     pub rate_limit_burst: u64,
+    // Unauthenticated IP throttling (per IP)
+    #[serde(default = "default_rate_limit_unauth_refill")]
+    pub rate_limit_unauth_refill: u64,
+    #[serde(default = "default_rate_limit_unauth_burst")]
+    pub rate_limit_unauth_burst: u64,
     // EIP-712 signer (file-backed dev key). Optional; if present, Gateway signs receipts.
     pub gpy_eip712_kid: Option<u16>,
     pub gpy_eip712_privkey: Option<String>,
@@ -170,6 +175,8 @@ fn default_rate_limit_refill() -> u64 {
 fn default_rate_limit_burst() -> u64 {
     60
 }
+fn default_rate_limit_unauth_refill() -> u64 { 1 }
+fn default_rate_limit_unauth_burst() -> u64 { 20 }
 fn default_cookie_secure() -> bool {
     true
 }

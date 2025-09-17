@@ -16,9 +16,9 @@ use password_hash::{SaltString, rand_core::OsRng};
 pub struct ApiPrincipal {
     pub project_id: Uuid,
     pub api_key_id: Uuid,
-    /// Per-key sustained refill rate (tokens/second)
+    /// Per-key sustained tokens/sec
     pub rl_refill: u64,
-    /// Per-key burst capacity (max tokens)
+    /// Per-key burst capacity
     pub rl_burst: u64,
     #[allow(dead_code)]
     pub prefix: String,
@@ -32,8 +32,7 @@ pub async fn verify_api_key(db: &Db, cache: &RedisPool, presented: &str) -> Resu
 
     if let Ok(mut conn) = cache.get().await {
         if let Ok(Some(val)) = conn.get::<_, Option<String>>(&cache_key).await {
-            // cached as "project_id:api_key_id:refill:burst:argon2_phc" (new)
-            // Back-compat: older entries were "project_id:api_key_id:argon2_phc"
+            // Cache entry: project_id:api_key_id:refill:burst:argon2_phc (legacy: project_id:api_key_id:argon2_phc)
             let parts: Vec<&str> = val.split(':').collect();
             if parts.len() == 5 {
                 if let (Ok(project_id), Ok(id), Ok(refill), Ok(burst)) = (
@@ -49,6 +48,7 @@ pub async fn verify_api_key(db: &Db, cache: &RedisPool, presented: &str) -> Resu
                     }
                 }
             } else if parts.len() == 3 {
+                // Back-compat for old cache entries
                 if let (Ok(project_id), Ok(id)) = (Uuid::parse_str(parts[0]), Uuid::parse_str(parts[1])) {
                     if let Ok(parsed) = PasswordHash::new(parts[2]) {
                         if Argon2::default().verify_password(presented.as_bytes(), &parsed).is_ok() {
@@ -66,6 +66,7 @@ pub async fn verify_api_key(db: &Db, cache: &RedisPool, presented: &str) -> Resu
         .await?;
 
     if let Some(row) = row {
+        // Disabled keys are rejected
         let disabled_at: Option<chrono::DateTime<chrono::Utc>> = row.get("disabled_at");
         if disabled_at.is_some() { return Ok(None); }
         let id: Uuid = row.get("id");
