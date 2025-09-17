@@ -38,7 +38,7 @@ Optional:
 
 | Variable | Description |
 |---|---|
-| `PROVIDER_KEY` | Auth key sent with heartbeat requests. |
+| `PROVIDER_KEY` | Auth key sent with heartbeat requests. Also used for WS auth to Relay. |
 | `RUST_LOG` | Standard `tracing` filter for log verbosity. |
 | `GATEWAY_BASE` | Base URL of the control-plane gateway (for Studio leases). |
 | `COMFY_DIRECT_URL` | If set, submit Studio graphs to this ComfyUI URL (POST /prompt). |
@@ -86,6 +86,10 @@ The heartbeat interval can be overridden on the command line:
 ```sh
 cargo run -- --config config.env --heartbeat-ms 5000
 ```
+
+## Provider ↔ Relay WS channel
+
+When reachable, the agent establishes a persistent WebSocket to the Relay at `/v1/provider/ws`, advertising this capability in its heartbeat. Relay pushes job assignment events instantly over this channel. The agent also sends periodic lease keepalive messages over WS while processing a job to prevent premature lease expiration. If the WS channel is unavailable (e.g., blocked by NAT), the agent falls back to polling `/v1/jobs/claim`.
 
 ## Development tips
 
