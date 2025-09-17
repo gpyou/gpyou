@@ -26,7 +26,7 @@ GO_PORT=9090 GO_REGION=global go run ./cmd/relay
 Endpoints
 
 - `POST /v1/provider/heartbeat` — provider heartbeats (see types in `internal/types/types.go`).
-- `GET  /v1/providers` — read-only snapshot of the current registry for dashboards (provider_id, region, GPUs, warm models, status, p95, etc.).
+- `GET  /v1/providers` — read-only snapshot of the current registry for dashboards (provider_id, region, GPUs, warm models, status, p95, etc.). Supports `?region=<id>` (case-insensitive), `?offset=<n>` and `?limit=<n>` (1–500).
 - `POST /v1/jobs/assign` — new schedule surface mapping to scheduler AssignCompat.
 - `POST /v1/jobs/release` — finish/telemetry for decisions (also `POST /v1/decisions/{id}/finish`).
 
