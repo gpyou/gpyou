@@ -23,6 +23,13 @@ GO_PORT=9090 GO_REGION=global go run ./cmd/relay
 - Pull fallback: `/v1/jobs/claim` is a stub endpoint for providers to poll for assignments. It currently returns 204 No Content unless a future queue is enabled.
 - Regional sharding: run separate relay groups per region by setting different `REDIS_PREFIX` (and optionally different Redis clusters) and configuring providers to heartbeat with their region. The scheduler already weights/filters by region.
 
+Endpoints
+
+- `POST /v1/provider/heartbeat` — provider heartbeats (see types in `internal/types/types.go`).
+- `GET  /v1/providers` — read-only snapshot of the current registry for dashboards (provider_id, region, GPUs, warm models, status, p95, etc.).
+- `POST /v1/jobs/assign` — new schedule surface mapping to scheduler AssignCompat.
+- `POST /v1/jobs/release` — finish/telemetry for decisions (also `POST /v1/decisions/{id}/finish`).
+
 Environment vars:
 
 ```bash
