@@ -7,7 +7,6 @@ use api_gateway::routes::AppState;
 use api_gateway::config::Config;
 use axum::Router;
 use sqlx::postgres::PgPoolOptions;
-use tower::ServiceExt;
 
 #[tokio::test]
 #[ignore]
@@ -53,9 +52,10 @@ async fn onboard_happy_path() {
         lease_assigned_ttl_ms: 3000,
         lease_running_idle_ttl_ms: 20000,
         ws_idle_seconds: 45,
+        ..Config::default()
     };
-
-    let state = AppState { db, cfg, http: reqwest::Client::new(), redis, ws };
+    let epoch_storage = cfg.epoch_storage();
+    let state = AppState { db, cfg, http: reqwest::Client::new(), redis, ws, epoch_storage };
     let _app: Router<AppState> = api_gateway::routes::routes().with_state(state.clone());
     // For full E2E, spin server and perform HTTP calls with reqwest.
     // Omitted here to keep test environment simple.

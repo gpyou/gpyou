@@ -21,7 +21,7 @@ async fn client_from_cfg(cfg: &Config) -> anyhow::Result<Client> {
 
     // Optional endpoint override (e.g., MinIO)
     if let Some(ep) = cfg.s3_endpoint.clone() {
-        s3_builder = s3_builder.endpoint_url(ep);
+        s3_builder = s3_builder.endpoint_url(ep).force_path_style(true);
     }
 
     Ok(Client::from_conf(s3_builder.build()))

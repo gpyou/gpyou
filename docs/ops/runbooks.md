@@ -38,3 +38,10 @@ This document outlines common incidents and the steps to triage and mitigate the
 - Run the documented restore procedure in `docs/ops/backups.md` quarterly.
 - Record drill metadata (date, operator, duration, any issues) in this file.
 
+## Gateway Environment Vars
+
+- `S3_EPOCH_BUCKET` — S3 bucket that stores published epoch artifacts (required to serve `/admin/epochs/:epoch`).
+- `S3_EPOCH_REGION` — Region for the epoch bucket; falls back to `S3_REGION` if unset.
+- `S3_EPOCH_ENDPOINT` — Optional custom S3 endpoint URL (e.g., LocalStack/MinIO) for epoch fetches.
+- `S3_EPOCH_PREFIX` — Key prefix (without the epoch number) where artifacts live, for example `artifacts/epochs`.
+- `S3_EPOCH_CDN_BASE_URL` — Optional CDN or public HTTP base used when presenting canonical download links.

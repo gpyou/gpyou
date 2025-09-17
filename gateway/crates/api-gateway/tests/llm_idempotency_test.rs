@@ -2,7 +2,7 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::Response;
 use axum::{routing::post, Router};
 use http_body_util::BodyExt as _;
-use sqlx::{postgres::PgPoolOptions, Row};
+use sqlx::postgres::PgPoolOptions;
 use uuid::Uuid;
 
 use api_gateway::routes::{self, chat};
@@ -90,12 +90,14 @@ async fn nonstream_idempotency_header_reuse() {
         lease_assigned_ttl_ms: 3000,
         lease_running_idle_ttl_ms: 20000,
         ws_idle_seconds: 45,
+        ..api_gateway::config::Config::default()
     };
     let http = reqwest::Client::builder().build().unwrap();
     let redis_pool = api_gateway::redis::connect(&cfg.redis_url).await.unwrap();
     let redis_client = ::redis::Client::open(cfg.redis_url.clone()).unwrap();
     let ws = api_gateway::ws::ProviderHub::new(redis_pool.clone(), redis_client);
-    let state = routes::AppState { db: db.clone(), cfg, http, redis: redis_pool, ws };
+    let epoch_storage = cfg.epoch_storage();
+    let state = routes::AppState { db: db.clone(), cfg, http, redis: redis_pool, ws, epoch_storage };
 
     let payload = ChatCompletionRequest {
         model: "testmodel".into(), messages: vec![Message{ role:"user".into(), content:"hi".into() }],
@@ -215,12 +217,14 @@ async fn streaming_idempotency_bucket_reuses_job_id() {
         lease_assigned_ttl_ms: 3000,
         lease_running_idle_ttl_ms: 20000,
         ws_idle_seconds: 45,
+        ..api_gateway::config::Config::default()
     };
     let http = reqwest::Client::builder().build().unwrap();
     let redis_pool = api_gateway::redis::connect(&cfg.redis_url).await.unwrap();
     let redis_client = ::redis::Client::open(cfg.redis_url.clone()).unwrap();
     let ws = api_gateway::ws::ProviderHub::new(redis_pool.clone(), redis_client);
-    let state = routes::AppState { db: db.clone(), cfg, http, redis: redis_pool, ws };
+    let epoch_storage = cfg.epoch_storage();
+    let state = routes::AppState { db: db.clone(), cfg, http, redis: redis_pool, ws, epoch_storage };
 
     let payload = ChatCompletionRequest {
         model: "testmodel".into(), messages: vec![Message{ role:"user".into(), content:"hi".into() }],

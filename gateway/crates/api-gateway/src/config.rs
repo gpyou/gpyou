@@ -83,6 +83,13 @@ pub struct Config {
     pub studio_input_ttl_days: u32,
     #[serde(default = "default_studio_output_ttl_days")]
     pub studio_output_ttl_days: u32,
+    // Epoch artifacts storage (aggregator outputs)
+    pub s3_epoch_bucket: Option<String>,
+    pub s3_epoch_region: Option<String>,
+    pub s3_epoch_endpoint: Option<String>,
+    #[serde(default)]
+    pub s3_epoch_prefix: Option<String>,
+    pub s3_epoch_cdn_base_url: Option<String>,
 
     // Studio moderation and watermarking
     #[serde(default = "default_studio_moderation_mode")]
@@ -161,10 +168,89 @@ impl Default for Config {
             s3_sign_ttl_seconds: default_s3_sign_ttl_seconds(),
             studio_input_ttl_days: default_studio_input_ttl_days(),
             studio_output_ttl_days: default_studio_output_ttl_days(),
+            s3_epoch_bucket: None,
+            s3_epoch_region: None,
+            s3_epoch_endpoint: None,
+            s3_epoch_prefix: None,
+            s3_epoch_cdn_base_url: None,
             studio_moderation_mode: default_studio_moderation_mode(),
             studio_require_watermark: default_studio_require_watermark(),
             ffmpeg_path: None,
         }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct EpochStorageConfig {
+    pub bucket: String,
+    pub region: Option<String>,
+    pub endpoint: Option<String>,
+    pub prefix: String,
+    pub cdn_base_url: Option<String>,
+}
+
+impl EpochStorageConfig {
+    pub fn epoch_dir(&self, epoch: u64) -> String {
+        let base = self.prefix.trim_matches('/');
+        if base.is_empty() {
+            epoch.to_string()
+        } else {
+            format!("{}/{}", base, epoch)
+        }
+    }
+
+    pub fn object_key(&self, epoch: u64, name: &str) -> String {
+        let dir = self.epoch_dir(epoch);
+        if dir.is_empty() {
+            name.trim_start_matches('/').to_owned()
+        } else {
+            format!("{}/{}", dir.trim_end_matches('/'), name.trim_start_matches('/'))
+        }
+    }
+
+    pub fn canonical_url(&self, key: &str) -> Option<String> {
+        let key = key.trim_start_matches('/');
+        if let Some(base) = &self.cdn_base_url {
+            Some(format!("{}/{}", base.trim_end_matches('/'), key))
+        } else if let Some(endpoint) = &self.endpoint {
+            Some(format!("{}/{}", endpoint.trim_end_matches('/'), key))
+        } else if let Some(region) = &self.region {
+            Some(format!("https://{}.s3.{}.amazonaws.com/{}", self.bucket, region, key))
+        } else {
+            Some(format!("https://{}.s3.amazonaws.com/{}", self.bucket, key))
+        }
+    }
+
+    pub fn canonical_for(&self, epoch: u64, name: &str) -> Option<String> {
+        let key = self.object_key(epoch, name);
+        self.canonical_url(&key)
+    }
+
+    pub fn canonical_epoch_base(&self, epoch: u64) -> Option<String> {
+        let dir = self.epoch_dir(epoch);
+        self.canonical_url(&dir)
+    }
+}
+
+impl Config {
+    pub fn epoch_storage(&self) -> Option<EpochStorageConfig> {
+        let bucket = self.s3_epoch_bucket.as_ref()?.trim().to_owned();
+        if bucket.is_empty() {
+            return None;
+        }
+        let prefix = self
+            .s3_epoch_prefix
+            .as_ref()
+            .map(|p| p.trim_matches('/').to_owned())
+            .filter(|p| !p.is_empty())
+            .unwrap_or_else(|| "epochs".to_string());
+        Some(EpochStorageConfig {
+            bucket,
+            region: self.s3_epoch_region.clone().or_else(|| self.s3_region.clone()),
+            endpoint: self.s3_epoch_endpoint.clone().or_else(|| self.s3_endpoint.clone()),
+            prefix,
+            cdn_base_url: self.s3_epoch_cdn_base_url.clone(),
+        })
     }
 }
 

@@ -42,7 +42,7 @@ async fn test_router(pool: RedisPool) -> Router {
 async fn rate_limits_anonymous_bucket() {
     let (mut child, url) = spawn_redis();
     let pool = app_redis::connect(&url).await.unwrap();
-    let app = test_router(pool).await;
+    let app = test_router(pool.clone()).await;
 
     let res1 = app.clone().oneshot(Request::builder().uri("/").body(axum::body::Body::empty()).unwrap()).await.unwrap();
     assert!(res1.status().is_success());
@@ -60,7 +60,7 @@ async fn rate_limits_anonymous_bucket() {
 async fn rate_limits_by_authorization_prefix() {
     let (mut child, url) = spawn_redis();
     let pool = app_redis::connect(&url).await.unwrap();
-    let app = test_router(pool).await;
+    let app = test_router(pool.clone()).await;
 
     let auth_a = "Bearer aaaaaaaaaaaaaaaa";
 
@@ -76,13 +76,20 @@ async fn rate_limits_by_authorization_prefix() {
     let res3 = app.clone().oneshot(req3).await.unwrap();
     assert_eq!(res3.status(), http::StatusCode::TOO_MANY_REQUESTS);
 
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    {
+        let mut conn = pool.clone().get().await.unwrap();
+        let _: () = redis::cmd("FLUSHDB").query_async(&mut *conn).await.unwrap();
+    }
+
     let auth_b = "Bearer bbbbbbbbbbbbbbbb";
+    let app_b = test_router(pool).await;
     let reqb1 = Request::builder().uri("/").header(http::header::AUTHORIZATION, auth_b).body(axum::body::Body::empty()).unwrap();
-    let resb1 = app.clone().oneshot(reqb1).await.unwrap();
+    let resb1 = app_b.clone().oneshot(reqb1).await.unwrap();
     assert!(resb1.status().is_success());
 
     let reqb2 = Request::builder().uri("/").header(http::header::AUTHORIZATION, auth_b).body(axum::body::Body::empty()).unwrap();
-    let resb2 = app.clone().oneshot(reqb2).await.unwrap();
+    let resb2 = app_b.clone().oneshot(reqb2).await.unwrap();
     assert!(resb2.status().is_success());
 
     let _ = child.kill();

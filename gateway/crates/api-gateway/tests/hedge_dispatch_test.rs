@@ -41,12 +41,14 @@ async fn mark_winner_and_cancel_losers() {
         lease_assigned_ttl_ms: 3000,
         lease_running_idle_ttl_ms: 20000,
         ws_idle_seconds: 45,
+        ..api_gateway::config::Config::default()
     });
     let http = reqwest::Client::builder().build().unwrap();
     let redis_pool = api_gateway::redis::connect(&cfg.redis_url).await.unwrap();
     let redis_client = ::redis::Client::open(cfg.redis_url.clone()).unwrap();
     let ws = api_gateway::ws::ProviderHub::new(redis_pool.clone(), redis_client);
-    let state = api_gateway::routes::AppState { db: db.clone(), cfg: cfg.clone(), http, redis: redis_pool.clone(), ws };
+    let epoch_storage = cfg.epoch_storage();
+    let state = api_gateway::routes::AppState { db: db.clone(), cfg: cfg.clone(), http, redis: redis_pool.clone(), ws, epoch_storage };
 
     // Create leases via internal lease_create
     let body = api_gateway::routes::internal_gateway::LeaseCreateReq {

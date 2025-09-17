@@ -40,12 +40,14 @@ async fn illegal_transition_completed_to_running_is_rejected() {
         lease_assigned_ttl_ms: 3000,
         lease_running_idle_ttl_ms: 20000,
         ws_idle_seconds: 45,
+        ..api_gateway::config::Config::default()
     });
     let http = reqwest::Client::builder().build().unwrap();
     let redis_pool = api_gateway::redis::connect(&cfg.redis_url).await.unwrap();
     let redis_client = ::redis::Client::open(cfg.redis_url.clone()).unwrap();
     let ws = api_gateway::ws::ProviderHub::new(redis_pool.clone(), redis_client);
-    let state = api_gateway::routes::AppState { db: db.clone(), cfg, http, redis: redis_pool, ws };
+    let epoch_storage = cfg.epoch_storage();
+    let state = api_gateway::routes::AppState { db: db.clone(), cfg, http, redis: redis_pool, ws, epoch_storage };
 
     let pa = api_gateway::provider_auth::ProviderPrincipal { provider_id, prefix: "override".into() };
     let _ = api_gateway::routes::providers::llm_job_start(

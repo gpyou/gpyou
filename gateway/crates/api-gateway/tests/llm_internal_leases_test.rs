@@ -40,12 +40,14 @@ async fn internal_leases_create_winner_end_and_expire() {
         lease_assigned_ttl_ms: 3000,
         lease_running_idle_ttl_ms: 20000,
         ws_idle_seconds: 45,
+        ..api_gateway::config::Config::default()
     });
     let http = reqwest::Client::builder().build().unwrap();
     let redis_pool = api_gateway::redis::connect(&cfg.redis_url).await.unwrap();
     let redis_client = ::redis::Client::open(cfg.redis_url.clone()).unwrap();
     let ws = api_gateway::ws::ProviderHub::new(redis_pool.clone(), redis_client);
-    let state = api_gateway::routes::AppState { db: db.clone(), cfg: cfg.clone(), http, redis: redis_pool.clone(), ws };
+    let epoch_storage = cfg.epoch_storage();
+    let state = api_gateway::routes::AppState { db: db.clone(), cfg: cfg.clone(), http, redis: redis_pool.clone(), ws, epoch_storage };
 
     // Create two leases
     let body = api_gateway::routes::internal_gateway::LeaseCreateReq {
@@ -107,7 +109,14 @@ async fn internal_leases_create_winner_end_and_expire() {
 
     // Run one tick of expiry task
     let cancel = tokio_util::sync::CancellationToken::new();
-    let st2 = api_gateway::routes::AppState { db: db.clone(), cfg: cfg.clone(), http: state.http.clone(), redis: redis_pool.clone(), ws: state.ws.clone() };
+    let st2 = api_gateway::routes::AppState {
+        db: db.clone(),
+        cfg: cfg.clone(),
+        http: state.http.clone(),
+        redis: redis_pool.clone(),
+        ws: state.ws.clone(),
+        epoch_storage: cfg.epoch_storage(),
+    };
     let c2 = cancel.clone();
     let jh = tokio::spawn(async move { api_gateway::llm_queue::expire_llm_leases(st2, c2).await; });
     tokio::time::sleep(std::time::Duration::from_millis(2500)).await;

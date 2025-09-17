@@ -25,7 +25,8 @@ async fn public_pricing_sets_cache_headers_and_rounds() {
     let redis = app_redis::connect("redis://127.0.0.1:0/").await.unwrap();
     let http = reqwest::Client::new();
     let ws = api_gateway::ws::ProviderHub::new(redis.clone(), redis::Client::open("redis://127.0.0.1:0/").unwrap());
-    let state = AppState { db, cfg, http, redis, ws };
+    let epoch_storage = cfg.epoch_storage();
+    let state = AppState { db, cfg, http, redis, ws, epoch_storage };
 
     let (headers, axum::Json(body)) = pricing::public_pricing(axum::extract::State(state)).await;
 
@@ -34,13 +35,20 @@ async fn public_pricing_sets_cache_headers_and_rounds() {
     assert_eq!(cc.to_str().unwrap(), "public, max-age=60, stale-while-revalidate=60");
 
     // Fallback returns at least nano/small/large entries; check rounding of nano
-    assert!(body.models.len() >= 1);
+    let body_json = serde_json::to_value(&body).expect("serialize response");
+    let models = body_json
+        .get("models")
+        .and_then(|v| v.as_array())
+        .expect("models array");
+    assert!(!models.is_empty());
     // Expect credits per 1k for nano: 0.0012 USD / 0.007 = 0.171428… -> ceil to 0.172 (step 0.001)
-    let nano = body
-        .models
+    let nano = models
         .iter()
-        .find(|m| m.model_id == "nano")
+        .find(|m| m.get("modelId").and_then(|v| v.as_str()) == Some("nano"))
         .expect("nano entry missing");
-    assert!((nano.per_1k_tokens_credits - 0.172).abs() < 1e-9);
+    let per_credits = nano
+        .get("per1kTokensCredits")
+        .and_then(|v| v.as_f64())
+        .expect("per1kTokensCredits missing");
+    assert!((per_credits - 0.172).abs() < 1e-9);
 }
-

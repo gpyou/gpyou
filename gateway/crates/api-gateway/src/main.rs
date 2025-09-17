@@ -62,6 +62,7 @@ async fn main() -> anyhow::Result<()> {
         http: http.clone(),
         redis: redis_pool.clone(),
         ws: ws::ProviderHub::new(redis_pool.clone(), redis_client.clone()),
+        epoch_storage: cfg.epoch_storage(),
     };
 
     // CORS: allow your Next.js origin(s) in dev; defaults to permissive for local hacking.

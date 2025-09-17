@@ -5,10 +5,11 @@ use axum::{
 };
 
 use crate::ws::ProviderHub;
-use crate::{config::Config, db::Db, redis::RedisPool};
+use crate::{config::{Config, EpochStorageConfig}, db::Db, redis::RedisPool};
 
 pub mod account;
 pub mod admin;
+pub mod admin_epochs;
 pub mod auth;
 pub mod billing;
 pub mod chat;
@@ -34,6 +35,7 @@ pub struct AppState {
     pub http: reqwest::Client,
     pub redis: RedisPool,
     pub ws: ProviderHub,
+    pub epoch_storage: Option<EpochStorageConfig>,
 }
 
 pub fn routes() -> Router<AppState> {
@@ -152,6 +154,7 @@ pub fn routes() -> Router<AppState> {
         .route("/admin/jobs", get(admin::admin_list_llm_jobs))
         .route("/admin/jobs/{id}", get(admin::admin_get_llm_job))
         .route("/admin/jobs/{id}/cancel", post(admin::admin_cancel_llm_job))
+        .route("/admin/epochs/{epoch}", get(admin_epochs::get_epoch))
         // Admin (key management + pricing)
         .route(
             "/v1/api-keys",

@@ -151,6 +151,7 @@ async fn make_gateway_state(scheduler_base: String) -> api_gateway::routes::AppS
         lease_assigned_ttl_ms: 3000,
         lease_running_idle_ttl_ms: 20000,
         ws_idle_seconds: 45,
+        ..api_gateway::config::Config::default()
     };
     let http = reqwest::Client::builder().build().unwrap();
     let db = api_gateway::db::connect(&cfg.database_url).await.unwrap();
@@ -158,12 +159,14 @@ async fn make_gateway_state(scheduler_base: String) -> api_gateway::routes::AppS
     let redis_pool = api_gateway::redis::connect(&cfg.redis_url).await.unwrap();
     let redis_client = ::redis::Client::open(cfg.redis_url.clone()).unwrap();
     let ws = api_gateway::ws::ProviderHub::new(redis_pool.clone(), redis_client);
+    let epoch_storage = cfg.epoch_storage();
     api_gateway::routes::AppState {
         db,
         cfg,
         http,
         redis: redis_pool,
         ws,
+        epoch_storage,
     }
 }
 

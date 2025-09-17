@@ -107,18 +107,21 @@ async fn llm_job_lifecycle_direct_vllm() {
         lease_assigned_ttl_ms: 3000,
         lease_running_idle_ttl_ms: 20000,
         ws_idle_seconds: 45,
+        ..api_gateway::config::Config::default()
     };
     let http = reqwest::Client::builder().build().unwrap();
     // Build a redis pool and client using an unreachable address; not used by this test
     let redis_pool = api_gateway::redis::connect(&cfg.redis_url).await.unwrap();
     let redis_client = ::redis::Client::open(cfg.redis_url.clone()).unwrap();
     let ws = api_gateway::ws::ProviderHub::new(redis_pool.clone(), redis_client);
+    let epoch_storage = cfg.epoch_storage();
     let state = routes::AppState {
         db: db.clone(),
         cfg,
         http,
         redis: redis_pool,
         ws,
+        epoch_storage,
     };
 
     // Prepare request

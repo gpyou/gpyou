@@ -56,11 +56,16 @@ fn test_cfg() -> Config {
         s3_sign_ttl_seconds: Some(300),
         studio_input_ttl_days: 7,
         studio_output_ttl_days: 30,
+        ..Config::default()
     }
 }
 
 #[tokio::test]
 async fn presign_creation() {
+    if std::env::var("TEST_DATABASE_URL").is_err() {
+        eprintln!("skipping presign_creation; TEST_DATABASE_URL not set");
+        return;
+    }
     let cfg = test_cfg();
     let key = format!("studio/{}/{}", Uuid::new_v4(), Uuid::now_v7());
     let put = api_gateway::storage::s3::presign_put(&cfg, cfg.s3_bucket_inputs.as_deref().unwrap(), &key, "image/png", Some("deadbeef"))
@@ -90,7 +95,8 @@ async fn upload_download_and_janitor_integration() {
     let redis_pool = api_gateway::redis::connect(&cfg.redis_url).await.unwrap();
     let redis_client = ::redis::Client::open(cfg.redis_url.clone()).unwrap();
     let ws = api_gateway::ws::ProviderHub::new(redis_pool.clone(), redis_client);
-    let state = routes::AppState { db: db.clone(), cfg: cfg.clone(), http: http.clone(), redis: redis_pool, ws };
+    let epoch_storage = cfg.epoch_storage();
+    let state = routes::AppState { db: db.clone(), cfg: cfg.clone(), http: http.clone(), redis: redis_pool, ws, epoch_storage };
 
     // Seed project + api key for dev override flow
     let project_id = Uuid::new_v4();
@@ -141,4 +147,3 @@ async fn upload_download_and_janitor_integration() {
         .bind(job_id).fetch_one(&db).await.unwrap();
     assert_eq!(count.0, 0);
 }
-

@@ -172,17 +172,20 @@ async fn scheduler_stream_lifecycle_with_ack() {
         lease_assigned_ttl_ms: 3000,
         lease_running_idle_ttl_ms: 20000,
         ws_idle_seconds: 45,
+        ..api_gateway::config::Config::default()
     };
     let http = reqwest::Client::builder().build().unwrap();
     let redis_pool = api_gateway::redis::connect(&cfg.redis_url).await.unwrap();
     let redis_client = ::redis::Client::open(cfg.redis_url.clone()).unwrap();
     let ws = api_gateway::ws::ProviderHub::new(redis_pool.clone(), redis_client);
+    let epoch_storage = cfg.epoch_storage();
     let state = routes::AppState {
         db: db.clone(),
         cfg,
         http,
         redis: redis_pool,
         ws,
+        epoch_storage,
     };
 
     // Call streaming chat
@@ -201,6 +204,8 @@ async fn scheduler_stream_lifecycle_with_ack() {
     let principal = api_gateway::auth::ApiPrincipal {
         project_id,
         api_key_id,
+        rl_refill: 1,
+        rl_burst: 10,
         prefix: "test".into(),
     };
     let headers = axum::http::HeaderMap::new();

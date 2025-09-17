@@ -50,15 +50,18 @@ async fn admin_extractor_requires_session_cookie() {
         lease_assigned_ttl_ms: 3000,
         lease_running_idle_ttl_ms: 20000,
         ws_idle_seconds: 45,
+        ..Config::default()
     };
 
     let http = Client::new();
+    let epoch_storage = cfg.epoch_storage();
     let state = AppState {
         db,
         cfg,
         http,
         redis,
         ws,
+        epoch_storage,
     };
 
     let req = Request::builder().uri("/").body(()).unwrap();

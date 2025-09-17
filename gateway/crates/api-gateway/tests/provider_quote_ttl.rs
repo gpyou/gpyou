@@ -73,22 +73,26 @@ async fn quote_respects_ttl_from_db() {
         lease_assigned_ttl_ms: 3000,
         lease_running_idle_ttl_ms: 20000,
         ws_idle_seconds: 45,
+        ..Config::default()
     };
 
     let http = reqwest::Client::new();
     let redis_pool = api_gateway::redis::connect(&cfg.redis_url).await.unwrap();
     let redis_client = ::redis::Client::open(cfg.redis_url.clone()).unwrap();
     let ws = api_gateway::ws::ProviderHub::new(redis_pool.clone(), redis_client);
+    let epoch_storage = cfg.epoch_storage();
     let state = routes::AppState {
         db,
         cfg,
         http,
         redis: redis_pool,
         ws,
+        epoch_storage,
     };
 
     let req = QuoteRequest {
         model: "m".to_string(),
+        region: None,
     };
     let resp = provider_pricing::quote(
         State(state),

@@ -70,7 +70,8 @@ async fn token_accounting_records_completion_tokens() {
     let redis_pool = api_gateway::redis::connect(&cfg.redis_url).await.unwrap();
     let redis_client = ::redis::Client::open(cfg.redis_url.clone()).unwrap();
     let ws = api_gateway::ws::ProviderHub::new(redis_pool.clone(), redis_client);
-    let state = routes::AppState { db: db.clone(), cfg, http, redis: redis_pool, ws };
+    let epoch_storage = cfg.epoch_storage();
+    let state = routes::AppState { db: db.clone(), cfg, http, redis: redis_pool, ws, epoch_storage };
 
     let payload = ChatCompletionRequest {
         model: "testmodel".into(), messages: vec![Message{ role:"user".into(), content:"hi".into() }],
