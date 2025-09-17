@@ -1,0 +1,17 @@
+{
+  "epoch": 2905,
+  "window": {
+    "start": 1757289600,
+    "end": 1757894400
+  },
+  "merkle_root": "0x0000000000000000000000000000000000000000000000000000000000000000",
+  "rho_usd_per_gpy": "0.5",
+  "rho_source": "dev_stub",
+  "payout_share": "0.6",
+  "provider_count": 0,
+  "total_receipts": 0,
+  "total_usd": "0",
+  "total_gpy": "0",
+  "generated_at": "2025-09-16T19:57:54Z",
+  "signer_kid": 1
+}

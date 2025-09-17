@@ -42,6 +42,11 @@ SCHEDULER_READONLY=false
 
 With the Redis backend, run multiple relay instances behind a load balancer. The gateway is stateless and can be scaled similarly.
 
+## Scoring Inputs
+
+- Cache overlap: scheduler prefers providers that advertise the requested model in cache. Cache entries are tracked per-provider with a TTL equal to the heartbeat TTL; stale entries are ignored automatically.
+- Performance: providers can send a normalized `perf_norm` in heartbeats. When absent, Relay derives a coarse normalization from `perf_tps` (tokens/sec).
+
 ## Auto Active/Passive (Leader Election)
 
 - Enable Redis-backed leader election to automate active/passive:
