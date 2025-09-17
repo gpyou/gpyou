@@ -116,8 +116,10 @@ pub fn routes() -> Router<AppState> {
             post(billing::credits_checkout),
         )
         .route("/v1/billing/balance", get(billing::credit_balance))
+        .route("/v1/billing/credits/summary", get(billing::credits_summary))
         .route("/v1/billing/stripe/webhook", post(billing::stripe_webhook))
         .route("/webhooks/stripe", post(stripe_webhook::stripe_webhook))
+        .route("/internal/stripe/webhook", post(stripe_webhook::internal_webhook))
         // Usage (for dashboard charts)
         .route("/v1/usage/daily", get(usage::daily))
         .route(
@@ -242,11 +244,7 @@ pub fn routes() -> Router<AppState> {
             "/v1/internal/providers/{id}/pricing",
             get(provider_pricing::get_pricing_internal).post(provider_pricing::upsert_pricing_internal),
         )
-        // Back-compat: simple internal endpoint to ingest a single provider quote
-        .route(
-            "/internal/provider_pricing",
-            post(provider_pricing::upsert_pricing_compat_single),
-        )
+        // removed legacy compat endpoint /internal/provider_pricing
         // Well-known signer registry
         .route(
             "/.well-known/gpy-signers.json",
