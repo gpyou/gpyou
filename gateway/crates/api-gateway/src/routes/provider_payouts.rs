@@ -71,6 +71,29 @@ pub struct LeafRecord {
 #[derive(Serialize)]
 pub struct ProofResp { pub root: String, pub provider: String, pub amount_wei: String, pub leaf_hash: String, pub proof: Vec<String>, pub verified: bool, pub leaf: LeafRecord }
 
+fn verify_merkle_from_index(leaf_hash_hex: &str, proof: &[String], mut index: usize) -> anyhow::Result<String> {
+    fn hex32_to_arr(s: &str) -> Option<[u8;32]> {
+        let s = s.trim_start_matches("0x");
+        let bytes = hex::decode(s).ok()?;
+        if bytes.len() != 32 { return None; }
+        let mut arr = [0u8;32];
+        arr.copy_from_slice(&bytes);
+        Some(arr)
+    }
+    let mut cur = hex32_to_arr(leaf_hash_hex).ok_or_else(|| anyhow::anyhow!("bad leaf_hash"))?;
+    for sib_hex in proof {
+        let sib = hex32_to_arr(sib_hex).ok_or_else(|| anyhow::anyhow!("bad proof element"))?;
+        let parent = if index % 2 == 0 {
+            ethers_core::utils::keccak256([cur, sib].concat())
+        } else {
+            ethers_core::utils::keccak256([sib, cur].concat())
+        };
+        cur = parent;
+        index /= 2;
+    }
+    Ok(format!("0x{}", hex::encode(cur)))
+}
+
 pub async fn get_proof(
     State(state): State<AppState>,
     ProviderAuth(p): ProviderAuth,
@@ -133,29 +156,33 @@ pub async fn get_proof(
     let (mut index, leaf_rec) = found_leaf.ok_or_else(|| ApiError::NotFound("leaf not found for provider".into()))?;
 
     // Verify merkle proof using index and sibling hashes
-    fn hex32_to_arr(s: &str) -> Option<[u8;32]> {
-        let s = s.trim_start_matches("0x");
-        let bytes = hex::decode(s).ok()?;
-        if bytes.len() != 32 { return None; }
-        let mut arr = [0u8;32];
-        arr.copy_from_slice(&bytes);
-        Some(arr)
-    }
-    let mut cur = hex32_to_arr(&leaf_rec.leaf_hash).ok_or_else(|| ApiError::BadRequest("bad leaf_hash".into()))?;
-    for sib_hex in &proof {
-        let sib = hex32_to_arr(sib_hex).ok_or_else(|| ApiError::BadRequest("bad proof element".into()))?;
-        let parent = if index % 2 == 0 {
-            ethers_core::utils::keccak256([cur, sib].concat())
-        } else {
-            ethers_core::utils::keccak256([sib, cur].concat())
-        };
-        cur = parent;
-        index /= 2;
-    }
-    let computed_root_hex = format!("0x{}", hex::encode(cur));
+    let computed_root_hex = verify_merkle_from_index(&leaf_rec.leaf_hash, &proof, index)
+        .map_err(|e| ApiError::BadRequest(e.to_string()))?;
     let verified = computed_root_hex.eq_ignore_ascii_case(&manifest.merkle_root);
 
     Ok(Json(ProofResp { root: manifest.merkle_root, provider: addr, amount_wei, leaf_hash, proof, verified, leaf: leaf_rec }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn verify_merkle_two_leaves() {
+        // Build tiny merkle with two leaves (hashes of 'a' and 'b')
+        let l1 = ethers_core::utils::keccak256(b"a");
+        let l2 = ethers_core::utils::keccak256(b"b");
+        let root = ethers_core::utils::keccak256([l1, l2].concat());
+        let l1_hex = format!("0x{}", hex::encode(l1));
+        let l2_hex = format!("0x{}", hex::encode(l2));
+        let sib2 = format!("0x{}", hex::encode(l2));
+        let sib1 = format!("0x{}", hex::encode(l1));
+        let computed1 = verify_merkle_from_index(&l1_hex, &[sib2.clone()], 0).expect("ok");
+        let computed2 = verify_merkle_from_index(&l2_hex, &[sib1.clone()], 1).expect("ok");
+        let root_hex = format!("0x{}", hex::encode(root));
+        assert_eq!(computed1, root_hex);
+        assert_eq!(computed2, root_hex);
+    }
 }
 
 #[derive(Deserialize)]

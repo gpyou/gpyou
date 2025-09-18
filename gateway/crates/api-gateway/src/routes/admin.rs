@@ -377,10 +377,11 @@ pub struct EmissionsEpochSummary {
     pub e_prov: f64,
     pub e_work: f64,
     pub e_hb: f64,
+    #[serde(skip_serializing_if = "Option::is_none")] pub root_hex: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub rebate_effective_gpy_per_usd: Option<f64>,
 }
 
-fn weekly_epoch(unix: i64) -> u64 { (unix.max(0) as u64) / 604_800 }
-fn epoch_bounds(epoch: u64) -> (i64, i64) { let s=(epoch*604_800) as i64; (s, s+604_800) }
+// helpers already defined above
 
 pub async fn get_emissions_recent(
     State(state): State<AppState>,
@@ -435,7 +436,96 @@ pub async fn get_emissions_recent(
         let w_share = (1.0 - h_share).clamp(0.0, 1.0);
         let e_work = e_prov * w_share;
         let e_hb = e_prov * h_share;
-        out.push(EmissionsEpochSummary { epoch: ep, start: s, end: e, utilization: u, h_share, w_share, e_prov, e_work, e_hb });
+        // optional root from weekly_roots (by date) and rebate effective rate from summaries
+        let root_hex: Option<String> = sqlx::query_scalar(
+            "SELECT encode(merkle_root, 'hex') FROM weekly_roots WHERE week_start = to_timestamp($1)::date",
+        )
+        .bind(s)
+        .fetch_optional(&state.db)
+        .await
+        .unwrap_or(None)
+        .map(|h: String| format!("0x{}", h));
+        let rebate_eff: Option<f64> = sqlx::query_scalar("SELECT r_effective_gpy_per_usd::float8 FROM rebate_epoch_summaries WHERE epoch=$1")
+            .bind(ep as i64)
+            .fetch_optional(&state.db)
+            .await
+            .unwrap_or(None);
+        out.push(EmissionsEpochSummary { epoch: ep, start: s, end: e, utilization: u, h_share, w_share, e_prov, e_work, e_hb, root_hex, rebate_effective_gpy_per_usd: rebate_eff });
     }
     Ok(Json(out))
+}
+
+// -------- Weekly runner (manual trigger) --------
+
+#[derive(Deserialize)]
+pub struct RunReq { pub epoch: Option<u64>, #[serde(default)] pub publish: Option<bool>, #[serde(default)] pub with_proofs: Option<bool> }
+
+#[derive(Serialize)]
+pub struct RunResp { pub epoch: u64, pub root: String, #[serde(skip_serializing_if = "Option::is_none")] pub manifest_uri: Option<String>, pub already_processed: bool }
+
+fn weekly_epoch(unix: i64) -> u64 { (unix.max(0) as u64) / 604_800 }
+fn epoch_bounds(epoch: u64) -> (i64, i64) { let s=(epoch*604_800) as i64; (s, s+604_800) }
+
+pub async fn run_weekly(
+    State(state): State<AppState>,
+    _admin: Admin,
+    Json(req): Json<RunReq>,
+) -> Result<Json<RunResp>, ApiError> {
+    // Determine epoch: last completed if not provided
+    let epoch = req.epoch.unwrap_or_else(|| weekly_epoch(chrono::Utc::now().timestamp()).saturating_sub(1));
+    let (s, _e) = epoch_bounds(epoch);
+    // Idempotency: if weekly_roots has this week_start, skip
+    let exists: Option<i64> = sqlx::query_scalar("SELECT 1 FROM weekly_roots WHERE week_start = to_timestamp($1)::date")
+        .bind(s)
+        .fetch_optional(&state.db)
+        .await
+        .map_err(|e| ApiError::Anyhow(e.into()))?;
+    if exists.is_some() {
+        return Ok(Json(RunResp { epoch, root: String::new(), manifest_uri: None, already_processed: true }));
+    }
+
+    // Build args for aggregator run
+    let storage = state
+        .cfg
+        .epoch_storage()
+        .ok_or_else(|| ApiError::BadRequest("epoch storage not configured".into()))?;
+    let mut args = epoch_aggregator::Args {
+        epoch: Some(epoch),
+        epoch_week: None,
+        start: None,
+        end: None,
+        rho: None,
+        payout_share: None,
+        out: "gateway/crates/epoch-aggregator/artifacts".to_string(),
+        with_proofs: req.with_proofs.unwrap_or(true),
+        quarantine: false,
+        signer_registry: None,
+        no_db: false,
+        publish: req.publish.unwrap_or(true),
+        submit: false,
+        publish_s3_bucket: Some(storage.bucket.clone()),
+        publish_s3_region: storage.region.clone().or_else(|| state.cfg.s3_region.clone()),
+        publish_s3_base_url: state.cfg.s3_epoch_cdn_base_url.clone(),
+        publish_s3_prefix: Some(storage.prefix.clone()),
+        publish_remote_prefix: None,
+        rpc_url: None,
+        chain_id: None,
+        merkle_payouts: None,
+        submitter_key: None,
+    };
+    // Run
+    let result = epoch_aggregator::run_epoch(&args).await.map_err(|e| ApiError::Anyhow(e.into()))?;
+    let build = result.build;
+    let root_hex = build.root_hex.clone();
+    // Insert into weekly_roots (date + root)
+    let root_bytes = build.root.to_vec();
+    sqlx::query("INSERT INTO weekly_roots (week_start, merkle_root) VALUES (to_timestamp($1)::date, $2) ON CONFLICT (week_start) DO NOTHING")
+        .bind(s)
+        .bind(root_bytes)
+        .execute(&state.db)
+        .await
+        .map_err(|e| ApiError::Anyhow(e.into()))?;
+
+    let manifest_uri = result.publish.as_ref().map(|p| p.manifest_uri.clone());
+    Ok(Json(RunResp { epoch, root: root_hex, manifest_uri, already_processed: false }))
 }

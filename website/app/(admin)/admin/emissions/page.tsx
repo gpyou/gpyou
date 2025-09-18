@@ -22,6 +22,7 @@ export default function AdminEmissionsPage() {
   const [ep, setEp] = useState<Ep[]>([]);
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const [running, setRunning] = useState(false);
 
   useEffect(() => {
     (async () => {
@@ -72,20 +73,34 @@ export default function AdminEmissionsPage() {
                 {Field("θ", cfg.prov_theta, (v) => update("prov_theta", v))}
                 {Field("VRAM baseline (GB)", cfg.prov_vram_baseline_gb, (v) => update("prov_vram_baseline_gb", v))}
               </div>
-              <button onClick={save} disabled={saving} className="mt-4 rounded-lg border border-neutral-700 bg-neutral-100/5 px-4 py-2 text-sm hover:border-neutral-500 hover:bg-neutral-100/10">{saving ? 'Saving…' : 'Save'}</button>
-              {err && <span className="ml-3 text-sm text-red-400">{err}</span>}
+              <div className="mt-4 flex items-center gap-3">
+                <button onClick={save} disabled={saving} className="rounded-lg border border-neutral-700 bg-neutral-100/5 px-4 py-2 text-sm hover:border-neutral-500 hover:bg-neutral-100/10">{saving ? 'Saving…' : 'Save'}</button>
+                <button onClick={async () => {
+                  setRunning(true); setErr(null);
+                  try {
+                    const res = await fetch('/api/admin/emissions/run', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({}) });
+                    if (!res.ok) throw new Error(await res.text());
+                    // refresh recent
+                    const r = await fetch('/api/admin/emissions/recent?count=8', { cache: 'no-store' });
+                    setEp(await r.json());
+                  } catch (e: any) { setErr(e?.message || 'run failed'); } finally { setRunning(false); }
+                }} disabled={running} className="rounded-lg border border-neutral-700 bg-neutral-100/5 px-4 py-2 text-sm hover:border-neutral-500 hover:bg-neutral-100/10">{running ? 'Running…' : 'Run now'}</button>
+                {err && <span className="text-sm text-red-400">{err}</span>}
+              </div>
             </div>
           )}
 
           <div className="mt-6 overflow-x-auto rounded-2xl border border-neutral-800">
             <table className="w-full min-w-[720px] table-fixed border-collapse text-sm">
               <thead className="bg-neutral-900/60 text-left text-neutral-300">
-                <tr>{["Epoch", "Utilization", "H_share", "W_share", "E_prov", "E_hb", "E_work"].map((h) => <th key={h} className="px-4 py-3 font-medium">{h}</th>)}</tr>
+                <tr>{["Epoch", "Root", "Rebate rate (GPY/USD)", "Utilization", "H_share", "W_share", "E_prov", "E_hb", "E_work"].map((h) => <th key={h} className="px-4 py-3 font-medium">{h}</th>)}</tr>
               </thead>
               <tbody>
                 {ep.map((r) => (
                   <tr key={r.epoch} className="border-t border-neutral-800">
                     <td className="px-4 py-3">{r.epoch}</td>
+                    <td className="px-4 py-3 font-mono text-xs">{(r as any).root_hex || '—'}</td>
+                    <td className="px-4 py-3">{(r as any).rebate_effective_gpy_per_usd != null ? (r as any).rebate_effective_gpy_per_usd.toFixed(4) : '—'}</td>
                     <td className="px-4 py-3">{(r.utilization*100).toFixed(1)}%</td>
                     <td className="px-4 py-3">{r.h_share.toFixed(3)}</td>
                     <td className="px-4 py-3">{r.w_share.toFixed(3)}</td>
@@ -115,4 +130,3 @@ function Field(label: string, value: any, onChange: (v: number | null) => void) 
     </label>
   );
 }
-

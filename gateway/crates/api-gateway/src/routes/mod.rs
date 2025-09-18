@@ -199,6 +199,10 @@ pub fn routes() -> Router<AppState> {
             "/admin/emissions/recent",
             get(admin::get_emissions_recent),
         )
+        .route(
+            "/admin/emissions/run",
+            post(admin::run_weekly),
+        )
         // Providers (heartbeat + lease lifecycle)
         .route("/v1/providers/heartbeat", post(providers::heartbeat))
         .route("/v1/providers/ws", get(providers::ws_upgrade))
