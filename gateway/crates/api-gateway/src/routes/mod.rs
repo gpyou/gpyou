@@ -121,6 +121,10 @@ pub fn routes() -> Router<AppState> {
         )
         .route("/v1/billing/balance", get(billing::credit_balance))
         .route("/v1/billing/credits/summary", get(billing::credits_summary))
+        .route(
+            "/v1/billing/credits/transactions",
+            get(billing::credits_transactions),
+        )
         .route("/v1/billing/stripe/webhook", post(billing::stripe_webhook))
         .route("/v1/billing/invoices", get(billing::invoices_list))
         .route("/v1/billing/payment_methods", get(billing::payment_methods_list))

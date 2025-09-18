@@ -54,6 +54,7 @@ aggregator-core = { path = "../aggregator-core" }
 jsonwebtoken = "9"
 stripe = { version = "0.34.3", package = "jwiesler-async-stripe", default-features = false, features = ["runtime-tokio-hyper", "full", "webhook-events"] }
 regex = "1"
+urlencoding = "2"
 aws-config = "1"
 aws-credential-types = "1"
 aws-sdk-s3 = "1"

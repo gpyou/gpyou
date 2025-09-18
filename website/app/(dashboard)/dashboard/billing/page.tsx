@@ -10,9 +10,11 @@ type PaymentMethod = { id: string; brand: string; last4: string; exp: string; de
 export default function BillingPage() {
   const [plan, setPlan] = useState<Plan>("Starter");
   const [creditsUSD, setCreditsUSD] = useState<number | null>(null);
-  const [tx, setTx] = useState<{ id: string; kind: string; amount: number; balance_after: number; reference?: string; created_at: string }[]>([]);
+  const [tx, setTx] = useState<{ id: string; type: string; amount_usd: number; balance_after: number; reference?: string; created: number }[]>([]);
   const [loadingBal, setLoadingBal] = useState(true);
   const [balErr, setBalErr] = useState<string | null>(null);
+  const [txCursor, setTxCursor] = useState<string | null>(null);
+  const [txHasMore, setTxHasMore] = useState(false);
   const [methods, setMethods] = useState<PaymentMethod[]>([]);
 
   useEffect(() => {
@@ -22,14 +24,36 @@ export default function BillingPage() {
         if (!res.ok) throw new Error(await res.text());
         const data = await res.json();
         setCreditsUSD(data.balance_usd);
-        setTx(data.recent || []);
       } catch (e: any) {
         setBalErr(e?.message || "failed to load");
       } finally {
         setLoadingBal(false);
       }
     }
+    async function loadTx(next?: boolean) {
+      try {
+        const qs = new URLSearchParams({ limit: "25" });
+        if (next && txCursor) qs.set("cursor", txCursor);
+        const res = await fetch(`/api/billing/credits/transactions?${qs.toString()}`, { cache: "no-store" });
+        if (!res.ok) throw new Error(await res.text());
+        const data = await res.json();
+        const rows = (data.data || []).map((t: any) => ({
+          id: t.id,
+          type: t.type,
+          amount_usd: Number(t.amount_usd || 0),
+          balance_after: Number(t.balance_after || 0),
+          reference: t.reference || undefined,
+          created: Number(t.created || 0),
+        }));
+        setTxHasMore(Boolean(data.has_more));
+        setTxCursor(data.next_cursor || null);
+        setTx((prev) => next ? [...prev, ...rows] : rows);
+      } catch (e) {
+        // ignore
+      }
+    }
     loadBalance();
+    loadTx();
 
     // TODO: replace with real payment methods
     setMethods([
@@ -100,7 +124,7 @@ export default function BillingPage() {
                     <tr>
                       <th className="py-2 pr-4 text-left font-normal">When</th>
                       <th className="py-2 pr-4 text-left font-normal">Type</th>
-                      <th className="py-2 pr-4 text-right font-normal">Amount</th>
+                      <th className="py-2 pr-4 text-right font-normal">Amount (USD)</th>
                       <th className="py-2 pr-4 text-right font-normal">Balance</th>
                       <th className="py-2 pr-4 text-left font-normal">Ref</th>
                     </tr>
@@ -108,10 +132,10 @@ export default function BillingPage() {
                   <tbody>
                     {tx.map((t) => (
                       <tr key={t.id} className="border-t border-neutral-800">
-                        <td className="py-2 pr-4 text-neutral-300">{new Date(t.created_at).toLocaleString()}</td>
-                        <td className="py-2 pr-4 text-neutral-300">{t.kind}</td>
-                        <td className="py-2 pr-4 text-right font-medium {t.amount >= 0 ? 'text-emerald-300' : 'text-red-300'}">
-                          {t.amount >= 0 ? '+' : ''}{t.amount}
+                        <td className="py-2 pr-4 text-neutral-300">{t.created ? new Date(t.created).toLocaleString() : ''}</td>
+                        <td className="py-2 pr-4 text-neutral-300">{t.type}</td>
+                        <td className={`py-2 pr-4 text-right font-medium ${t.amount_usd >= 0 ? 'text-emerald-300' : 'text-red-300'}`}>
+                          {t.amount_usd >= 0 ? '+' : ''}${Math.abs(t.amount_usd).toFixed(2)}
                         </td>
                         <td className="py-2 pr-4 text-right text-neutral-300">{t.balance_after}</td>
                         <td className="py-2 pr-4 text-neutral-400 truncate max-w-[240px]">{t.reference || ''}</td>
@@ -121,6 +145,32 @@ export default function BillingPage() {
                 </table>
               </div>
             )}
+            <div className="mt-4">
+              <button disabled={!txHasMore} onClick={() => {
+                if (txHasMore) {
+                  (async () => {
+                    try {
+                      const qs = new URLSearchParams({ limit: '25' });
+                      if (txCursor) qs.set('cursor', txCursor);
+                      const res = await fetch(`/api/billing/credits/transactions?${qs.toString()}`, { cache: 'no-store' });
+                      if (!res.ok) throw new Error(await res.text());
+                      const data = await res.json();
+                      const rows = (data.data || []).map((t: any) => ({
+                        id: t.id,
+                        type: t.type,
+                        amount_usd: Number(t.amount_usd || 0),
+                        balance_after: Number(t.balance_after || 0),
+                        reference: t.reference || undefined,
+                        created: Number(t.created || 0),
+                      }));
+                      setTx(prev => [...prev, ...rows]);
+                      setTxHasMore(Boolean(data.has_more));
+                      setTxCursor(data.next_cursor || null);
+                    } catch { /* ignore */ }
+                  })();
+                }
+              }} className={`rounded-lg border border-neutral-700 px-3 py-2 text-sm ${txHasMore ? 'hover:border-neutral-500 hover:bg-neutral-100/10' : 'opacity-50'}`}>Load more</button>
+            </div>
           </div>
         </div>
       </section>
