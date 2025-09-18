@@ -56,6 +56,8 @@ export default function PlaygroundPage() {
   const [userPrompt, setUserPrompt] = useState("Write a friendly welcome message for new users.");
   const [isStreaming, setIsStreaming] = useState(false);
   const [assistant, setAssistant] = useState<string | null>(null);
+  const [llmJobId, setLlmJobId] = useState<string | null>(null);
+  const [llmStatus, setLlmStatus] = useState<string | null>(null);
   const [tab, setTab] = useState<TabKey>("node");
   const abortRef = useRef<AbortController | null>(null);
 
@@ -143,6 +145,29 @@ export default function PlaygroundPage() {
       if (!resp.ok) {
         const txt = await resp.text().catch(() => "");
         throw new Error(`${resp.status} ${resp.statusText}${txt ? ` — ${txt}` : ""}`);
+      }
+      // Read GPY-Job-ID to poll lightweight status
+      const jobId = resp.headers.get("GPY-Job-ID");
+      if (jobId) {
+        setLlmJobId(jobId);
+        setLlmStatus("queued");
+        (async () => {
+          const base = gatewayBase.replace(/\/$/, "");
+          const statusUrl = `${base}/v1/llm/jobs/${jobId}`;
+          let tries = 0;
+          while (tries++ < 120) { // ~2 minutes
+            try {
+              const r = await fetch(statusUrl, { headers: { Authorization: `Bearer ${apiKey}` }, cache: "no-store" });
+              if (r.ok) {
+                const j = await r.json();
+                const st = String(j?.status || "");
+                setLlmStatus(st);
+                if (st === "completed" || st === "failed") break;
+              }
+            } catch {}
+            await new Promise(res => setTimeout(res, 1000));
+          }
+        })();
       }
       const ct = resp.headers.get("content-type") || "";
       if (!resp.body) {
@@ -306,6 +331,11 @@ export default function PlaygroundPage() {
                     <span className="text-neutral-500">Press “Generate” to preview a response.</span>
                   )}
                 </div>
+                {llmJobId && (
+                  <div className="mt-2 text-[11px] text-neutral-500">
+                    Job <span className="font-mono text-neutral-300">{llmJobId}</span> · Status: <span className="font-medium">{llmStatus || '—'}</span>
+                  </div>
+                )}
               </div>
 
               {/* Prompt input */}

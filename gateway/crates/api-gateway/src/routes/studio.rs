@@ -18,11 +18,11 @@ use crate::studio::wu::estimate_wu;
 
 #[derive(Serialize)]
 pub struct JobStatusResp {
-    job_id: Uuid,
-    status: String,
-    wu_estimate: Option<f64>,
-    wu_final: Option<f64>,
-    error: Option<String>,
+    pub id: Uuid,
+    pub status: String,
+    pub created_at: chrono::DateTime<chrono::Utc>,
+    pub updated_at: chrono::DateTime<chrono::Utc>,
+    pub meta: serde_json::Value,
 }
 
 pub async fn estimate_studio(
@@ -333,6 +333,17 @@ pub async fn job_events(
     Ok(response)
 }
 
+fn map_status(s: &str) -> String {
+    match s.to_ascii_uppercase().as_str() {
+        "PENDING" => "queued".into(),
+        "ASSIGNED" => "assigned".into(),
+        "RUNNING" => "running".into(),
+        "COMPLETED" => "completed".into(),
+        "FAILED" | "CANCELED" => "failed".into(),
+        other => other.to_lowercase(),
+    }
+}
+
 pub async fn job_status(
     State(state): State<AppState>,
     ApiAuth(principal): ApiAuth,
@@ -340,7 +351,8 @@ pub async fn job_status(
 ) -> Result<Json<JobStatusResp>, ApiError> {
     let row = sqlx::query(
         r#"
-        SELECT status, wu_est, wu_final, error
+        SELECT status::text AS status, created_at, COALESCE(ended_at, started_at, queued_at, created_at) AS updated_at,
+               wu_est, wu_final, error, model, kind
         FROM studio_jobs
         WHERE id = $1 AND project_id = $2
         "#,
@@ -352,13 +364,17 @@ pub async fn job_status(
     .map_err(|e| ApiError::Anyhow(e.into()))?;
 
     if let Some(r) = row {
-        Ok(Json(JobStatusResp {
-            job_id,
-            status: r.get::<String, _>("status"),
-            wu_estimate: r.try_get::<Option<f64>, _>("wu_est").ok().flatten(),
-            wu_final: r.try_get::<Option<f64>, _>("wu_final").ok().flatten(),
-            error: r.try_get::<Option<String>, _>("error").ok().flatten(),
-        }))
+        let status = map_status(&r.get::<String,_>("status"));
+        let created_at = r.get::<chrono::DateTime<chrono::Utc>, _>("created_at");
+        let updated_at = r.get::<chrono::DateTime<chrono::Utc>, _>("updated_at");
+        let meta = serde_json::json!({
+            "wu_estimate": r.try_get::<Option<f64>, _>("wu_est").ok().flatten(),
+            "wu_final": r.try_get::<Option<f64>, _>("wu_final").ok().flatten(),
+            "error": r.try_get::<Option<String>, _>("error").ok().flatten(),
+            "model": r.try_get::<Option<String>, _>("model").ok().flatten(),
+            "kind": r.try_get::<Option<String>, _>("kind").ok().flatten(),
+        });
+        Ok(Json(JobStatusResp { id: job_id, status, created_at, updated_at, meta }))
     } else {
         Err(ApiError::Anyhow(anyhow::anyhow!("not found")))
     }

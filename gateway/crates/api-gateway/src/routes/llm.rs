@@ -11,13 +11,12 @@ use super::AppState;
 use crate::{auth::ApiAuth, errors::ApiError};
 
 #[derive(Serialize)]
-pub struct LlmJobStatusResp {
-  job_id: Uuid,
-  status: String,
-  model: String,
-  started_at: Option<chrono::DateTime<chrono::Utc>>,
-  ended_at: Option<chrono::DateTime<chrono::Utc>>,
-  error: Option<String>,
+pub struct JobStatusSimple {
+  pub id: Uuid,
+  pub status: String,
+  pub created_at: chrono::DateTime<chrono::Utc>,
+  pub updated_at: chrono::DateTime<chrono::Utc>,
+  pub meta: serde_json::Value,
 }
 
 pub async fn job_events(
@@ -88,13 +87,24 @@ pub async fn job_events(
   Ok(response)
 }
 
+fn map_status(s: &str) -> String {
+  match s.to_ascii_uppercase().as_str() {
+    "PENDING" => "queued".into(),
+    "ASSIGNED" => "assigned".into(),
+    "RUNNING" => "running".into(),
+    "COMPLETED" => "completed".into(),
+    "FAILED" | "CANCELED" | "EXPIRED" => "failed".into(),
+    other => other.to_lowercase(),
+  }
+}
+
 pub async fn job_status(
   State(state): State<AppState>,
   ApiAuth(principal): ApiAuth,
   Path(id): Path<Uuid>,
-) -> Result<Json<LlmJobStatusResp>, ApiError> {
+) -> Result<Json<JobStatusSimple>, ApiError> {
   let row = sqlx::query(
-    "SELECT id, status::text AS status, model, started_at, ended_at, error FROM llm_jobs WHERE id=$1 AND project_id=$2"
+    "SELECT id, status::text AS status, model, region, created_at, updated_at, started_at, COALESCE(completed_at, ended_at) AS ended_at, error_code FROM llm_jobs WHERE id=$1 AND project_id=$2"
   )
   .bind(id)
   .bind(principal.project_id)
@@ -102,14 +112,23 @@ pub async fn job_status(
   .map_err(|e| ApiError::Anyhow(e.into()))?;
 
   if let Some(row) = row {
-    Ok(Json(LlmJobStatusResp {
-      job_id: row.get::<Uuid,_>("id"),
-      status: row.get::<String,_>("status"),
-      model: row.get::<String,_>("model"),
-      started_at: row.try_get::<Option<chrono::DateTime<chrono::Utc>>,_>("started_at").ok().flatten(),
-      ended_at: row.try_get::<Option<chrono::DateTime<chrono::Utc>>,_>("ended_at").ok().flatten(),
-      error: row.try_get::<Option<String>,_>("error").ok().flatten(),
-    }))
+    let status_raw: String = row.get("status");
+    let status = map_status(&status_raw);
+    let created_at: chrono::DateTime<chrono::Utc> = row.get("created_at");
+    let updated_at: chrono::DateTime<chrono::Utc> = row.get("updated_at");
+    let model: String = row.get("model");
+    let region: Option<String> = row.try_get("region").ok().flatten();
+    let ended_at: Option<chrono::DateTime<chrono::Utc>> = row.try_get("ended_at").ok().flatten();
+    let started_at: Option<chrono::DateTime<chrono::Utc>> = row.try_get("started_at").ok().flatten();
+    let error_code: Option<String> = row.try_get("error_code").ok().flatten();
+    let meta = serde_json::json!({
+      "model": model,
+      "region": region,
+      "started_at": started_at,
+      "ended_at": ended_at,
+      "error_code": error_code,
+    });
+    Ok(Json(JobStatusSimple { id, status, created_at, updated_at, meta }))
   } else {
     Err(ApiError::Anyhow(anyhow::anyhow!("not found")))
   }
