@@ -1,6 +1,6 @@
 // crates/api-gateway/src/routes/billing.rs
 use anyhow::anyhow;
-use axum::{extract::State, Json};
+use axum::{extract::{Path, Query, State}, Json};
 use serde::{Deserialize, Serialize};
 use stripe::Client as StripeClient;
 use uuid::Uuid;
@@ -323,4 +323,255 @@ pub async fn stripe_webhook(
         .map_err(|e| anyhow!(e))?;
     }
     Ok(())
+}
+
+// ---------- Stripe: Invoices, Payment Methods, Customer Portal ----------
+
+#[derive(Deserialize)]
+pub struct ListQuery {
+    #[serde(default = "default_limit")]
+    pub limit: i64,
+    pub starting_after: Option<String>,
+}
+
+fn default_limit() -> i64 { 20 }
+
+#[derive(Serialize)]
+pub struct InvoiceItem {
+    pub id: String,
+    pub number: Option<String>,
+    pub status: Option<String>,
+    pub amount_due: Option<i64>,
+    pub amount_paid: Option<i64>,
+    pub currency: Option<String>,
+    pub created: Option<i64>,
+    pub hosted_invoice_url: Option<String>,
+    pub invoice_pdf: Option<String>,
+}
+
+#[derive(Serialize)]
+pub struct InvoiceListResp {
+    pub object: String,
+    pub data: Vec<InvoiceItem>,
+    pub has_more: bool,
+}
+
+async fn stripe_client(state: &AppState) -> Result<StripeClient, ApiError> {
+    let secret = state
+        .cfg
+        .stripe_secret_key
+        .clone()
+        .ok_or_else(|| anyhow::anyhow!("missing stripe secret"))?;
+    Ok(StripeClient::new(secret))
+}
+
+async fn stripe_customer_for_user(state: &AppState, user_id: Uuid, client: &StripeClient) -> Result<String, ApiError> {
+    // Get user email
+    let email: String = sqlx::query_scalar("SELECT email FROM users WHERE id=$1")
+        .bind(user_id)
+        .fetch_one(&state.db)
+        .await
+        .map_err(|e| anyhow!(e))?;
+
+    // Try to find existing customer by email
+    #[derive(Serialize)]
+    struct CustListParams { email: String, limit: i64 }
+    let list: stripe::List<stripe::Customer> = client
+        .get("/customers", &CustListParams { email: email.clone(), limit: 1 })
+        .await
+        .map_err(|e| anyhow!(e.to_string()))?;
+    if let Some(c) = list.data.get(0) {
+        return Ok(c.id.clone());
+    }
+
+    // Create a new customer
+    #[derive(Serialize)]
+    struct CustCreateParams { email: String, metadata: std::collections::HashMap<String, String> }
+    let mut md = std::collections::HashMap::new();
+    md.insert("user_id".to_string(), user_id.to_string());
+    let created: stripe::Customer = client
+        .post_form("/customers", &CustCreateParams { email, metadata: md })
+        .await
+        .map_err(|e| anyhow!(e.to_string()))?;
+    Ok(created.id)
+}
+
+/// GET /v1/billing/invoices?limit=20&starting_after=...
+pub async fn invoices_list(
+    State(state): State<AppState>,
+    SessionAuth(sess): SessionAuth,
+    Query(q): Query<ListQuery>,
+)-> Result<Json<InvoiceListResp>, ApiError> {
+    let client = stripe_client(&state).await?;
+    let customer_id = stripe_customer_for_user(&state, sess.user_id, &client).await?;
+
+    #[derive(Serialize)]
+    struct Params<'a> { customer: &'a str, limit: i64, #[serde(skip_serializing_if = "Option::is_none")] starting_after: Option<&'a str> }
+    let params = Params { customer: &customer_id, limit: q.limit.max(1).min(100), starting_after: q.starting_after.as_deref() };
+    let list: stripe::List<stripe::Invoice> = client
+        .get("/invoices", &params)
+        .await
+        .map_err(|e| anyhow!(e.to_string()))?;
+
+    let data = list.data.into_iter().map(|inv| {
+        InvoiceItem {
+            id: inv.id,
+            number: inv.number,
+            status: inv.status.map(|s| s.to_string()),
+            amount_due: inv.amount_due,
+            amount_paid: inv.amount_paid,
+            currency: inv.currency.map(|c| c.to_string()),
+            created: inv.created.map(|t| t as i64),
+            hosted_invoice_url: inv.hosted_invoice_url,
+            invoice_pdf: inv.invoice_pdf,
+        }
+    }).collect();
+
+    Ok(Json(InvoiceListResp { object: "list".to_string(), data, has_more: list.has_more }))
+}
+
+#[derive(Serialize)]
+pub struct PaymentMethodItem {
+    pub id: String,
+    pub brand: Option<String>,
+    pub last4: Option<String>,
+    pub exp_month: Option<i64>,
+    pub exp_year: Option<i64>,
+    #[serde(rename = "default")]
+    pub is_default: bool,
+}
+
+#[derive(Serialize)]
+pub struct PaymentMethodsResp {
+    pub data: Vec<PaymentMethodItem>,
+}
+
+/// GET /v1/billing/payment_methods
+pub async fn payment_methods_list(
+    State(state): State<AppState>,
+    SessionAuth(sess): SessionAuth,
+) -> Result<Json<PaymentMethodsResp>, ApiError> {
+    let client = stripe_client(&state).await?;
+    let customer_id = stripe_customer_for_user(&state, sess.user_id, &client).await?;
+
+    // Fetch customer to identify default_payment_method
+    let cust: stripe::Customer = client
+        .get(&format!("/customers/{}", customer_id), &())
+        .await
+        .map_err(|e| anyhow!(e.to_string()))?;
+    let default_pm = cust.invoice_settings.and_then(|s| s.default_payment_method).and_then(|pm| pm.id);
+
+    // List card payment methods
+    #[derive(Serialize)]
+    struct PmParams<'a> { #[serde(skip_serializing_if = "Option::is_none")] type_: Option<&'a str> }
+    let list: stripe::List<stripe::PaymentMethod> = client
+        .get(&format!("/customers/{}/payment_methods", customer_id), &PmParams { type_: Some("card") })
+        .await
+        .map_err(|e| anyhow!(e.to_string()))?;
+
+    let data = list.data.into_iter().map(|pm| {
+        let card = pm.card.clone();
+        PaymentMethodItem {
+            id: pm.id.clone(),
+            brand: card.as_ref().and_then(|c| c.brand.as_ref().map(|b| b.to_string())),
+            last4: card.as_ref().and_then(|c| c.last4.clone()),
+            exp_month: card.as_ref().and_then(|c| c.exp_month.map(|x| x as i64)),
+            exp_year: card.as_ref().and_then(|c| c.exp_year.map(|x| x as i64)),
+            is_default: default_pm.as_deref() == Some(pm.id.as_str()),
+        }
+    }).collect();
+    Ok(Json(PaymentMethodsResp { data }))
+}
+
+/// POST /v1/billing/payment_methods/{id}/default
+pub async fn payment_method_set_default(
+    State(state): State<AppState>,
+    SessionAuth(sess): SessionAuth,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let client = stripe_client(&state).await?;
+    let customer_id = stripe_customer_for_user(&state, sess.user_id, &client).await?;
+    #[derive(Serialize)]
+    struct Update { #[serde(rename = "invoice_settings[default_payment_method]")] default_pm: String }
+    let _cust: serde_json::Value = client
+        .post_form(&format!("/customers/{}", customer_id), &Update { default_pm: id })
+        .await
+        .map_err(|e| anyhow!(e.to_string()))?;
+    Ok(Json(serde_json::json!({"status":"ok"})))
+}
+
+/// DELETE /v1/billing/payment_methods/{id}
+pub async fn payment_method_detach(
+    State(state): State<AppState>,
+    SessionAuth(sess): SessionAuth,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let client = stripe_client(&state).await?;
+    // Ensure customer exists for access-control (no-op result)
+    let _ = stripe_customer_for_user(&state, sess.user_id, &client).await?;
+    let _pm: serde_json::Value = client
+        .post_form(&format!("/payment_methods/{}/detach", id), &())
+        .await
+        .map_err(|e| anyhow!(e.to_string()))?;
+    Ok(Json(serde_json::json!({"status":"ok"})))
+}
+
+#[derive(Serialize)]
+pub struct PortalResp { pub url: String }
+
+/// POST /v1/billing/customer_portal → { url }
+pub async fn customer_portal(
+    State(state): State<AppState>,
+    SessionAuth(sess): SessionAuth,
+) -> Result<Json<PortalResp>, ApiError> {
+    let client = stripe_client(&state).await?;
+    let customer_id = stripe_customer_for_user(&state, sess.user_id, &client).await?;
+
+    // Resolve website return URL
+    let web_base = std::env::var("WEB_ORIGIN")
+        .ok()
+        .or_else(|| std::env::var("CORS_ORIGINS").ok())
+        .and_then(|v| v.split(',').map(|s| s.trim()).find(|s| !s.is_empty()).map(|s| s.to_string()))
+        .unwrap_or_else(|| "http://localhost:3000".to_string());
+    let web_base = web_base.trim_end_matches('/').to_string();
+    let return_url = format!("{}/dashboard/billing", web_base);
+
+    #[derive(Serialize)]
+    struct PortalParams<'a> { customer: &'a str, return_url: &'a str }
+    #[derive(Deserialize)]
+    struct PortalOut { url: String }
+    let out: PortalOut = client
+        .post_form("/billing_portal/sessions", &PortalParams { customer: &customer_id, return_url: &return_url })
+        .await
+        .map_err(|e| anyhow!(e.to_string()))?;
+    Ok(Json(PortalResp { url: out.url }))
+}
+
+#[derive(Serialize)]
+pub struct SetupIntentResp { pub client_secret: String }
+
+/// POST /v1/billing/setup_intent → { client_secret }
+pub async fn setup_intent(
+    State(state): State<AppState>,
+    SessionAuth(sess): SessionAuth,
+) -> Result<Json<SetupIntentResp>, ApiError> {
+    let client = stripe_client(&state).await?;
+    let customer_id = stripe_customer_for_user(&state, sess.user_id, &client).await?;
+
+    #[derive(Serialize)]
+    struct Params<'a> {
+        customer: &'a str,
+        usage: &'a str,
+        #[serde(rename = "payment_method_types[]")]
+        payment_method_types: &'a str,
+    }
+
+    #[derive(Deserialize)]
+    struct Out { client_secret: Option<String> }
+    let out: Out = client
+        .post_form("/setup_intents", &Params { customer: &customer_id, usage: "off_session", payment_method_types: "card" })
+        .await
+        .map_err(|e| anyhow!(e.to_string()))?;
+    let secret = out.client_secret.ok_or_else(|| anyhow!("missing client_secret"))?;
+    Ok(Json(SetupIntentResp { client_secret: secret }))
 }

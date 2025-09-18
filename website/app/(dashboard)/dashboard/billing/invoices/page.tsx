@@ -3,18 +3,42 @@
 import { useEffect, useState } from "react";
 import Breadcrumbs from "@/app/components/Breadcrumbs";
 
-type Invoice = { id: string; date: string; amountUSD: number; status: "paid" | "open" | "void"; url?: string };
+type InvoiceVM = { id: string; created: number; amountUSD: number; status: string; url?: string };
 
 export default function InvoicesPage() {
-  const [rows, setRows] = useState<Invoice[]>([]);
+  const [rows, setRows] = useState<InvoiceVM[]>([]);
+  const [hasMore, setHasMore] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const [startingAfter, setStartingAfter] = useState<string | null>(null);
 
-  useEffect(() => {
-    // TODO: GET /api/billing/invoices
-    setRows([
-      { id: "inv_001", date: "2025-08-01", amountUSD: 29, status: "paid", url: "#" },
-      { id: "inv_002", date: "2025-09-01", amountUSD: 29, status: "open", url: "#" },
-    ]);
-  }, []);
+  async function load(next?: boolean) {
+    setLoading(true);
+    setErr(null);
+    try {
+      const qs = new URLSearchParams({ limit: "20" });
+      if (next && startingAfter) qs.set("starting_after", startingAfter);
+      const res = await fetch(`/api/billing/invoices?${qs.toString()}`, { cache: "no-store" });
+      if (!res.ok) throw new Error(await res.text());
+      const data = await res.json();
+      const items: InvoiceVM[] = (data.data || []).map((d: any) => ({
+        id: d.id,
+        created: Number(d.created || 0),
+        amountUSD: Number(d.amount_paid ?? d.amount_due ?? 0) / 100.0,
+        status: String(d.status || ""),
+        url: d.hosted_invoice_url || d.invoice_pdf || undefined,
+      }));
+      setHasMore(Boolean(data.has_more));
+      setStartingAfter(items.length ? items[items.length - 1].id : null);
+      setRows((prev) => next ? [...prev, ...items] : items);
+    } catch (e: any) {
+      setErr(e?.message || "failed to load");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  useEffect(() => { load(false); }, []);
 
   return (
     <main className="min-h-screen bg-neutral-950 text-neutral-100">
@@ -32,7 +56,7 @@ export default function InvoicesPage() {
                 {rows.map((r) => (
                   <tr key={r.id} className="border-t border-neutral-800">
                     <td className="px-4 py-3 font-medium">{r.id}</td>
-                    <td className="px-4 py-3">{new Date(r.date).toLocaleDateString()}</td>
+                    <td className="px-4 py-3">{r.created ? new Date(r.created * 1000).toLocaleDateString() : ""}</td>
                     <td className="px-4 py-3">${r.amountUSD.toFixed(2)}</td>
                     <td className="px-4 py-3">
                       <span className={[
@@ -50,6 +74,13 @@ export default function InvoicesPage() {
                 {!rows.length && <tr><td colSpan={5} className="px-4 py-6 text-center text-neutral-400">No invoices yet.</td></tr>}
               </tbody>
             </table>
+          </div>
+
+          {err && <div className="mt-3 text-sm text-red-400">{err}</div>}
+          <div className="mt-4">
+            <button disabled={loading || !hasMore} onClick={() => load(true)} className={`rounded-lg border border-neutral-700 px-3 py-2 text-sm ${hasMore ? 'hover:border-neutral-500 hover:bg-neutral-100/10' : 'opacity-50'}`}>
+              {loading ? 'Loading…' : hasMore ? 'Load more' : 'No more invoices'}
+            </button>
           </div>
         </div>
       </section>

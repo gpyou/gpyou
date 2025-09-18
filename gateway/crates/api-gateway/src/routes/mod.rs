@@ -122,6 +122,18 @@ pub fn routes() -> Router<AppState> {
         .route("/v1/billing/balance", get(billing::credit_balance))
         .route("/v1/billing/credits/summary", get(billing::credits_summary))
         .route("/v1/billing/stripe/webhook", post(billing::stripe_webhook))
+        .route("/v1/billing/invoices", get(billing::invoices_list))
+        .route("/v1/billing/payment_methods", get(billing::payment_methods_list))
+        .route(
+            "/v1/billing/payment_methods/{id}/default",
+            post(billing::payment_method_set_default),
+        )
+        .route(
+            "/v1/billing/payment_methods/{id}",
+            delete(billing::payment_method_detach),
+        )
+        .route("/v1/billing/customer_portal", post(billing::customer_portal))
+        .route("/v1/billing/setup_intent", post(billing::setup_intent))
         .route("/webhooks/stripe", post(stripe_webhook::stripe_webhook))
         .route("/internal/stripe/webhook", post(stripe_webhook::internal_webhook))
         // Usage (for dashboard charts)
