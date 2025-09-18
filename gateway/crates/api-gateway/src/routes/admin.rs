@@ -252,3 +252,190 @@ pub async fn admin_cancel_llm_job(
     tx.commit().await.map_err(|e| ApiError::Anyhow(e.into()))?;
     Ok(Json(serde_json::json!({"status":"ok"})))
 }
+
+// -------- Emissions Admin --------
+
+#[derive(Serialize, Deserialize, Clone)]
+pub struct EmissionsConfigDto {
+    pub prov_pool_gpy: Option<f64>,
+    pub prov_halflife_weeks: Option<f64>,
+    pub prov_genesis_epoch: Option<i64>,
+    pub prov_h0: Option<f64>,
+    pub prov_heart_halflife_weeks: Option<f64>,
+    pub prov_beta: Option<f64>,
+    pub prov_theta: Option<f64>,
+    pub prov_vram_baseline_gb: Option<f64>,
+    pub source: String,
+}
+
+async fn load_emissions_config(db: &crate::db::Db) -> EmissionsConfigDto {
+    let row = sqlx::query(
+        r#"SELECT prov_pool_gpy::float8, prov_halflife_weeks, prov_genesis_epoch,
+                   prov_h0, prov_heart_halflife_weeks, prov_beta, prov_theta, prov_vram_baseline_gb
+            FROM emissions_config WHERE singleton = true"#,
+    )
+    .fetch_optional(db)
+    .await
+    .ok()
+    .flatten();
+
+    if let Some(r) = row {
+        EmissionsConfigDto {
+            prov_pool_gpy: r.try_get::<f64, _>(0).ok(),
+            prov_halflife_weeks: r.try_get::<f64, _>(1).ok(),
+            prov_genesis_epoch: r.try_get::<i64, _>(2).ok(),
+            prov_h0: r.try_get::<f64, _>(3).ok(),
+            prov_heart_halflife_weeks: r.try_get::<f64, _>(4).ok(),
+            prov_beta: r.try_get::<f64, _>(5).ok(),
+            prov_theta: r.try_get::<f64, _>(6).ok(),
+            prov_vram_baseline_gb: r.try_get::<f64, _>(7).ok(),
+            source: "db".into(),
+        }
+    } else {
+        EmissionsConfigDto {
+            prov_pool_gpy: std::env::var("PROV_POOL_GPY").ok().and_then(|v| v.parse::<f64>().ok()),
+            prov_halflife_weeks: std::env::var("PROV_HALFLIFE_WEEKS").ok().and_then(|v| v.parse::<f64>().ok()),
+            prov_genesis_epoch: std::env::var("PROV_GENESIS_EPOCH").ok().and_then(|v| v.parse::<i64>().ok()),
+            prov_h0: std::env::var("PROV_H0").ok().and_then(|v| v.parse::<f64>().ok()),
+            prov_heart_halflife_weeks: std::env::var("PROV_HEART_HALFLIFE_WEEKS").ok().and_then(|v| v.parse::<f64>().ok()),
+            prov_beta: std::env::var("PROV_BETA").ok().and_then(|v| v.parse::<f64>().ok()),
+            prov_theta: std::env::var("PROV_THETA").ok().and_then(|v| v.parse::<f64>().ok()),
+            prov_vram_baseline_gb: std::env::var("PROV_VRAM_BASELINE_GB").ok().and_then(|v| v.parse::<f64>().ok()),
+            source: "env".into(),
+        }
+    }
+}
+
+pub async fn get_emissions_config(
+    State(state): State<AppState>,
+    _admin: Admin,
+) -> Result<Json<EmissionsConfigDto>, ApiError> {
+    let cfg = load_emissions_config(&state.db).await;
+    Ok(Json(cfg))
+}
+
+#[derive(Deserialize)]
+pub struct EmissionsUpdateDto {
+    pub prov_pool_gpy: Option<f64>,
+    pub prov_halflife_weeks: Option<f64>,
+    pub prov_genesis_epoch: Option<i64>,
+    pub prov_h0: Option<f64>,
+    pub prov_heart_halflife_weeks: Option<f64>,
+    pub prov_beta: Option<f64>,
+    pub prov_theta: Option<f64>,
+    pub prov_vram_baseline_gb: Option<f64>,
+}
+
+pub async fn update_emissions_config(
+    State(state): State<AppState>,
+    _admin: Admin,
+    Json(upd): Json<EmissionsUpdateDto>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    // Upsert singleton row; set only provided fields, keep others
+    // Simplify by inserting a row and then updating each field via COALESCE-like logic
+    sqlx::query("INSERT INTO emissions_config (singleton) VALUES (true) ON CONFLICT (singleton) DO NOTHING")
+        .execute(&state.db)
+        .await
+        .ok();
+
+    let _ = sqlx::query(
+        r#"UPDATE emissions_config SET
+              prov_pool_gpy = COALESCE($1, prov_pool_gpy),
+              prov_halflife_weeks = COALESCE($2, prov_halflife_weeks),
+              prov_genesis_epoch = COALESCE($3, prov_genesis_epoch),
+              prov_h0 = COALESCE($4, prov_h0),
+              prov_heart_halflife_weeks = COALESCE($5, prov_heart_halflife_weeks),
+              prov_beta = COALESCE($6, prov_beta),
+              prov_theta = COALESCE($7, prov_theta),
+              prov_vram_baseline_gb = COALESCE($8, prov_vram_baseline_gb),
+              updated_at = now()
+          WHERE singleton = true"#,
+    )
+    .bind(upd.prov_pool_gpy)
+    .bind(upd.prov_halflife_weeks)
+    .bind(upd.prov_genesis_epoch)
+    .bind(upd.prov_h0)
+    .bind(upd.prov_heart_halflife_weeks)
+    .bind(upd.prov_beta)
+    .bind(upd.prov_theta)
+    .bind(upd.prov_vram_baseline_gb)
+    .execute(&state.db)
+    .await
+    .map_err(|e| ApiError::Anyhow(e.into()))?;
+
+    Ok(Json(serde_json::json!({"status": "ok"})))
+}
+
+#[derive(Serialize)]
+pub struct EmissionsEpochSummary {
+    pub epoch: u64,
+    pub start: i64,
+    pub end: i64,
+    pub utilization: f64,
+    pub h_share: f64,
+    pub w_share: f64,
+    pub e_prov: f64,
+    pub e_work: f64,
+    pub e_hb: f64,
+}
+
+fn weekly_epoch(unix: i64) -> u64 { (unix.max(0) as u64) / 604_800 }
+fn epoch_bounds(epoch: u64) -> (i64, i64) { let s=(epoch*604_800) as i64; (s, s+604_800) }
+
+pub async fn get_emissions_recent(
+    State(state): State<AppState>,
+    _admin: Admin,
+    axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>,
+) -> Result<Json<Vec<EmissionsEpochSummary>>, ApiError> {
+    let cfg = load_emissions_config(&state.db).await;
+    let now = chrono::Utc::now().timestamp();
+    let current = weekly_epoch(now);
+    let count: u64 = params.get("count").and_then(|v| v.parse::<u64>().ok()).unwrap_or(8);
+
+    // Resolve params: fall back to defaults when None
+    let p_pool = cfg.prov_pool_gpy.unwrap_or(500_000_000.0);
+    let hl_p = cfg.prov_halflife_weeks.unwrap_or(156.0);
+    let h0 = cfg.prov_h0.unwrap_or(0.40);
+    let hl_h = cfg.prov_heart_halflife_weeks.unwrap_or(26.0);
+    let beta = cfg.prov_beta.unwrap_or(2.0);
+    let theta = cfg.prov_theta.unwrap_or(0.5);
+    let _v_baseline = cfg.prov_vram_baseline_gb.unwrap_or(24.0);
+    let genesis = cfg.prov_genesis_epoch.unwrap_or(0).max(0) as u64;
+    let d_p = (2f64).ln() / hl_p.max(1.0);
+    let d_h = (2f64).ln() / hl_h.max(1.0);
+
+    let mut out: Vec<EmissionsEpochSummary> = Vec::new();
+    for i in 0..count {
+        let ep = current.saturating_sub(i);
+        let (s, e) = epoch_bounds(ep);
+        let t_weeks = (ep.saturating_sub(genesis)) as f64;
+        let e_prov = p_pool * (1.0 - (-d_p).exp()) * (-(d_p * t_weeks)).exp();
+
+        // Utilization (global) for this window
+        let billable_minutes: f64 = sqlx::query_scalar(
+            r#"SELECT COALESCE(SUM(GREATEST(EXTRACT(EPOCH FROM (LEAST(COALESCE(l.ended_at,$2), $2) - GREATEST(l.leased_at, $1))) / 60.0, 0)), 0)
+               FROM llm_leases l
+               WHERE l.leased_at < $2 AND (l.ended_at IS NULL OR l.ended_at > $1) AND l.is_winner = true"#,
+        )
+        .bind(chrono::DateTime::<chrono::Utc>::from_timestamp(s, 0).ok_or_else(|| ApiError::Anyhow(anyhow::anyhow!("bad s")))?)
+        .bind(chrono::DateTime::<chrono::Utc>::from_timestamp(e, 0).ok_or_else(|| ApiError::Anyhow(anyhow::anyhow!("bad e")))?)
+        .fetch_one(&state.db)
+        .await
+        .unwrap_or(0.0);
+        let online_minutes: f64 = sqlx::query_scalar(
+            r#"SELECT COALESCE(SUM(1.0),0.0) FROM provider_heartbeats WHERE ts >= $1 AND ts < $2"#,
+        )
+        .bind(chrono::DateTime::<chrono::Utc>::from_timestamp(s, 0).ok_or_else(|| ApiError::Anyhow(anyhow::anyhow!("bad s")))?)
+        .bind(chrono::DateTime::<chrono::Utc>::from_timestamp(e, 0).ok_or_else(|| ApiError::Anyhow(anyhow::anyhow!("bad e")))?)
+        .fetch_one(&state.db)
+        .await
+        .unwrap_or(0.0);
+        let u = if online_minutes > 0.0 { (billable_minutes / online_minutes).clamp(0.0, 1.0) } else { 0.0 };
+        let h_share = (h0 * (-(d_h * t_weeks)).exp() * (1.0 - u).powf(beta)).clamp(0.0, 1.0);
+        let w_share = (1.0 - h_share).clamp(0.0, 1.0);
+        let e_work = e_prov * w_share;
+        let e_hb = e_prov * h_share;
+        out.push(EmissionsEpochSummary { epoch: ep, start: s, end: e, utilization: u, h_share, w_share, e_prov, e_work, e_hb });
+    }
+    Ok(Json(out))
+}

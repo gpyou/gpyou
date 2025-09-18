@@ -455,6 +455,8 @@ async fn build_epoch(args: &Args) -> Result<BuildArtifacts> {
                                     err_count: 0,
                                     latencies_ms: Vec::new(),
                                     usd_total: Decimal::ZERO,
+                                    tokens_total: 0,
+                                    provider_uuid: None,
                                 });
                         if (200..300).contains(&r.status_code) {
                             entry.ok_count += 1;
@@ -462,6 +464,8 @@ async fn build_epoch(args: &Args) -> Result<BuildArtifacts> {
                             entry.err_count += 1;
                         }
                         entry.latencies_ms.push(r.latency_ms);
+                        let tok = (r.prompt_tokens as i64 + r.output_tokens as i64).max(0) as u64;
+                        entry.tokens_total = entry.tokens_total.saturating_add(tok);
                         if let Some(us) = r
                             .price_usd
                             .as_deref()
@@ -480,6 +484,138 @@ async fn build_epoch(args: &Args) -> Result<BuildArtifacts> {
         }
     }
 
+    // ---------- Provider emissions & heartbeats math ----------
+    // Config: prefer DB emissions_config, fallback to env
+    let (mut prov_pool_gpy_opt, mut prov_halflife_weeks_opt, mut prov_genesis_epoch_opt, mut prov_h0_opt, mut prov_heart_halflife_weeks_opt, mut prov_beta_opt, mut prov_theta_opt, mut prov_vram_baseline_gb_opt): (Option<Decimal>, Option<f64>, Option<u64>, Option<f64>, Option<f64>, Option<f64>, Option<f64>, Option<f64>) = (None,None,None,None,None,None,None,None);
+    if !args.no_db {
+        if let Ok(db_url) = std::env::var("DATABASE_URL") {
+            if let Ok(pool) = db::connect(&db_url).await {
+                if let Ok(Some(r)) = sqlx::query("SELECT prov_pool_gpy::float8, prov_halflife_weeks, prov_genesis_epoch, prov_h0, prov_heart_halflife_weeks, prov_beta, prov_theta, prov_vram_baseline_gb FROM emissions_config WHERE singleton=true").fetch_optional(&pool).await {
+                    prov_pool_gpy_opt = r.try_get::<f64,_>(0).ok().and_then(|v| Decimal::try_from(v).ok());
+                    prov_halflife_weeks_opt = r.try_get::<f64,_>(1).ok();
+                    prov_genesis_epoch_opt = r.try_get::<i64,_>(2).ok().map(|x| x.max(0) as u64);
+                    prov_h0_opt = r.try_get::<f64,_>(3).ok();
+                    prov_heart_halflife_weeks_opt = r.try_get::<f64,_>(4).ok();
+                    prov_beta_opt = r.try_get::<f64,_>(5).ok();
+                    prov_theta_opt = r.try_get::<f64,_>(6).ok();
+                    prov_vram_baseline_gb_opt = r.try_get::<f64,_>(7).ok();
+                }
+            }
+        }
+    }
+    let p_pool = prov_pool_gpy_opt.or_else(|| std::env::var("PROV_POOL_GPY").ok().and_then(|v| Decimal::from_str_exact(&v).ok())).unwrap_or_else(|| Decimal::from(500_000_000u64));
+    let hl_p = prov_halflife_weeks_opt.or_else(|| std::env::var("PROV_HALFLIFE_WEEKS").ok().and_then(|v| v.parse::<f64>().ok())).unwrap_or(156.0);
+    let h0 = prov_h0_opt.or_else(|| std::env::var("PROV_H0").ok().and_then(|v| v.parse::<f64>().ok())).unwrap_or(0.40);
+    let hl_h = prov_heart_halflife_weeks_opt.or_else(|| std::env::var("PROV_HEART_HALFLIFE_WEEKS").ok().and_then(|v| v.parse::<f64>().ok())).unwrap_or(26.0);
+    let beta = prov_beta_opt.or_else(|| std::env::var("PROV_BETA").ok().and_then(|v| v.parse::<f64>().ok())).unwrap_or(2.0);
+    let theta = prov_theta_opt.or_else(|| std::env::var("PROV_THETA").ok().and_then(|v| v.parse::<f64>().ok())).unwrap_or(0.5);
+    let v_baseline = prov_vram_baseline_gb_opt.or_else(|| std::env::var("PROV_VRAM_BASELINE_GB").ok().and_then(|v| v.parse::<f64>().ok())).unwrap_or(24.0);
+    let genesis = prov_genesis_epoch_opt.or_else(|| std::env::var("PROV_GENESIS_EPOCH").ok().and_then(|v| v.parse::<u64>().ok())).unwrap_or(0);
+    let t_weeks = (timing.epoch.saturating_sub(genesis)) as f64;
+    let d_p = (2f64).ln() / hl_p.max(1.0);
+    let e_prov = {
+        // E_prov[t] = P_pool * (1 - e^(−d_P)) * e^(−d_P*t)
+        let one_minus = Decimal::try_from(1.0 - (-d_p).exp()).unwrap_or(Decimal::ONE);
+        let decay = Decimal::try_from((-(d_p * t_weeks)).exp()).unwrap_or(Decimal::ONE);
+        p_pool * one_minus * decay
+    };
+
+    // Global utilization U = billable_gpu_minutes / online_gpu_minutes
+    let (online_map, online_total_minutes): (BTreeMap<String, (f64, f64, f64)>, f64) = if !args.no_db {
+        if let Ok(db_url) = std::env::var("DATABASE_URL") {
+            match db::connect(&db_url).await {
+                Ok(pool) => {
+                    // Online minutes & readiness/perf/VRAM from heartbeats
+                    let rows = sqlx::query(
+                        r#"SELECT p.id, p.registry_provider_id, COUNT(h.*) AS samples,
+                                   AVG(CASE WHEN h.readiness_ok THEN 1.0 ELSE 0.0 END) AS ready_rate,
+                                   AVG(COALESCE(h.perf_norm,1.0)) AS perf_norm,
+                                   AVG(COALESCE(h.vram_gb,0)) AS vram_gb
+                            FROM providers p
+                            JOIN provider_heartbeats h ON h.provider_id = p.id
+                            WHERE h.ts >= $1 AND h.ts < $2
+                            GROUP BY p.id, p.registry_provider_id"#,
+                    )
+                    .bind(timing.window.start)
+                    .bind(timing.window.end)
+                    .fetch_all(&pool)
+                    .await
+                    .unwrap_or_default();
+                    let mut map: BTreeMap<String, (f64, f64, f64)> = BTreeMap::new();
+                    let mut total_online = 0f64;
+                    for r in rows {
+                        let provider_hex = if let Some(reg) = r.try_get::<Vec<u8>, _>("registry_provider_id").ok() {
+                            use ethers_core::types::H256; let h = H256::from_slice(&reg); format!("{:#x}", h)
+                        } else { continue };
+                        let samples: i64 = r.get::<i64,_>("samples");
+                        let ready_rate: f64 = r.get::<f64,_>("ready_rate");
+                        let perf_norm: f64 = r.get::<f64,_>("perf_norm");
+                        let vram_gb: f64 = r.get::<f64,_>("vram_gb");
+                        let online_min = samples as f64; // assume ~1 per minute
+                        total_online += online_min;
+                        map.insert(provider_hex, (online_min, ready_rate, (perf_norm * vram_gb).max(0.0)));
+                    }
+                    (map, total_online)
+                }
+                Err(_) => (BTreeMap::new(), 0.0),
+            }
+        } else { (BTreeMap::new(), 0.0) }
+    } else { (BTreeMap::new(), 0.0) };
+
+    let billable_total_minutes: f64 = if !args.no_db {
+        if let Ok(db_url) = std::env::var("DATABASE_URL") {
+            match db::connect(&db_url).await {
+                Ok(pool) => {
+                    let rows = sqlx::query(
+                        r#"SELECT l.provider_id, SUM(GREATEST(EXTRACT(EPOCH FROM (LEAST(COALESCE(l.ended_at,$2), $2) - GREATEST(l.leased_at, $1))) / 60.0, 0)) AS minutes
+                            FROM llm_leases l
+                            WHERE l.leased_at < $2 AND (l.ended_at IS NULL OR l.ended_at > $1)
+                              AND l.is_winner = true
+                            GROUP BY l.provider_id"#,
+                    )
+                    .bind(timing.window.start)
+                    .bind(timing.window.end)
+                    .fetch_all(&pool)
+                    .await
+                    .unwrap_or_default();
+                    rows.into_iter().map(|r| r.get::<f64,_>("minutes")).sum()
+                }
+                Err(_) => 0.0,
+            }
+        } else { 0.0 }
+    } else { 0.0 };
+
+    let u_global = if online_total_minutes > 0.0 { (billable_total_minutes / online_total_minutes).clamp(0.0, 1.0) } else { 0.0 };
+    let h_share = {
+        let d_h = (2f64).ln() / hl_h.max(1.0);
+        let decay = (-(d_h * t_weeks)).exp();
+        (h0 * decay * (1.0 - u_global).powf(beta)).clamp(0.0, 1.0)
+    };
+    let w_share = (1.0 - h_share).clamp(0.0, 1.0);
+
+    // Work weights
+    let mut work_weights: BTreeMap<String, f64> = BTreeMap::new();
+    for (prov, stats) in &per_provider {
+        let q = 1.0f64; // placeholder quality factor
+        let w = (stats.tokens_total as f64) * q;
+        if w > 0.0 { work_weights.insert(prov.clone(), w); }
+    }
+    let total_work_w: f64 = work_weights.values().sum();
+
+    // Heartbeat weights
+    let mut hb_weights: BTreeMap<String, f64> = BTreeMap::new();
+    for (prov, (online_min, ready_rate, perf_times_vram)) in &online_map {
+        if *online_min <= 0.0 { continue; }
+        let perf_cap = (perf_times_vram / v_baseline).clamp(0.0, 1.0);
+        let hb_w = *online_min * (*ready_rate) * perf_cap.powf(theta);
+        if hb_w > 0.0 { hb_weights.insert(prov.clone(), hb_w); }
+    }
+    let total_hb_w: f64 = hb_weights.values().sum();
+
+    // Pools
+    let e_work = e_prov * Decimal::try_from(w_share).unwrap_or(Decimal::ZERO);
+    let e_hb = e_prov * Decimal::try_from(h_share).unwrap_or(Decimal::ZERO);
+
     let mut leaves_nohash: Vec<(String, merkle::LeafNoHash)> = Vec::new();
     let mut allocations: Vec<ProviderAllocation> = Vec::new();
     let mut total_usd = Decimal::ZERO;
@@ -489,15 +625,18 @@ async fn build_epoch(args: &Args) -> Result<BuildArtifacts> {
     for (provider, stats) in &per_provider {
         let mul = qos::compute_multiplier(stats);
         let usd_adj = stats.usd_total * mul;
-        let gpy_decimal = if rho.is_zero() {
-            Decimal::ZERO
-        } else {
-            (usd_adj * payout_share) / rho
-        };
-        let gpy_wei = decimal_to_wei(gpy_decimal)?;
         total_usd += usd_adj;
-        total_gpy += gpy_decimal;
-        total_gpy_wei = total_gpy_wei.saturating_add(gpy_wei);
+        // Shares
+        let w_i = work_weights.get(provider).copied().unwrap_or(0.0);
+        let hb_i = hb_weights.get(provider).copied().unwrap_or(0.0);
+        let gpy_work = if total_work_w > 0.0 { e_work * Decimal::try_from(w_i / total_work_w).unwrap_or(Decimal::ZERO) } else { Decimal::ZERO };
+        let gpy_hb = if total_hb_w > 0.0 { e_hb * Decimal::try_from(hb_i / total_hb_w).unwrap_or(Decimal::ZERO) } else { Decimal::ZERO };
+        let gpy_total = gpy_work + gpy_hb;
+        let gpy_total_wei = decimal_to_wei(gpy_total)?;
+        let gpy_work_wei = decimal_to_wei(gpy_work)?;
+        let gpy_hb_wei = decimal_to_wei(gpy_hb)?;
+        total_gpy += gpy_total;
+        total_gpy_wei = total_gpy_wei.saturating_add(gpy_total_wei);
         let receipt_count = stats.ok_count + stats.err_count;
         leaves_nohash.push((
             provider.clone(),
@@ -505,16 +644,16 @@ async fn build_epoch(args: &Args) -> Result<BuildArtifacts> {
                 epoch: timing.epoch,
                 provider: provider.clone(),
                 usd_total: usd_adj,
-                rho_usd_per_gpy: rho,
-                payout_share,
-                gpy: gpy_wei,
+                rho_usd_per_gpy: Decimal::ZERO,
+                payout_share: Decimal::ZERO,
+                gpy: gpy_total_wei,
+                gpy_work: gpy_work_wei,
+                gpy_hb: gpy_hb_wei,
                 receipt_count,
+                provider_uuid: stats.provider_uuid,
             },
         ));
-        allocations.push(ProviderAllocation {
-            provider: provider.clone(),
-            amount_wei: gpy_wei,
-        });
+        allocations.push(ProviderAllocation { provider: provider.clone(), amount_wei: gpy_total_wei });
     }
 
     leaves_nohash.sort_by(|a, b| a.0.cmp(&b.0));
@@ -987,5 +1126,38 @@ mod tests {
         .await
         .expect("submit helper");
         assert_eq!(tx, H256::from_low_u64_be(99));
+    }
+
+    #[test]
+    fn provider_emissions_math() {
+        // E_prov pool decays with HL_P and t
+        let p_pool = 500_000_000f64;
+        let hl_p = 156.0;
+        let d_p = (2f64).ln() / hl_p;
+        let e0 = p_pool * (1.0 - (-d_p).exp()) * (-(d_p * 0.0)).exp();
+        let e52 = p_pool * (1.0 - (-d_p).exp()) * (-(d_p * 52.0)).exp();
+        assert!(e52 < e0);
+
+        // H_share sensitivity: increases as utilization drops
+        let h0 = 0.40;
+        let hl_h = 26.0;
+        let d_h = (2f64).ln() / hl_h;
+        let t = 0.0;
+        let h_u0 = (h0 * (-(d_h * t)).exp() * (1.0f64 - 0.0f64).powf(2.0)).clamp(0.0, 1.0);
+        let h_u5 = (h0 * (-(d_h * t)).exp() * (1.0f64 - 0.5f64).powf(2.0)).clamp(0.0, 1.0);
+        let h_u9 = (h0 * (-(d_h * t)).exp() * (1.0f64 - 0.9f64).powf(2.0)).clamp(0.0, 1.0);
+        assert!(h_u0 > h_u5 && h_u5 > h_u9);
+
+        // Sanity: split sums to pool
+        let w_share = 1.0 - h_u5;
+        let e_work = e0 * w_share;
+        let e_hb = e0 * h_u5;
+        // Two providers: work weights 1 and 3 → 25%/75%; hb weights 2 and 1 → 66%/33%
+        let gpy_work_a = e_work * (1.0 / 4.0);
+        let gpy_work_b = e_work * (3.0 / 4.0);
+        let gpy_hb_a = e_hb * (2.0 / 3.0);
+        let gpy_hb_b = e_hb * (1.0 / 3.0);
+        let total = gpy_work_a + gpy_work_b + gpy_hb_a + gpy_hb_b;
+        assert!((total - e0).abs() / e0 < 1e-9);
     }
 }

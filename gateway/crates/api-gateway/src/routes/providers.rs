@@ -30,7 +30,7 @@ pub struct Heartbeat {
     pub min_multiplier: Option<f64>,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Deserialize, Serialize, Clone)]
 pub struct GPUBrief {
     pub name: Option<String>,
     pub vram_gb: Option<i32>,
@@ -66,6 +66,23 @@ pub async fn heartbeat(
     ProviderAuth(p): ProviderAuth,
     Json(hb): Json<Heartbeat>,
 ) -> Result<Json<HeartbeatResp>, ApiError> {
+    // Pre-compute perf and VRAM from incoming payload (by reference) before we move fields into SQL JSON below
+    let (perf_norm_avg_hb, vram_gb_sum_hb) = {
+        let mut count = 0i32;
+        let mut perf_sum = 0.0f64;
+        let mut vram_sum = 0i32;
+        if !hb.gpus.is_empty() {
+            for g in hb.gpus.iter() {
+                if let Some(p) = g.perf_norm { perf_sum += p as f64; count += 1; }
+                if let Some(v) = g.vram_gb { vram_sum += v; }
+            }
+        } else if let Some(ref g) = hb.gpu {
+            if let Some(p) = g.perf_norm { perf_sum += p as f64; count += 1; }
+            if let Some(v) = g.vram_gb { vram_sum += v; }
+        }
+        let avg = if count > 0 { perf_sum / (count as f64) } else { 1.0 };
+        (avg, vram_sum.max(0))
+    };
     // upsert providers row
     sqlx::query(
         r#"
@@ -103,6 +120,16 @@ pub async fn heartbeat(
     .execute(&state.db)
     .await
     .map_err(|e| ApiError::Anyhow(e.into()))?;
+
+    // Log a heartbeat sample for emissions (best-effort)
+    let _ = sqlx::query(
+        "INSERT INTO provider_heartbeats (provider_id, ts, online, readiness_ok, perf_norm, vram_gb) VALUES ($1, now(), true, true, $2, $3)",
+    )
+    .bind(p.provider_id)
+    .bind(perf_norm_avg_hb)
+    .bind(vram_gb_sum_hb)
+    .execute(&state.db)
+    .await;
 
     let mut assigned: Vec<Assignment> = Vec::new();
 

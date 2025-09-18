@@ -9,17 +9,23 @@ pub struct LeafNoHash {
     pub rho_usd_per_gpy: Decimal,
     pub payout_share: Decimal,
     pub gpy: U256,
+    pub gpy_work: U256,
+    pub gpy_hb: U256,
     pub receipt_count: u64,
+    pub provider_uuid: Option<uuid::Uuid>,
 }
 
 #[derive(Clone, Debug, serde::Serialize)]
 pub struct LeafWithHash {
     pub epoch: u64,
     pub provider: String,
+    pub provider_uuid: Option<uuid::Uuid>,
     pub usd_total: String,
     pub rho_usd_per_gpy: String,
     pub payout_share: String,
     pub gpy: String,
+    pub gpy_work: String,
+    pub gpy_hb: String,
     pub receipt_count: u64,
     pub leaf_hash: String,
 }
@@ -34,13 +40,16 @@ pub fn canonical_json_without_hash(leaf: &LeafNoHash) -> String {
     use std::fmt::Write as _;
     let _ = write!(
         s,
-        "{{\"epoch\":{},\"provider\":\"{}\",\"usd_total\":\"{}\",\"rho_usd_per_gpy\":\"{}\",\"payout_share\":\"{}\",\"gpy\":\"{}\",\"receipt_count\":{}}}",
+        "{{\"epoch\":{},\"provider\":\"{}\",\"provider_uuid\":\"{}\",\"usd_total\":\"{}\",\"rho_usd_per_gpy\":\"{}\",\"payout_share\":\"{}\",\"gpy\":\"{}\",\"gpy_work\":\"{}\",\"gpy_hb\":\"{}\",\"receipt_count\":{}}}",
         leaf.epoch,
         leaf.provider,
+        leaf.provider_uuid.as_ref().map(|u| u.to_string()).unwrap_or_default(),
         to_decimal_str(&leaf.usd_total),
         to_decimal_str(&leaf.rho_usd_per_gpy),
         to_decimal_str(&leaf.payout_share),
         leaf.gpy.to_string(),
+        leaf.gpy_work.to_string(),
+        leaf.gpy_hb.to_string(),
         leaf.receipt_count
     );
     s
@@ -56,10 +65,13 @@ pub fn attach_hash(leaf: LeafNoHash) -> LeafWithHash {
     LeafWithHash {
         epoch: leaf.epoch,
         provider: leaf.provider,
+        provider_uuid: leaf.provider_uuid,
         usd_total: to_decimal_str(&leaf.usd_total),
         rho_usd_per_gpy: to_decimal_str(&leaf.rho_usd_per_gpy),
         payout_share: to_decimal_str(&leaf.payout_share),
         gpy: leaf.gpy.to_string(),
+        gpy_work: leaf.gpy_work.to_string(),
+        gpy_hb: leaf.gpy_hb.to_string(),
         receipt_count: leaf.receipt_count,
         leaf_hash: format!("0x{}", hex::encode(h)),
     }

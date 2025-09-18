@@ -189,6 +189,15 @@ pub fn routes() -> Router<AppState> {
             "/admin/pricing/overrides/{id}",
             delete(pricing::admin_override_delete),
         )
+        // Admin: emissions config and recent dashboard
+        .route(
+            "/admin/emissions/config",
+            get(admin::get_emissions_config).post(admin::update_emissions_config),
+        )
+        .route(
+            "/admin/emissions/recent",
+            get(admin::get_emissions_recent),
+        )
         // Providers (heartbeat + lease lifecycle)
         .route("/v1/providers/heartbeat", post(providers::heartbeat))
         .route("/v1/providers/ws", get(providers::ws_upgrade))

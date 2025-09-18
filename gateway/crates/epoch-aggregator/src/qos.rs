@@ -6,6 +6,8 @@ pub struct ProviderStats {
     pub err_count: u64,
     pub latencies_ms: Vec<i64>,
     pub usd_total: Decimal,
+    pub tokens_total: u64,
+    pub provider_uuid: Option<uuid::Uuid>,
 }
 
 fn p95(vals: &[i64]) -> Option<i64> {
