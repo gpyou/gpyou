@@ -145,3 +145,116 @@ async fn quote_override_yields_correct_totals() {
 
     let _ = child.kill();
 }
+
+// The following tests exercise admin pricing overrides against a real Postgres with
+// migrations applied. They are ignored by default. To run, set a real
+// TEST_DATABASE_URL and remove `#[ignore]` or run with `--ignored`.
+
+#[tokio::test]
+#[ignore]
+async fn admin_override_precedence_over_provider_bid() {
+    use api_gateway::config::Config;
+    use sqlx::PgPool;
+
+    let database_url = std::env::var("TEST_DATABASE_URL").expect("TEST_DATABASE_URL required");
+    std::env::set_var("DATABASE_URL", &database_url);
+    std::env::set_var("PRICING_DYNAMIC", "true");
+
+    let db = PgPool::connect(&database_url).await.unwrap();
+    let redis_pool = app_redis::connect("redis://127.0.0.1:6379").await.unwrap();
+    let cfg = Config::from_env().unwrap();
+
+    // Seed a provider bid
+    let provider = "00000000-0000-0000-0000-000000000001".to_string();
+    let model = "test-model".to_string();
+    sqlx::query(
+        r#"INSERT INTO provider_pricing (provider, model, region, price_usd_per_1k_prompt, price_usd_per_1k_output, price_usd_per_wu, effective_from, ttl_secs, source)
+            VALUES ($1,$2,'*', 0.02, 0.04, 0.01, now(), 600, 'provider')"#,
+    )
+    .bind(&provider)
+    .bind(&model)
+    .execute(&db)
+    .await
+    .unwrap();
+
+    // Add an override: +50%
+    sqlx::query(
+        r#"INSERT INTO provider_pricing_overrides (provider_id, model_id, region, delta_pct, created_at)
+            VALUES ($1,$2,'*', 50.0, now())"#,
+    )
+    .bind(uuid::Uuid::parse_str(&provider).unwrap())
+    .bind(&model)
+    .execute(&db)
+    .await
+    .unwrap();
+
+    // Price with provider context should reflect override
+    let res = price_and_wu(
+        &db,
+        &redis_pool,
+        &cfg,
+        &model,
+        1000,
+        0,
+        Some("*"),
+        None,
+        Some(&provider),
+        None,
+    )
+    .await;
+    assert!((res.price_usd_per_1k_prompt - 0.03).abs() < 1e-9); // 0.02 * 1.5
+}
+
+#[tokio::test]
+#[ignore]
+async fn admin_override_expiry_behavior() {
+    use api_gateway::config::Config;
+    use sqlx::PgPool;
+
+    let database_url = std::env::var("TEST_DATABASE_URL").expect("TEST_DATABASE_URL required");
+    std::env::set_var("DATABASE_URL", &database_url);
+    std::env::set_var("PRICING_DYNAMIC", "true");
+
+    let db = PgPool::connect(&database_url).await.unwrap();
+    let redis_pool = app_redis::connect("redis://127.0.0.1:6379").await.unwrap();
+    let cfg = Config::from_env().unwrap();
+
+    let provider = "00000000-0000-0000-0000-000000000002".to_string();
+    let model = "test-model".to_string();
+    sqlx::query(
+        r#"INSERT INTO provider_pricing (provider, model, region, price_usd_per_1k_prompt, price_usd_per_1k_output, price_usd_per_wu, effective_from, ttl_secs, source)
+            VALUES ($1,$2,'*', 0.02, 0.04, 0.01, now(), 600, 'provider')"#,
+    )
+    .bind(&provider)
+    .bind(&model)
+    .execute(&db)
+    .await
+    .unwrap();
+
+    // Add an override that already expired
+    sqlx::query(
+        r#"INSERT INTO provider_pricing_overrides (provider_id, model_id, region, delta_pct, created_at, expires_at)
+            VALUES ($1,$2,'*', 100.0, now() - interval '10 seconds', now() - interval '5 seconds')"#,
+    )
+    .bind(uuid::Uuid::parse_str(&provider).unwrap())
+    .bind(&model)
+    .execute(&db)
+    .await
+    .unwrap();
+
+    let res = price_and_wu(
+        &db,
+        &redis_pool,
+        &cfg,
+        &model,
+        1000,
+        0,
+        Some("*"),
+        None,
+        Some(&provider),
+        None,
+    )
+    .await;
+    // Should not double the price since override is expired
+    assert!((res.price_usd_per_1k_prompt - 0.02).abs() < 1e-9);
+}

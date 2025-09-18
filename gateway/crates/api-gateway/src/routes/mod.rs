@@ -190,6 +190,15 @@ pub fn routes() -> Router<AppState> {
             "/admin/pricing/overrides/{id}",
             delete(pricing::admin_override_delete),
         )
+        // Versioned admin overrides endpoints (preferred)
+        .route(
+            "/v1/admin/pricing/overrides",
+            get(pricing::admin_override_list).post(pricing::admin_override_create),
+        )
+        .route(
+            "/v1/admin/pricing/overrides/{id}",
+            delete(pricing::admin_override_delete),
+        )
         // Admin: emissions config and recent dashboard
         .route(
             "/admin/emissions/config",

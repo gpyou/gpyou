@@ -170,6 +170,44 @@ pub async fn price_and_wu(
                     usd_per_1k_output = row.get("price_usd_per_1k_output");
                     usd_per_wu = row.get("price_usd_per_wu");
                     source = "provider";
+
+                    // Apply latest active admin override for this scope (provider/model/region)
+                    if let Ok(ovr) = sqlx::query(
+                        r#"SELECT delta_pct, floor, ceiling
+                            FROM provider_pricing_overrides
+                            WHERE (provider_id IS NULL OR provider_id = $1::uuid)
+                              AND (model_id   IS NULL OR model_id   = $2)
+                              AND (region     IS NULL OR region     = $3)
+                              AND (expires_at IS NULL OR expires_at > now())
+                            ORDER BY created_at DESC
+                            LIMIT 1"#,
+                    )
+                    .bind(pid)
+                    .bind(model)
+                    .bind(region_q)
+                    .fetch_optional(db)
+                    .await
+                    {
+                        if let Some(ovr) = ovr {
+                            let delta: Option<f64> = ovr.try_get("delta_pct").ok();
+                            let floor: Option<f64> = ovr.try_get("floor").ok();
+                            let ceil: Option<f64> = ovr.try_get("ceiling").ok();
+                            let mult = delta.map(|d| 1.0 + d / 100.0).unwrap_or(1.0);
+                            usd_per_1k_prompt *= mult;
+                            usd_per_1k_output *= mult;
+                            usd_per_wu *= mult;
+                            if let Some(f) = floor {
+                                usd_per_1k_prompt = usd_per_1k_prompt.max(f);
+                                usd_per_1k_output = usd_per_1k_output.max(f);
+                                usd_per_wu = usd_per_wu.max(f);
+                            }
+                            if let Some(c) = ceil {
+                                usd_per_1k_prompt = usd_per_1k_prompt.min(c);
+                                usd_per_1k_output = usd_per_1k_output.min(c);
+                                usd_per_wu = usd_per_wu.min(c);
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -306,6 +344,7 @@ pub async fn load_provider_pricing_snapshot(db: &Db) -> PricingSnapshot {
                 WHERE (provider_id IS NULL OR provider_id = $1::uuid)
                   AND (model_id IS NULL OR model_id = $2)
                   AND (region IS NULL OR region = $3)
+                  AND (expires_at IS NULL OR expires_at > now())
                 ORDER BY created_at DESC
                 LIMIT 1"#,
         )

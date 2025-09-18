@@ -196,6 +196,10 @@ pub struct AdminOverrideCreate {
     pub floor: Option<f64>,
     pub ceiling: Option<f64>,
     pub reason: Option<String>,
+    #[serde(default)]
+    pub ttl_secs: Option<i64>,
+    #[serde(default)]
+    pub expires_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 #[derive(serde::Deserialize, serde::Serialize)]
@@ -206,23 +210,65 @@ pub async fn admin_override_create(
     _admin: Admin,
     Json(body): Json<AdminOverrideCreate>,
 ) -> Result<Json<AdminOverrideCreateResp>, crate::errors::ApiError> {
-    let id = Uuid::now_v7();
     let region = body.region.as_deref().map(|s| s.trim().to_lowercase());
-    sqlx::query(
-        r#"INSERT INTO provider_pricing_overrides (id, provider_id, model_id, region, delta_pct, floor, ceiling, reason)
-            VALUES ($1,$2,$3,$4,$5,$6,$7,$8)"#,
+    let expires_at = match (body.expires_at, body.ttl_secs) {
+        (Some(ts), _) => Some(ts),
+        (None, Some(ttl)) if ttl > 0 => Some(chrono::Utc::now() + chrono::Duration::seconds(ttl)),
+        _ => None,
+    };
+
+    // Upsert by scope (provider_id, model_id, region) using NULL-safe equality
+    let existing: Option<Uuid> = sqlx::query_scalar(
+        r#"SELECT id FROM provider_pricing_overrides
+            WHERE provider_id IS NOT DISTINCT FROM $1::uuid
+              AND model_id   IS NOT DISTINCT FROM $2
+              AND region     IS NOT DISTINCT FROM $3
+            ORDER BY created_at DESC
+            LIMIT 1"#,
     )
-    .bind(id)
     .bind(body.provider_id)
     .bind(body.model_id.as_deref())
     .bind(region.as_deref())
-    .bind(body.delta_pct)
-    .bind(body.floor)
-    .bind(body.ceiling)
-    .bind(body.reason.as_deref())
-    .execute(&state.db)
+    .fetch_optional(&state.db)
     .await
     .map_err(|e| crate::errors::ApiError::Anyhow(e.into()))?;
+
+    let id = if let Some(eid) = existing {
+        sqlx::query(
+            r#"UPDATE provider_pricing_overrides
+                SET delta_pct=$2, floor=$3, ceiling=$4, reason=$5, expires_at=$6, created_at=now()
+              WHERE id=$1"#,
+        )
+        .bind(eid)
+        .bind(body.delta_pct)
+        .bind(body.floor)
+        .bind(body.ceiling)
+        .bind(body.reason.as_deref())
+        .bind(expires_at)
+        .execute(&state.db)
+        .await
+        .map_err(|e| crate::errors::ApiError::Anyhow(e.into()))?;
+        eid
+    } else {
+        let id = Uuid::now_v7();
+        sqlx::query(
+            r#"INSERT INTO provider_pricing_overrides (id, provider_id, model_id, region, delta_pct, floor, ceiling, reason, expires_at)
+                VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)"#,
+        )
+        .bind(id)
+        .bind(body.provider_id)
+        .bind(body.model_id.as_deref())
+        .bind(region.as_deref())
+        .bind(body.delta_pct)
+        .bind(body.floor)
+        .bind(body.ceiling)
+        .bind(body.reason.as_deref())
+        .bind(expires_at)
+        .execute(&state.db)
+        .await
+        .map_err(|e| crate::errors::ApiError::Anyhow(e.into()))?;
+        id
+    };
 
     Ok(Json(AdminOverrideCreateResp { id }))
 }
@@ -252,6 +298,8 @@ pub struct AdminOverrideView {
     pub ceiling: Option<f64>,
     pub reason: Option<String>,
     pub created_at: chrono::DateTime<chrono::Utc>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 pub async fn admin_override_list(
@@ -259,7 +307,7 @@ pub async fn admin_override_list(
     _admin: Admin,
 ) -> Result<Json<Vec<AdminOverrideView>>, crate::errors::ApiError> {
     let rows = sqlx::query(
-        r#"SELECT id, provider_id, model_id, region, delta_pct, floor, ceiling, reason, created_at
+        r#"SELECT id, provider_id, model_id, region, delta_pct, floor, ceiling, reason, created_at, expires_at
             FROM provider_pricing_overrides
             ORDER BY created_at DESC
             LIMIT 500"#,
@@ -280,6 +328,7 @@ pub async fn admin_override_list(
             ceiling: r.try_get("ceiling").ok(),
             reason: r.try_get("reason").ok().flatten(),
             created_at: r.get("created_at"),
+            expires_at: r.try_get("expires_at").ok(),
         })
         .collect();
 
