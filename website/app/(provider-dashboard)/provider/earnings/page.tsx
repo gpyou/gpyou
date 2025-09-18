@@ -78,7 +78,10 @@ export default function ProviderEarningsPage() {
     if (!wc) throw new Error("Wallet not connected");
     const [from] = await wc.requestAccounts();
     const functionName = to && to !== "0x0000000000000000000000000000000000000000" ? "claimTo" : "claim";
-    const args = functionName === "claimTo" ? [epochId, to as Address, amountWei, proof] : [epochId, amountWei, proof];
+    const argsClaim = [epochId, amountWei, proof as readonly Hex[]] as const;
+    const argsClaimTo = [epochId, to as Address, amountWei, proof as readonly Hex[]] as const;
+    const args: readonly [bigint, bigint, readonly Hex[]] | readonly [bigint, Address, bigint, readonly Hex[]] =
+      functionName === "claimTo" ? argsClaimTo : argsClaim;
     const client = getPublicClient();
     // Send via injected provider
     const tx = await wc.rawProvider.request({

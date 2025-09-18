@@ -1,9 +1,10 @@
+import { NextRequest } from "next/server";
 import { GATEWAY_BASE } from "@/lib/env";
 
 export const dynamic = "force-dynamic"; // ensure no caching/static
 
-export async function GET(req: Request, ctx: { params: { id: string } }) {
-  const { id } = ctx.params;
+export async function GET(req: NextRequest, ctx: { params: Promise<{ id: string }> }) {
+  const { id } = await ctx.params;
   try {
     const target = `${GATEWAY_BASE}/v1/studio/jobs/${encodeURIComponent(id)}/events`;
     const res = await fetch(target, {
@@ -30,4 +31,3 @@ export async function GET(req: Request, ctx: { params: { id: string } }) {
     });
   }
 }
-

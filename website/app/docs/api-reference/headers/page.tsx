@@ -1,4 +1,5 @@
 import { forModel } from "@/lib/pricing";
+export const dynamic = "force-dynamic";
 
 export default async function VramHeadersPage() {
   const nano = await forModel("nano");

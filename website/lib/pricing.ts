@@ -37,15 +37,17 @@ export async function getPublicPricing(): Promise<PublicPricing> {
 export async function creditsPer1k(modelId: string, region?: string): Promise<number> {
   const p = await getPublicPricing();
   const r = region ?? "global";
-  const exact = p.models.find((m) => m.modelId === modelId && m.region === r);
+  const models = Array.isArray((p as any)?.models) ? (p as any).models as PublicModelPrice[] : [];
+  const exact = models.find((m) => m.modelId === modelId && m.region === r);
   if (exact) return exact.per1kTokensCredits;
-  const fallback = p.models.find((m) => m.modelId === modelId);
+  const fallback = models.find((m) => m.modelId === modelId);
   return fallback?.per1kTokensCredits ?? 0;
 }
 
 export async function wuCredits(): Promise<number> {
   const p = await getPublicPricing();
-  return p.studioWU[0]?.wuCredits ?? 0;
+  const studio = Array.isArray((p as any)?.studioWU) ? (p as any).studioWU as StudioWURate[] : [];
+  return studio[0]?.wuCredits ?? 0;
 }
 
 // Compatibility shims (kept for existing docs)

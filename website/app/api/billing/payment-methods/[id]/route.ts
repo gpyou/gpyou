@@ -1,8 +1,9 @@
+import { NextRequest } from "next/server";
 import { GATEWAY_BASE } from "@/lib/env";
 
-export async function DELETE(req: Request, { params }: { params: { id: string } }) {
+export async function DELETE(req: NextRequest, ctx: { params: Promise<{ id: string }> }) {
   try {
-    const id = params.id;
+    const { id } = await ctx.params;
     const res = await fetch(`${GATEWAY_BASE}/v1/billing/payment_methods/${encodeURIComponent(id)}`, {
       method: "DELETE",
       headers: { cookie: req.headers.get("cookie") || "" },
@@ -17,4 +18,3 @@ export async function DELETE(req: Request, { params }: { params: { id: string } 
     return Response.json({ error: e?.message || "unknown error" }, { status: 500 });
   }
 }
-

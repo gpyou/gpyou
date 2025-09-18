@@ -2,6 +2,7 @@
 
 import type { CSSProperties } from "react";
 import { forModel } from "@/lib/pricing";
+export const dynamic = "force-dynamic";
 
 type CSSVars = CSSProperties & {
   "--c-copper"?: string;

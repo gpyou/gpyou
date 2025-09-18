@@ -5,7 +5,6 @@ import { useEffect, useState } from "react";
 import { GATEWAY_BASE, RELAY_BASE, setToLS, getFromLS } from "@/lib/env";
 import { fetchJson, withProviderAuth, type JsonResult } from "@/lib/http";
 import ResultPanel from "@/app/components/ResultPanel";
-import { fetchJson } from "@/lib/http";
 
 function getLS<T>(k: string, d: T): T { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch { return d; } }
 

@@ -1,7 +1,8 @@
+import { NextRequest } from "next/server";
 import { GATEWAY_BASE } from "@/lib/env";
 
-export async function GET(req: Request, ctx: { params: { id: string } }) {
-  const { id } = ctx.params;
+export async function GET(req: NextRequest, ctx: { params: Promise<{ id: string }> }) {
+  const { id } = await ctx.params;
   try {
     const res = await fetch(`${GATEWAY_BASE}/v1/studio/jobs/${encodeURIComponent(id)}`, {
       method: "GET",
@@ -15,8 +16,8 @@ export async function GET(req: Request, ctx: { params: { id: string } }) {
   }
 }
 
-export async function DELETE(req: Request, ctx: { params: { id: string } }) {
-  const { id } = ctx.params;
+export async function DELETE(req: NextRequest, ctx: { params: Promise<{ id: string }> }) {
+  const { id } = await ctx.params;
   try {
     const res = await fetch(`${GATEWAY_BASE}/v1/studio/jobs/${encodeURIComponent(id)}`, {
       method: "DELETE",
@@ -29,4 +30,3 @@ export async function DELETE(req: Request, ctx: { params: { id: string } }) {
     return new Response(JSON.stringify({ error: e?.message || "unknown error" }), { status: 500 });
   }
 }
-
