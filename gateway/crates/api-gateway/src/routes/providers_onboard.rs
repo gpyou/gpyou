@@ -30,7 +30,7 @@ fn is_e164(phone: &str) -> bool { regex::Regex::new(r"^\+[1-9][0-9]{6,14}$").unw
 
 fn hash_code(c: &str) -> Vec<u8> { let mut h=Sha256::new(); h.update(c.as_bytes()); h.finalize().to_vec() }
 
-fn rand_code_6() -> String { format!("{:06}", rand::thread_rng().gen_range(0..1_000_000)) }
+fn rand_code_6() -> String { format!("{:06}", rand::rng().random_range(0..1_000_000)) }
 
 fn canonicalize_json(value: &JsonValue) -> String {
     fn sort(v: &JsonValue) -> JsonValue {
@@ -319,7 +319,7 @@ pub async fn bench_init(State(state): State<AppState>, headers: HeaderMap, Json(
     let (pid, _claims) = require_onboard_token(&state, &headers).await?;
     // Generate nonce
     let mut raw = [0u8; 24];
-    rand::thread_rng().fill_bytes(&mut raw);
+    rand::rng().fill_bytes(&mut raw);
     let nonce_b64 = URL_SAFE_NO_PAD.encode(raw);
     // Cache in redis with short TTL
     if let Ok(mut conn) = state.redis.get().await { let _: Result<(), _> = conn.set_ex(format!("onb:bench:{pid}"), &nonce_b64, 900).await; }

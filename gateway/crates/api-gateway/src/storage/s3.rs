@@ -101,3 +101,27 @@ pub async fn put_object_bytes(
         .await?;
     Ok(())
 }
+
+pub async fn list_keys_with_suffix(
+    cfg: &Config,
+    bucket: &str,
+    prefix: &str,
+    suffix: &str,
+) -> anyhow::Result<Vec<String>> {
+    let client = client_from_cfg(cfg).await?;
+    let mut out: Vec<String> = Vec::new();
+    let mut continuation: Option<String> = None;
+    loop {
+        let mut req = client.list_objects_v2().bucket(bucket).prefix(prefix);
+        if let Some(token) = continuation.as_deref() { req = req.continuation_token(token.to_string()); }
+        let resp = req.send().await?;
+        let contents = resp.contents();
+        for obj in contents {
+            if let Some(k) = obj.key() {
+                if k.ends_with(suffix) { out.push(k.to_string()); }
+            }
+        }
+        if resp.is_truncated().unwrap_or(false) { continuation = resp.next_continuation_token().map(|s| s.to_string()); } else { break; }
+    }
+    Ok(out)
+}

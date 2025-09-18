@@ -3,19 +3,24 @@
 import { useEffect, useMemo, useState } from "react";
 import Breadcrumbs from "@/app/components/Breadcrumbs";
 
-type Claim = { weekEnding: string; project: string; gpy: number; status: "unclaimed" | "pending" | "claimed"; tx?: string; proofUrl?: string };
+type Claim = { epoch: number; amountWei: string; gpy: number; status: "unclaimed" | "pending" | "claimed"; tx?: string; proofUrl?: string };
 
 export default function PayoutsPage() {
   const [rows, setRows] = useState<Claim[]>([]);
-  const [project, setProject] = useState("all");
 
   useEffect(() => {
-    // TODO: GET /api/onchain/payouts?project=...
-    setRows([
-      { weekEnding: "2025-08-24", project: "Default", gpy: 62.5, status: "claimed", tx: "0xabc…123", proofUrl: "#" },
-      { weekEnding: "2025-08-31", project: "Default", gpy: 71.2, status: "unclaimed", proofUrl: "#" },
-    ]);
-  }, [project]);
+    (async () => {
+      try {
+        const res = await fetch("/api/providers/payouts/summary?limit=12", { cache: "no-store" });
+        if (!res.ok) throw new Error(await res.text());
+        const data = await res.json();
+        const items: Claim[] = (data.data || []).map((d: any) => ({ epoch: Number(d.epoch), amountWei: String(d.amount_wei), gpy: Number(d.amount_wei) / 1e18, status: "unclaimed" }));
+        setRows(items);
+      } catch {
+        setRows([]);
+      }
+    })();
+  }, []);
 
   const totals = useMemo(() => ({
     gpy: rows.reduce((a, r) => a + r.gpy, 0),
@@ -52,14 +57,13 @@ export default function PayoutsPage() {
           <div className="mt-6 overflow-x-auto rounded-2xl border border-neutral-800">
             <table className="w-full min-w-[820px] table-fixed border-collapse text-sm">
               <thead className="bg-neutral-900/60 text-left text-neutral-300">
-                <tr>{["Week ending", "Project", "Amount (GPY)", "Status", "Proof", "Transaction"].map((h) => <th key={h} className="px-4 py-3 font-medium">{h}</th>)}</tr>
+                <tr>{["Epoch", "Amount (GPY)", "Status", "Proof", "Transaction"].map((h) => <th key={h} className="px-4 py-3 font-medium">{h}</th>)}</tr>
               </thead>
               <tbody>
                 {rows.map((r) => (
-                  <tr key={r.weekEnding} className="border-t border-neutral-800">
-                    <td className="px-4 py-3">{new Date(r.weekEnding).toDateString()}</td>
-                    <td className="px-4 py-3">{r.project}</td>
-                    <td className="px-4 py-3">{r.gpy.toFixed(2)}</td>
+                  <tr key={r.epoch} className="border-t border-neutral-800">
+                    <td className="px-4 py-3">{r.epoch}</td>
+                    <td className="px-4 py-3">{r.gpy.toFixed(4)}</td>
                     <td className="px-4 py-3">
                       <span className={[
                         "rounded-md px-2 py-0.5 text-xs",
@@ -68,11 +72,13 @@ export default function PayoutsPage() {
                         "bg-neutral-800 text-neutral-300 border border-neutral-700"
                       ].join(" ")}>{r.status}</span>
                     </td>
-                    <td className="px-4 py-3">{r.proofUrl ? <a href={r.proofUrl} target="_blank" className="text-cyan-300 hover:text-cyan-200">View proof</a> : "—"}</td>
+                    <td className="px-4 py-3">
+                      <a href={`/api/providers/payouts/proof?epoch=${r.epoch}`} target="_blank" className="text-cyan-300 hover:text-cyan-200">View proof</a>
+                    </td>
                     <td className="px-4 py-3">{r.tx ? <a href={`https://arbiscan.io/tx/${r.tx}`} target="_blank" className="text-cyan-300 hover:text-cyan-200">Arbiscan</a> : "—"}</td>
                   </tr>
                 ))}
-                {!rows.length && <tr><td colSpan={6} className="px-4 py-6 text-center text-neutral-400">No payouts found.</td></tr>}
+                {!rows.length && <tr><td colSpan={5} className="px-4 py-6 text-center text-neutral-400">No payouts found.</td></tr>}
               </tbody>
             </table>
           </div>

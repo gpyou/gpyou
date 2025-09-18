@@ -1,4 +1,4 @@
-use sqlx::{postgres::PgRow, Row, Postgres, Transaction};
+use sqlx::{Row, Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::db::Db;
@@ -157,7 +157,7 @@ pub async fn finalize_for_job(db: &Db, reservation_tx_id: Uuid, actual_credits: 
         Ok(Some(tx_id))
     } else {
         // Refund the surplus (positive adjustment)
-        let tx_id = tx_insert_idem(db, user_id, "adjustment", (-delta), reference.as_deref(), Some(&idem), true).await?;
+        let tx_id = tx_insert_idem(db, user_id, "adjustment", -delta, reference.as_deref(), Some(&idem), true).await?;
         Ok(Some(tx_id))
     }
 }

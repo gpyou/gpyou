@@ -27,6 +27,7 @@ pub mod studio;
 pub mod usage;
 pub mod well_known;
 pub mod providers_onboard;
+pub mod provider_payouts;
 pub mod rebates;
 
 #[derive(Clone)]
@@ -201,6 +202,10 @@ pub fn routes() -> Router<AppState> {
         // Providers (heartbeat + lease lifecycle)
         .route("/v1/providers/heartbeat", post(providers::heartbeat))
         .route("/v1/providers/ws", get(providers::ws_upgrade))
+        // Provider payouts (proofs)
+        .route("/v1/providers/payouts/epochs", get(provider_payouts::list_epochs))
+        .route("/v1/providers/payouts/proof", get(provider_payouts::get_proof))
+        .route("/v1/providers/payouts/summary", get(provider_payouts::summary))
         .route(
             "/v1/studio/leases/{lease_id}/progress",
             post(providers::lease_progress),

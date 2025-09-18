@@ -1,7 +1,6 @@
 use std::time::Duration;
 
 use tokio_util::sync::CancellationToken;
-use sqlx::Row;
 use tracing::info;
 
 use crate::routes::AppState;
