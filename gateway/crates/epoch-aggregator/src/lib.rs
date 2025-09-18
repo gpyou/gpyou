@@ -117,6 +117,7 @@ pub struct BuildArtifacts {
     pub(crate) allocations: Vec<ProviderAllocation>,
     pub proofs: BTreeMap<String, Vec<[u8; 32]>>,
     pub invalid: Vec<io::InvalidReceipt>,
+    pub exclusions: Vec<io::EpochExclusion>,
 }
 
 #[derive(Clone, Debug)]
@@ -521,30 +522,32 @@ async fn build_epoch(args: &Args) -> Result<BuildArtifacts> {
     };
 
     // Global utilization U = billable_gpu_minutes / online_gpu_minutes
-    let (online_map, online_total_minutes): (BTreeMap<String, (f64, f64, f64)>, f64) = if !args.no_db {
+    let (online_map, online_total_minutes): (BTreeMap<String, (f64, f64, f64, f64)>, f64) = if !args.no_db {
         if let Ok(db_url) = std::env::var("DATABASE_URL") {
             match db::connect(&db_url).await {
                 Ok(pool) => {
                     // Online minutes & readiness/perf/VRAM from heartbeats
                     let rows = sqlx::query(
-                        r#"SELECT p.id, p.registry_provider_id, COUNT(h.*) AS samples,
+                        r#"SELECT p.id, p.registry_provider_id, p.payout_address, COUNT(h.*) AS samples,
                                    AVG(CASE WHEN h.readiness_ok THEN 1.0 ELSE 0.0 END) AS ready_rate,
                                    AVG(COALESCE(h.perf_norm,1.0)) AS perf_norm,
                                    AVG(COALESCE(h.vram_gb,0)) AS vram_gb
                             FROM providers p
                             JOIN provider_heartbeats h ON h.provider_id = p.id
                             WHERE h.ts >= $1 AND h.ts < $2
-                            GROUP BY p.id, p.registry_provider_id"#,
+                            GROUP BY p.id, p.registry_provider_id, p.payout_address"#,
                     )
                     .bind(timing.window.start)
                     .bind(timing.window.end)
                     .fetch_all(&pool)
                     .await
                     .unwrap_or_default();
-                    let mut map: BTreeMap<String, (f64, f64, f64)> = BTreeMap::new();
+                    let mut map: BTreeMap<String, (f64, f64, f64, f64)> = BTreeMap::new();
                     let mut total_online = 0f64;
                     for r in rows {
-                        let provider_hex = if let Some(reg) = r.try_get::<Vec<u8>, _>("registry_provider_id").ok() {
+                        let provider_hex = if let Some(payout) = r.try_get::<Option<String>, _>("payout_address").ok().flatten() {
+                            payout
+                        } else if let Some(reg) = r.try_get::<Vec<u8>, _>("registry_provider_id").ok() {
                             use ethers_core::types::H256; let h = H256::from_slice(&reg); format!("{:#x}", h)
                         } else { continue };
                         let samples: i64 = r.get::<i64,_>("samples");
@@ -553,7 +556,7 @@ async fn build_epoch(args: &Args) -> Result<BuildArtifacts> {
                         let vram_gb: f64 = r.get::<f64,_>("vram_gb");
                         let online_min = samples as f64; // assume ~1 per minute
                         total_online += online_min;
-                        map.insert(provider_hex, (online_min, ready_rate, (perf_norm * vram_gb).max(0.0)));
+                        map.insert(provider_hex, (online_min, ready_rate, (perf_norm * vram_gb).max(0.0), vram_gb));
                     }
                     (map, total_online)
                 }
@@ -604,7 +607,7 @@ async fn build_epoch(args: &Args) -> Result<BuildArtifacts> {
 
     // Heartbeat weights
     let mut hb_weights: BTreeMap<String, f64> = BTreeMap::new();
-    for (prov, (online_min, ready_rate, perf_times_vram)) in &online_map {
+    for (prov, (online_min, ready_rate, perf_times_vram, _vram_avg)) in &online_map {
         if *online_min <= 0.0 { continue; }
         let perf_cap = (perf_times_vram / v_baseline).clamp(0.0, 1.0);
         let hb_w = *online_min * (*ready_rate) * perf_cap.powf(theta);
@@ -618,9 +621,40 @@ async fn build_epoch(args: &Args) -> Result<BuildArtifacts> {
 
     let mut leaves_nohash: Vec<(String, merkle::LeafNoHash)> = Vec::new();
     let mut allocations: Vec<ProviderAllocation> = Vec::new();
+    let mut exclusions: Vec<io::EpochExclusion> = Vec::new();
     let mut total_usd = Decimal::ZERO;
     let mut total_gpy = Decimal::ZERO;
     let mut total_gpy_wei = U256::zero();
+
+    // Eligibility thresholds
+    let readiness_min: f64 = std::env::var("READINESS_MIN_RATE")
+        .ok()
+        .and_then(|v| v.parse::<f64>().ok())
+        .unwrap_or(0.95);
+    let min_vram_opt: Option<f64> = std::env::var("PROV_MIN_VRAM_GB").ok().and_then(|v| v.parse::<f64>().ok());
+
+    // Registered providers: payout_address -> is_registered (status=approved AND registry_provider_id present)
+    let mut registered: BTreeMap<String, bool> = BTreeMap::new();
+    if !args.no_db {
+        if let Ok(db_url) = std::env::var("DATABASE_URL") {
+            if let Ok(pool) = db::connect(&db_url).await {
+                if let Ok(rows) = sqlx::query("SELECT payout_address, status, (registry_provider_id IS NOT NULL) AS has_regid FROM providers")
+                    .fetch_all(&pool)
+                    .await
+                {
+                    for r in rows {
+                        let payout: Option<String> = r.try_get("payout_address").ok();
+                        if let Some(pa) = payout.filter(|s| !s.is_empty()) {
+                            let status: String = r.try_get::<String, _>("status").unwrap_or_else(|_| "pending".into());
+                            let has_regid: bool = r.try_get::<bool, _>("has_regid").unwrap_or(false);
+                            let ok = status == "approved" && has_regid;
+                            registered.insert(pa, ok);
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     for (provider, stats) in &per_provider {
         let mul = qos::compute_multiplier(stats);
@@ -629,8 +663,38 @@ async fn build_epoch(args: &Args) -> Result<BuildArtifacts> {
         // Shares
         let w_i = work_weights.get(provider).copied().unwrap_or(0.0);
         let hb_i = hb_weights.get(provider).copied().unwrap_or(0.0);
-        let gpy_work = if total_work_w > 0.0 { e_work * Decimal::try_from(w_i / total_work_w).unwrap_or(Decimal::ZERO) } else { Decimal::ZERO };
-        let gpy_hb = if total_hb_w > 0.0 { e_hb * Decimal::try_from(hb_i / total_hb_w).unwrap_or(Decimal::ZERO) } else { Decimal::ZERO };
+        let mut gpy_work = if total_work_w > 0.0 { e_work * Decimal::try_from(w_i / total_work_w).unwrap_or(Decimal::ZERO) } else { Decimal::ZERO };
+        let mut gpy_hb = if total_hb_w > 0.0 { e_hb * Decimal::try_from(hb_i / total_hb_w).unwrap_or(Decimal::ZERO) } else { Decimal::ZERO };
+
+        // Eligibility gates
+        let mut reasons: Vec<String> = Vec::new();
+        let is_registered = registered.get(provider).copied().unwrap_or(false);
+        if !is_registered {
+            reasons.push("unregistered".into());
+        }
+        if let Some((_min, ready, _pv, vram_avg)) = online_map.get(provider).copied() {
+            if ready < readiness_min {
+                reasons.push(format!("readiness_below_{:.2}", readiness_min));
+            }
+            if let Some(min_vram) = min_vram_opt {
+                if vram_avg < min_vram {
+                    reasons.push("vram_below_min".into());
+                }
+            }
+        } else {
+            // No heartbeat data this epoch → treat as not ready
+            reasons.push(format!("readiness_below_{:.2}", readiness_min));
+        }
+        if reasons.iter().any(|r| r == "unregistered") || reasons.iter().any(|r| r.starts_with("readiness_below_")) {
+            gpy_work = Decimal::ZERO;
+            gpy_hb = Decimal::ZERO;
+        } else if reasons.iter().any(|r| r == "vram_below_min") {
+            // Only zero heartbeat portion if under VRAM minimum
+            gpy_hb = Decimal::ZERO;
+        }
+        if !reasons.is_empty() {
+            exclusions.push(io::EpochExclusion { provider: provider.clone(), reasons: reasons.clone() });
+        }
         let gpy_total = gpy_work + gpy_hb;
         let gpy_total_wei = decimal_to_wei(gpy_total)?;
         let gpy_work_wei = decimal_to_wei(gpy_work)?;
@@ -694,6 +758,7 @@ async fn build_epoch(args: &Args) -> Result<BuildArtifacts> {
         allocations,
         proofs,
         invalid,
+        exclusions,
     })
 }
 fn decimal_to_wei(value: Decimal) -> Result<U256> {
@@ -746,6 +811,7 @@ fn write_local_artifacts(args: &Args, build: &BuildArtifacts) -> Result<LocalArt
         total_gpy: build.total_gpy.normalize().to_string(),
         generated_at: build.generated_at.clone(),
         signer_kid: build.signer_kid,
+        exclusions: build.exclusions.clone(),
     };
 
     let mut proofs_acceptance: BTreeMap<String, Vec<String>> = BTreeMap::new();

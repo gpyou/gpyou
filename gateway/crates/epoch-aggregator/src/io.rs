@@ -17,12 +17,20 @@ pub struct EpochMeta {
     pub total_gpy: String,
     pub generated_at: String,
     pub signer_kid: i32,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub exclusions: Vec<EpochExclusion>,
 }
 
 #[derive(Serialize)]
 pub struct EpochWindow {
     pub start: i64,
     pub end: i64,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct EpochExclusion {
+    pub provider: String,
+    pub reasons: Vec<String>,
 }
 
 pub fn ensure_dir(path: &std::path::Path) -> Result<()> {
@@ -143,4 +151,30 @@ pub fn write_acceptance_root(out_dir: &std::path::Path, epoch: u64, root_hex: &s
     let path = out_dir.join(format!("root-{}.txt", epoch));
     std::fs::write(&path, format!("{}\n", root_hex))
         .with_context(|| format!("write {}", path.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn exclusions_serialize_when_present() {
+        let meta = EpochMeta {
+            epoch: 1234,
+            window: EpochWindow { start: 0, end: 1 },
+            merkle_root: "0x00".into(),
+            rho_usd_per_gpy: "0.5".into(),
+            rho_source: "test".into(),
+            payout_share: "0.6".into(),
+            provider_count: 2,
+            total_receipts: 10,
+            total_usd: "1.23".into(),
+            total_gpy: "4.56".into(),
+            generated_at: "2025-01-01T00:00:00Z".into(),
+            signer_kid: 1,
+            exclusions: vec![EpochExclusion { provider: "0xabc".into(), reasons: vec!["unregistered".into()] }],
+        };
+        let s = serde_json::to_string(&meta).unwrap();
+        assert!(s.contains("exclusions"));
+        assert!(s.contains("unregistered"));
+    }
 }
