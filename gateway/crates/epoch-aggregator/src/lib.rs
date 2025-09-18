@@ -6,6 +6,7 @@ pub mod merkle;
 pub mod providers;
 pub mod qos;
 pub mod verify;
+pub mod rebates;
 
 use aggregator_core::{
     chain,
@@ -144,6 +145,14 @@ pub struct RunResult {
 
 pub async fn run_epoch(args: &Args) -> Result<RunResult> {
     let build = build_epoch(args).await?;
+    // Compute and write customer rebates for this epoch (best-effort, requires DATABASE_URL)
+    if !args.no_db {
+        if let Ok(db_url) = std::env::var("DATABASE_URL") {
+            if let Ok(pool) = db::connect(&db_url).await {
+                let _ = rebates::compute_and_write(&pool, build.timing.epoch, &build.timing.window).await;
+            }
+        }
+    }
     let local = write_local_artifacts(args, &build)?;
 
     let mut publish_result = None;

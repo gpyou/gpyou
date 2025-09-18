@@ -27,6 +27,7 @@ pub mod studio;
 pub mod usage;
 pub mod well_known;
 pub mod providers_onboard;
+pub mod rebates;
 
 #[derive(Clone)]
 pub struct AppState {
@@ -142,6 +143,9 @@ pub fn routes() -> Router<AppState> {
         .route("/internal/stripe/webhook", post(stripe_webhook::internal_webhook))
         // Usage (for dashboard charts)
         .route("/v1/usage/daily", get(usage::daily))
+        // Rebates (user-scoped)
+        .route("/v1/rebates/summary", get(rebates::rebates_summary))
+        .route("/v1/rebates/history", get(rebates::rebates_history))
         .route(
             "/api/orgs/{id}/sso",
             get(orgs::get_sso_config).post(orgs::set_sso_config),

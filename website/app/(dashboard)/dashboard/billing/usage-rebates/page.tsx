@@ -1,20 +1,52 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import Breadcrumbs from "@/app/components/Breadcrumbs";
 
-type Rebate = { weekEnding: string; tokens: number; gpyRebate: number; status: "pending" | "credited" };
+type RebateTx = { id: string; epoch: number; kind: string; amount_gpy: number; usd_reference?: number; created: number };
 
 export default function UsageRebatesPage() {
-  const [rows] = useState<Rebate[]>([
-    { weekEnding: "2025-08-24", tokens: 1_250_000, gpyRebate: 50, status: "credited" },
-    { weekEnding: "2025-08-31", tokens: 1_800_000, gpyRebate: 72, status: "pending" },
-  ]);
+  const [summary, setSummary] = useState<{ epoch: number; r_effective_gpy_per_usd: number; lifetime_gpy: number } | null>(null);
+  const [rows, setRows] = useState<RebateTx[]>([]);
+  const [cursor, setCursor] = useState<string | null>(null);
+  const [hasMore, setHasMore] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [err, setErr] = useState<string | null>(null);
 
-  const totals = useMemo(() => ({
-    tokens: rows.reduce((a, r) => a + r.tokens, 0),
-    gpy: rows.reduce((a, r) => a + r.gpyRebate, 0),
-  }), [rows]);
+  async function load(initial = false) {
+    setLoading(true);
+    setErr(null);
+    try {
+      const [sres, hres] = await Promise.all([
+        fetch(`/api/rebates/summary`, { cache: "no-store" }),
+        fetch(`/api/rebates/history?limit=20${cursor && !initial ? `&cursor=${encodeURIComponent(cursor)}` : ''}`, { cache: "no-store" }),
+      ]);
+      if (!sres.ok) throw new Error(await sres.text());
+      if (!hres.ok) throw new Error(await hres.text());
+      const sdata = await sres.json();
+      setSummary(sdata);
+      const hdata = await hres.json();
+      const items: RebateTx[] = (hdata.data || []).map((d: any) => ({
+        id: d.id,
+        epoch: Number(d.epoch),
+        kind: String(d.kind),
+        amount_gpy: Number(d.amount_gpy || 0),
+        usd_reference: d.usd_reference != null ? Number(d.usd_reference) : undefined,
+        created: Number(d.created || 0),
+      }));
+      setHasMore(Boolean(hdata.has_more));
+      setCursor(hdata.next_cursor || null);
+      setRows((prev) => initial ? items : [...prev, ...items]);
+    } catch (e: any) {
+      setErr(e?.message || "failed to load");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  useEffect(() => { load(true); }, []);
+
+  const lifetime = useMemo(() => rows.reduce((a, r) => a + (r.kind === 'grant' ? r.amount_gpy : 0), 0), [rows]);
 
   return (
     <main className="min-h-screen bg-neutral-950 text-neutral-100">
@@ -24,37 +56,38 @@ export default function UsageRebatesPage() {
           <h1 className="mt-3 text-3xl font-semibold tracking-tight">GPY usage rebates</h1>
           <p className="mt-2 text-sm text-neutral-400">When enabled, a portion of your spend is rebated in GPY each week.</p>
 
-          <div className="mt-6 grid gap-3 sm:grid-cols-2">
-            <Stat label="Lifetime tokens" value={totals.tokens.toLocaleString()} />
-            <Stat label="Lifetime rebates (GPY)" value={totals.gpy.toLocaleString()} />
+          <div className="mt-6 grid gap-3 sm:grid-cols-3">
+            <Stat label="Current week rate (GPY/USD)" value={summary ? summary.r_effective_gpy_per_usd.toFixed(4) : (loading ? '—' : '0.0000')} />
+            <Stat label="Lifetime rebates (GPY)" value={(summary?.lifetime_gpy ?? lifetime).toLocaleString(undefined, { maximumFractionDigits: 4 })} />
+            <Stat label="Epoch" value={summary?.epoch ?? '—'} />
           </div>
 
           <div className="mt-6 overflow-x-auto rounded-2xl border border-neutral-800">
             <table className="w-full min-w-[720px] table-fixed border-collapse text-sm">
               <thead className="bg-neutral-900/60 text-left text-neutral-300">
-                <tr>{["Week ending", "Tokens", "Rebate (GPY)", "Status"].map((h) => <th key={h} className="px-4 py-3 font-medium">{h}</th>)}</tr>
+                <tr>{["When", "Epoch", "Type", "Rebate (GPY)", "USD ref"].map((h) => <th key={h} className="px-4 py-3 font-medium">{h}</th>)}</tr>
               </thead>
               <tbody>
                 {rows.map((r) => (
-                  <tr key={r.weekEnding} className="border-t border-neutral-800">
-                    <td className="px-4 py-3">{new Date(r.weekEnding).toDateString()}</td>
-                    <td className="px-4 py-3">{r.tokens.toLocaleString()}</td>
-                    <td className="px-4 py-3">{r.gpyRebate.toLocaleString()}</td>
-                    <td className="px-4 py-3">
-                      <span className={[
-                        "rounded-md px-2 py-0.5 text-xs",
-                        r.status === "credited" ? "bg-emerald-900/40 text-emerald-300 border border-emerald-900" :
-                        "bg-amber-900/40 text-amber-300 border border-amber-900"
-                      ].join(" ")}>{r.status}</span>
-                    </td>
+                  <tr key={r.id} className="border-t border-neutral-800">
+                    <td className="px-4 py-3">{r.created ? new Date(r.created).toLocaleDateString() : ''}</td>
+                    <td className="px-4 py-3">{r.epoch}</td>
+                    <td className="px-4 py-3">{r.kind}</td>
+                    <td className="px-4 py-3">{r.amount_gpy.toLocaleString(undefined, { maximumFractionDigits: 4 })}</td>
+                    <td className="px-4 py-3">{r.usd_reference != null ? `$${r.usd_reference.toFixed(2)}` : '—'}</td>
                   </tr>
                 ))}
-                {!rows.length && <tr><td colSpan={4} className="px-4 py-6 text-center text-neutral-400">No rebates yet.</td></tr>}
+                {!rows.length && !loading && <tr><td colSpan={5} className="px-4 py-6 text-center text-neutral-400">No rebates yet.</td></tr>}
               </tbody>
             </table>
           </div>
 
-          <p className="mt-3 text-xs text-neutral-500">Rebates post after weekly reconciliation. Exchange rate is captured at posting time.</p>
+          <div className="mt-4">
+            <button disabled={!hasMore || loading} onClick={() => load(false)} className={`rounded-lg border border-neutral-700 px-3 py-2 text-sm ${hasMore ? 'hover:border-neutral-500 hover:bg-neutral-100/10' : 'opacity-50'}`}>{loading ? 'Loading…' : hasMore ? 'Load more' : 'No more'}</button>
+            {err && <span className="ml-3 text-sm text-red-400">{err}</span>}
+          </div>
+
+          <p className="mt-3 text-xs text-neutral-500">Rebates post after weekly reconciliation. Effective rate caps and budgets adjust weekly.</p>
         </div>
       </section>
     </main>
