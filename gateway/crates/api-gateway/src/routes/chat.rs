@@ -1,4 +1,9 @@
-use std::sync::Arc;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
 use std::time::{Duration, Instant};
 
 use axum::{extract::State, http::HeaderMap, response::Response, Json};
@@ -11,8 +16,8 @@ use tracing::{error, info, instrument, warn};
 use uuid::Uuid;
 
 use super::AppState;
+use crate::dispatch::hedge::{self, HedgePolicy};
 use crate::relay;
-use crate::dispatch::hedge::{HedgePolicy, build_plan};
 use crate::{
     auth::ApiAuth,
     idempotency::{compute_dedup_sha, get as idem_get, put as idem_put},
@@ -109,7 +114,7 @@ pub async fn chat_completions(
     .fetch_optional(&state.db)
     .await
     .ok()
-    .and_then(|r| r.map(|row| row.get::<Uuid,_>("id")));
+    .and_then(|r| r.map(|row| row.get::<Uuid, _>("id")));
 
     // Persist LLM job lifecycle: insert PENDING (or reuse existing)
     let job_id = prior_job_opt.unwrap_or_else(Uuid::now_v7);
@@ -117,9 +122,15 @@ pub async fn chat_completions(
     let spec_val = upstream.clone();
     // Derive params subset (temperature, max_tokens, etc.)
     let mut params = serde_json::Map::new();
-    if let Some(t) = payload.temperature { params.insert("temperature".into(), serde_json::json!(t)); }
-    if let Some(mt) = payload.max_tokens { params.insert("max_tokens".into(), serde_json::json!(mt)); }
-    if let Some(tp) = payload.top_p { params.insert("top_p".into(), serde_json::json!(tp)); }
+    if let Some(t) = payload.temperature {
+        params.insert("temperature".into(), serde_json::json!(t));
+    }
+    if let Some(mt) = payload.max_tokens {
+        params.insert("max_tokens".into(), serde_json::json!(mt));
+    }
+    if let Some(tp) = payload.top_p {
+        params.insert("top_p".into(), serde_json::json!(tp));
+    }
     let params_val = serde_json::Value::Object(params);
     let _ = sqlx::query(
         r#"
@@ -207,10 +218,12 @@ pub async fn chat_completions(
             });
 
         // Mark RUNNING just before contacting provider (best-effort)
-        let _ = sqlx::query("UPDATE llm_jobs SET status='RUNNING', started_at=now(), updated_at=now() WHERE id=$1")
-            .bind(job_id)
-            .execute(&state.db)
-            .await;
+        let _ = sqlx::query(
+            "UPDATE llm_jobs SET status='RUNNING', started_at=now(), updated_at=now() WHERE id=$1",
+        )
+        .bind(job_id)
+        .execute(&state.db)
+        .await;
 
         let upstream_res = http
             .post(&url)
@@ -298,11 +311,13 @@ pub async fn chat_completions(
             &body_vec,
             status.as_u16() as i32,
             "chat.completions",
-            schedule
-                .as_ref()
-                .map(|s| s.primary.provider_id.clone()),
+            schedule.as_ref().map(|s| s.primary.provider_id.clone()),
             schedule.as_ref().and_then(|s| s.quote_id),
-            schedule.as_ref().map(|s| s.hedge_group_id.clone().unwrap_or_else(|| s.decision_id.clone())),
+            schedule.as_ref().map(|s| {
+                s.hedge_group_id
+                    .clone()
+                    .unwrap_or_else(|| s.decision_id.clone())
+            }),
         )
         .await;
 
@@ -413,11 +428,18 @@ pub async fn chat_completions(
     };
     // Prepare lease ids per provider: ensure an ASSIGNED lease exists for each planned provider
     // Primary uses scheduler-provided lease_id; backup gets a new id we insert here.
-    let mut lease_ids_by_provider: std::collections::HashMap<String, Uuid> = std::collections::HashMap::new();
+    let mut lease_ids_by_provider: std::collections::HashMap<String, Uuid> =
+        std::collections::HashMap::new();
     // Hedge group id used to correlate hedged attempts across leases and receipts
-    let hedge_group: String = sched.hedge_group_id.clone().unwrap_or_else(|| sched.decision_id.clone());
+    let hedge_group: String = sched
+        .hedge_group_id
+        .clone()
+        .unwrap_or_else(|| sched.decision_id.clone());
     // TTL seconds hint for assigned leases
-    let ttl_secs_hint: i64 = sched.ttl_seconds.unwrap_or_else(|| (state.cfg.lease_assigned_ttl_ms / 1000) as i32).max(1) as i64;
+    let ttl_secs_hint: i64 = sched
+        .ttl_seconds
+        .unwrap_or_else(|| (state.cfg.lease_assigned_ttl_ms / 1000) as i32)
+        .max(1) as i64;
     // Insert/ensure primary lease
     if let (Ok(primary_lease), Ok(primary_pid)) = (
         Uuid::parse_str(&sched.lease_id),
@@ -459,12 +481,20 @@ pub async fn chat_completions(
             .await;
         }
     }
-    let policy = HedgePolicy::for_model_region(&state.cfg, &payload.model, state.cfg.region.as_deref());
-    let plan = build_plan(&sched, &policy);
-    // let primary_url = build_url(&sched.primary.base_url);
+    let policy =
+        HedgePolicy::for_model_region(&state.cfg, &payload.model, state.cfg.region.as_deref());
+    let plan = hedge::build_plan(&sched, &policy);
+    let fanout_count = plan.fanout as i64;
+    let fanout_label = fanout_count.to_string();
     let model_label = payload.model.clone();
     let region_label = state.cfg.region.clone().unwrap_or_else(|| "".to_string());
-    if sched.backup.is_some() {
+    crate::metrics::GPY_HEDGE_FANOUT
+        .with_label_values(&[&model_label])
+        .set(fanout_count);
+    crate::metrics::GPY_HEDGE_FANOUT_TOTAL
+        .with_label_values(&[&model_label, &fanout_label])
+        .inc();
+    if fanout_count > 1 {
         crate::metrics::HEDGE_ATTEMPTS_TOTAL
             .with_label_values(&[&model_label, &region_label])
             .inc();
@@ -472,9 +502,6 @@ pub async fn chat_completions(
         crate::metrics::GPY_HEDGE_ATTEMPTS_TOTAL
             .with_label_values(&[&model_label, &region_label])
             .inc();
-        // GPY fanout: 1 or 2
-        let fanout = if sched.backup.is_some() { 2 } else { 1 };
-        crate::metrics::GPY_HEDGE_FANOUT.with_label_values(&[&model_label]).set(fanout);
     }
 
     let (tx, rx) = mpsc::channel::<Result<Bytes, reqwest::Error>>(64);
@@ -482,6 +509,7 @@ pub async fn chat_completions(
     let output_backup = Arc::new(Mutex::new(String::new()));
     let winner: Arc<Mutex<Option<&'static str>>> = Arc::new(Mutex::new(None));
     let winner_provider: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+    let winner_committed = Arc::new(AtomicBool::new(false));
     let primary_started = Arc::new(Mutex::new(false));
     let backup_started = Arc::new(Mutex::new(false));
     let ttft_recorded = Arc::new(Mutex::new(false));
@@ -503,17 +531,20 @@ pub async fn chat_completions(
         let ttft_rec = ttft_recorded.clone();
         let winner_ref = winner.clone();
         let notify = hedge_expedite.clone();
+        let winner_commit = winner_committed.clone();
         let ttfb_ms = policy.ttfb_p95_ms.max(100) as u64;
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(ttfb_ms)).await;
             let got_ttft = { *ttft_rec.lock().await };
             let has_winner = { winner_ref.lock().await.is_some() };
-            if !got_ttft && !has_winner { notify.notify_waiters(); }
+            if !got_ttft && !has_winner && !winner_commit.load(Ordering::SeqCst) {
+                notify.notify_waiters();
+            }
         });
     }
 
     // PRIMARY (first plan entry)
-    if let Some(first_entry) = plan.get(0).cloned() {
+    if let Some(first_entry) = plan.entries.get(0).cloned() {
         let state2 = state.clone();
         // ensure each spawned task gets its own copy of the data it needs
         let http = http.clone();
@@ -536,31 +567,60 @@ pub async fn chat_completions(
         let backup_provider_id = sched.backup.as_ref().map(|b| b.provider_id.clone());
         let lease_ids = lease_ids_by_provider.clone();
         let lease_id_for_this = lease_ids.get(&pid).cloned();
+        let winner_committed_cl = winner_committed.clone();
         tokio::spawn(async move {
-            if first_entry.delay_ms > 0 { tokio::time::sleep(Duration::from_millis(first_entry.delay_ms as u64)).await; }
+            if first_entry.delay_ms > 0 {
+                tokio::time::sleep(Duration::from_millis(first_entry.delay_ms as u64)).await;
+            }
             {
                 let mut ps = primary_started_flag.lock().await;
                 *ps = true;
             }
-            let mut rb = http.post(build_url(&first_entry.target.base_url))
+            let mut rb = http
+                .post(build_url(&first_entry.target.base_url))
                 .header("Content-Type", "application/json")
                 .body(body.clone());
-            if let Some(lid) = lease_id_for_this { rb = rb.header("X-GPY-Lease-ID", lid.to_string()); }
-            let res = rb
-                .send()
-                .await;
+            if let Some(ref lid) = lease_id_for_this {
+                rb = rb.header("X-GPY-Lease-ID", lid.to_string());
+            }
+            let mut lease_id_for_ack = lease_id_for_this.clone();
+            let mut lease_id_for_chunk = lease_id_for_this.clone();
+            let res = rb.send().await;
             match res {
                 Ok(up) if up.status().is_success() => {
-                    // Soft-ACK: mark lease RUNNING for this provider
-                    if let Some(lid) = lease_id_for_this {
-                        let _ = sqlx::query("UPDATE llm_leases SET status='RUNNING', acked_at=now() WHERE id=$1")
-                            .bind(lid).execute(&state2.db).await;
+                    let mut ack_winner_lid = None;
+                    if let Some(lid) = lease_id_for_ack.take() {
+                        let _ = sqlx::query(
+                            "UPDATE llm_leases SET status='RUNNING', acked_at=now() WHERE id=$1",
+                        )
+                        .bind(lid)
+                        .execute(&state2.db)
+                        .await;
+                        if winner_committed_cl
+                            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+                            .is_ok()
+                        {
+                            {
+                                let mut wp = winner_pid.lock().await;
+                                *wp = Some(pid.clone());
+                            }
+                            ack_winner_lid = Some(lid);
+                        }
                     }
-                    // already marked started above
+                    if let Some(lid) = ack_winner_lid {
+                        if let Err(e) = hedge::mark_winner_and_cancel_others(&state2, lid).await {
+                            warn!(error=?e, provider_id=%pid, lease_id=%lid, "failed to commit hedge winner on ack");
+                        }
+                    }
                     let mut stream = up.bytes_stream();
                     while let Some(chunk) = stream.next().await {
                         // If backup already won, stop streaming and drop upstream to cancel.
-                        {
+                        if winner_committed_cl.load(Ordering::SeqCst) {
+                            let committed = { winner_pid.lock().await.clone() };
+                            if committed.as_deref() != Some(&pid) {
+                                break;
+                            }
+                        } else {
                             let w = winner.lock().await.clone();
                             if let Some(who) = w {
                                 if who != "primary" {
@@ -574,12 +634,28 @@ pub async fn chat_completions(
                                 buf.push_str(s);
                             }
                         }
+                        let mut mark_now = false;
+                        let mut mark_lid = None;
                         {
                             let mut w = winner.lock().await;
                             if w.is_none() {
                                 *w = Some("primary");
-                                let mut wp = winner_pid.lock().await;
-                                *wp = Some(pid.clone());
+                                {
+                                    let mut wp = winner_pid.lock().await;
+                                    *wp = Some(pid.clone());
+                                }
+                                if winner_committed_cl
+                                    .compare_exchange(
+                                        false,
+                                        true,
+                                        Ordering::SeqCst,
+                                        Ordering::SeqCst,
+                                    )
+                                    .is_ok()
+                                {
+                                    mark_now = true;
+                                    mark_lid = lease_id_for_chunk.take();
+                                }
                                 // Record TTFT once when the winner first produces output
                                 let mut ttft_do = ttft_recorded_flag.lock().await;
                                 if !*ttft_do {
@@ -592,7 +668,12 @@ pub async fn chat_completions(
                                     let provider_label = pid.clone();
                                     let relay_label = region_label.clone();
                                     crate::metrics::GPY_FIRST_TOKEN_LATENCY_MS
-                                        .with_label_values(&[&model_label, &region_label, &provider_label, &relay_label])
+                                        .with_label_values(&[
+                                            &model_label,
+                                            &region_label,
+                                            &provider_label,
+                                            &relay_label,
+                                        ])
                                         .observe(ttft_ms as f64);
                                     crate::metrics::HEDGE_WINS_TOTAL
                                         .with_label_values(&["primary"])
@@ -611,9 +692,11 @@ pub async fn chat_completions(
                                                 prompt_tokens: 0,
                                                 output_tokens: 0,
                                             },
-                                        ).await;
+                                        )
+                                        .await;
                                         // If backup already started, also post loser finish for backup
-                                        let backup_started_now = { *backup_started_flag.lock().await };
+                                        let backup_started_now =
+                                            { *backup_started_flag.lock().await };
                                         if backup_started_now {
                                             if let Some(bpid) = backup_provider_id.as_deref() {
                                                 let _ = relay::decision_finish(
@@ -627,19 +710,23 @@ pub async fn chat_completions(
                                                         prompt_tokens: 0,
                                                         output_tokens: 0,
                                                     },
-                                                ).await;
+                                                )
+                                                .await;
                                                 crate::metrics::HEDGE_CANCELS_TOTAL
-                                                    .with_label_values(&["hedge_loser"]).inc();
+                                                    .with_label_values(&["hedge_loser"])
+                                                    .inc();
                                             }
                                         }
                                     }
-                                    // Persist winner into DB and cancel other leases (best-effort)
-                                    if let Some(lid) = lease_id_for_this {
-                                        let _ = crate::routes::internal_gateway::lease_winner(
-                                            axum::extract::State(state2.clone()),
-                                            axum::extract::Path(lid),
-                                        ).await;
-                                    }
+                                }
+                            }
+                        }
+                        if mark_now {
+                            if let Some(lid) = mark_lid {
+                                if let Err(e) =
+                                    hedge::mark_winner_and_cancel_others(&state2, lid).await
+                                {
+                                    warn!(error=?e, provider_id=%pid, lease_id=%lid, "failed to commit hedge winner");
                                 }
                             }
                         }
@@ -677,7 +764,7 @@ pub async fn chat_completions(
     // Additional hedges based on plan
     let primary_provider_id = sched.primary.provider_id.clone();
     let ack_ttl_ms_val = policy.ack_ttl_ms.max(0) as u64;
-    for (idx, entry) in plan.iter().cloned().enumerate().skip(1) {
+    for (idx, entry) in plan.entries.iter().cloned().enumerate().skip(1) {
         let state2 = state.clone();
         // ensure each spawned task gets its own copy of the data it needs
         let http = http.clone();
@@ -701,147 +788,235 @@ pub async fn chat_completions(
         let lease_id_for_this = lease_ids.get(&pid).cloned();
         let primary_lease_opt = lease_ids.get(&primary_pid_cl).cloned();
         let hedge_expedite_cl = hedge_expedite.clone();
+        let winner_committed_cl = winner_committed.clone();
         tokio::spawn(async move {
-            // Determine if we should expedite hedge based on primary ACK TTL
             let delay_ms = entry.delay_ms.max(0) as u64;
             let ack_ttl_ms = ack_ttl_ms_val;
-            let mut start_now = false;
-            if let Some(primary_lease) = primary_lease_opt {
-                // Wait until ack TTL then check if primary acked; if not, expedite (skip delay)
-                if ack_ttl_ms > 0 {
-                    let _ = tokio::time::sleep(Duration::from_millis(ack_ttl_ms)).await;
-                    if let Ok(row) = sqlx::query("SELECT acked_at FROM llm_leases WHERE id=$1")
-                        .bind(primary_lease).fetch_one(&state2.db).await {
-                        let acked: Option<chrono::DateTime<chrono::Utc>> = row.try_get("acked_at").ok();
-                        if acked.is_none() { start_now = true; }
-                    } else {
-                        // Missing row? assume not acked
+            let mut start_now = delay_ms == 0;
+            let mut delay_sleep = if delay_ms > 0 {
+                Some(Box::pin(tokio::time::sleep(Duration::from_millis(
+                    delay_ms,
+                ))))
+            } else {
+                None
+            };
+            let mut expedite_wait = Box::pin(hedge_expedite_cl.notified());
+            let db_for_ack = state2.db.clone();
+            let mut ack_future = if ack_ttl_ms > 0 {
+                if let Some(primary_lease) = primary_lease_opt {
+                    let winner_check = winner_committed_cl.clone();
+                    Some(Box::pin(async move {
+                        tokio::time::sleep(Duration::from_millis(ack_ttl_ms)).await;
+                        if winner_check.load(Ordering::SeqCst) {
+                            return false;
+                        }
+                        match sqlx::query("SELECT acked_at FROM llm_leases WHERE id=$1")
+                            .bind(primary_lease)
+                            .fetch_optional(&db_for_ack)
+                            .await
+                        {
+                            Ok(Some(row)) => {
+                                let acked: Option<chrono::DateTime<chrono::Utc>> =
+                                    row.try_get("acked_at").ok();
+                                acked.is_none()
+                            }
+                            Ok(None) => true,
+                            Err(_) => true,
+                        }
+                    })
+                        as Pin<Box<dyn Future<Output = bool> + Send>>)
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            while !start_now {
+                if winner_committed_cl.load(Ordering::SeqCst) {
+                    return;
+                }
+                tokio::select! {
+                    _ = delay_sleep.as_mut().unwrap(), if delay_sleep.is_some() => {
+                        start_now = true;
+                        delay_sleep = None;
+                    },
+                    _ = expedite_wait.as_mut() => {
+                        start_now = true;
+                    },
+                    ack_needed = ack_future.as_mut().unwrap(), if ack_future.is_some() => {
+                        if ack_needed { start_now = true; }
+                        ack_future = None;
+                    },
+                }
+                if delay_sleep.is_none() && ack_future.is_none() {
+                    if !start_now {
                         start_now = true;
                     }
                 }
             }
-            if !start_now && delay_ms > 0 {
-                tokio::select! {
-                    _ = tokio::time::sleep(Duration::from_millis(delay_ms)) => {},
-                    _ = hedge_expedite_cl.notified() => {},
-                }
+            if winner_committed_cl.load(Ordering::SeqCst) {
+                return;
             }
-            if winner.lock().await.is_none() {
-                {
-                    let mut bs = backup_started_flag.lock().await;
-                    *bs = true;
-                }
-                let mut rb = http.post(build_url(&entry.target.base_url))
-                    .header("Content-Type", "application/json")
-                    .body(body.clone());
-                if let Some(lid) = lease_id_for_this { rb = rb.header("X-GPY-Lease-ID", lid.to_string()); }
-                let res = rb
-                    .send()
-                    .await;
-                match res {
-                    Ok(up) if up.status().is_success() => {
-                        // Soft-ACK: mark lease RUNNING for this provider
-                        if let Some(lid) = lease_id_for_this {
-                            let _ = sqlx::query("UPDATE llm_leases SET status='RUNNING', acked_at=now() WHERE id=$1")
-                                .bind(lid).execute(&state2.db).await;
-                        }
-                        // already marked started above
-                        let mut stream = up.bytes_stream();
-                        while let Some(chunk) = stream.next().await {
-                            // If primary already won, stop streaming and drop upstream to cancel.
+            {
+                let mut bs = backup_started_flag.lock().await;
+                *bs = true;
+            }
+            let mut rb = http
+                .post(build_url(&entry.target.base_url))
+                .header("Content-Type", "application/json")
+                .body(body.clone());
+            if let Some(ref lid) = lease_id_for_this {
+                rb = rb.header("X-GPY-Lease-ID", lid.to_string());
+            }
+            let mut lease_id_for_ack = lease_id_for_this.clone();
+            let mut lease_id_for_chunk = lease_id_for_this.clone();
+            let res = rb.send().await;
+            match res {
+                Ok(up) if up.status().is_success() => {
+                    let mut ack_winner_lid = None;
+                    if let Some(lid) = lease_id_for_ack.take() {
+                        let _ = sqlx::query(
+                            "UPDATE llm_leases SET status='RUNNING', acked_at=now() WHERE id=$1",
+                        )
+                        .bind(lid)
+                        .execute(&state2.db)
+                        .await;
+                        if winner_committed_cl
+                            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+                            .is_ok()
+                        {
                             {
-                                let w = winner.lock().await.clone();
-                                if let Some(who) = w {
-                                    if who != "backup" {
-                                        break;
-                                    }
-                                }
+                                let mut wp = winner_pid.lock().await;
+                                *wp = Some(pid.clone());
                             }
-                            if let Ok(ref b) = chunk {
-                                if let Ok(s) = std::str::from_utf8(b) {
-                                    let mut buf = out_accum.lock().await;
-                                    buf.push_str(s);
-                                }
-                            }
-                            {
-                                let mut w = winner.lock().await;
-                                if w.is_none() {
-                                    *w = Some("backup");
-                                    let mut wp = winner_pid.lock().await;
-                                    *wp = Some(pid.clone());
-                                    // Record TTFT once when the winner first produces output
-                                    let mut ttft_do = ttft_recorded_flag.lock().await;
-                                    if !*ttft_do {
-                                        *ttft_do = true;
-                                        let ttft_ms = started_wall.elapsed().as_millis() as i64;
-                                        info!(provider_id = %pid, ttft_ms, hedge="used", winner="backup", "first token/byte from winner");
-                                        crate::metrics::TTFT_MS
-                                            .with_label_values(&[&pid, &model_label, &region_label])
-                                            .observe(ttft_ms as f64);
-                                        let provider_label = pid.clone();
-                                        let relay_label = region_label.clone();
-                                        crate::metrics::GPY_FIRST_TOKEN_LATENCY_MS
-                                            .with_label_values(&[&model_label, &region_label, &provider_label, &relay_label])
-                                            .observe(ttft_ms as f64);
-                                        crate::metrics::HEDGE_WINS_TOTAL
-                                            .with_label_values(&["backup"])
-                                            .inc();
-                                        winner_notify_cl.notify_waiters();
-                                        // Optimistic winner finish telemetry to relay
-                                        if let Some(base) = sched_base_cl.as_deref() {
-                                            let _ = relay::decision_finish(
-                                                &http,
-                                                base,
-                                                &decision_id_cl,
-                                                &relay::DecisionFinish {
-                                                    provider_id: &pid,
-                                                    ok: true,
-                                                    latency_ms: ttft_ms,
-                                                    prompt_tokens: 0,
-                                                    output_tokens: 0,
-                                                },
-                                            ).await;
-                                            // Also post loser finish for primary (it started first task)
-                                            let _ = relay::decision_finish(
-                                                &http,
-                                                base,
-                                                &decision_id_cl,
-                                                &relay::DecisionFinish {
-                                                    provider_id: &primary_pid_cl,
-                                                    ok: false,
-                                                    latency_ms: ttft_ms,
-                                                    prompt_tokens: 0,
-                                                    output_tokens: 0,
-                                                },
-                                            ).await;
-                                            crate::metrics::HEDGE_CANCELS_TOTAL
-                                                .with_label_values(&["hedge_loser"]).inc();
-                                        }
-                                        // Persist winner into DB and cancel other leases (best-effort)
-                                        if let Some(lid) = lease_id_for_this {
-                                            let _ = crate::routes::internal_gateway::lease_winner(
-                                                axum::extract::State(state2.clone()),
-                                                axum::extract::Path(lid),
-                                            ).await;
-                                        }
-                                    }
-                                }
-                            }
-                            // Only forward if backup is the winner
-                            if let Some("backup") = *winner.lock().await {
-                                if tx.send(chunk).await.is_err() {
-                                    // downstream went away; note cancel and stop
-                                    let mut cc = client_canceled_flag.lock().await;
-                                    *cc = true;
-                                    break;
-                                }
-                            } else {
-                                break;
-                            }
+                            ack_winner_lid = Some(lid);
                         }
                     }
-                    _ => {}
+                    if let Some(lid) = ack_winner_lid {
+                        if let Err(e) = hedge::mark_winner_and_cancel_others(&state2, lid).await {
+                            warn!(error=?e, provider_id=%pid, lease_id=%lid, "failed to commit hedge winner on ack");
+                        }
+                    }
+                    let mut stream = up.bytes_stream();
+                    while let Some(chunk) = stream.next().await {
+                        if winner_committed_cl.load(Ordering::SeqCst) {
+                            let committed = { winner_pid.lock().await.clone() };
+                            if committed.as_deref() != Some(&pid) {
+                                break;
+                            }
+                        } else {
+                            let w = winner.lock().await.clone();
+                            if let Some(who) = w {
+                                if who != "backup" {
+                                    break;
+                                }
+                            }
+                        }
+                        if let Ok(ref b) = chunk {
+                            if let Ok(s) = std::str::from_utf8(b) {
+                                let mut buf = out_accum.lock().await;
+                                buf.push_str(s);
+                            }
+                        }
+                        let mut mark_now = false;
+                        let mut mark_lid = None;
+                        {
+                            let mut w = winner.lock().await;
+                            if w.is_none() {
+                                *w = Some("backup");
+                                {
+                                    let mut wp = winner_pid.lock().await;
+                                    *wp = Some(pid.clone());
+                                }
+                                if winner_committed_cl
+                                    .compare_exchange(
+                                        false,
+                                        true,
+                                        Ordering::SeqCst,
+                                        Ordering::SeqCst,
+                                    )
+                                    .is_ok()
+                                {
+                                    mark_now = true;
+                                    mark_lid = lease_id_for_chunk.take();
+                                }
+                                let mut ttft_do = ttft_recorded_flag.lock().await;
+                                if !*ttft_do {
+                                    *ttft_do = true;
+                                    let ttft_ms = started_wall.elapsed().as_millis() as i64;
+                                    info!(provider_id = %pid, ttft_ms, hedge="used", winner="backup", "first token/byte from winner");
+                                    crate::metrics::TTFT_MS
+                                        .with_label_values(&[&pid, &model_label, &region_label])
+                                        .observe(ttft_ms as f64);
+                                    let provider_label = pid.clone();
+                                    let relay_label = region_label.clone();
+                                    crate::metrics::GPY_FIRST_TOKEN_LATENCY_MS
+                                        .with_label_values(&[
+                                            &model_label,
+                                            &region_label,
+                                            &provider_label,
+                                            &relay_label,
+                                        ])
+                                        .observe(ttft_ms as f64);
+                                    crate::metrics::HEDGE_WINS_TOTAL
+                                        .with_label_values(&["backup"])
+                                        .inc();
+                                    winner_notify_cl.notify_waiters();
+                                    if let Some(base) = sched_base_cl.as_deref() {
+                                        let _ = relay::decision_finish(
+                                            &http,
+                                            base,
+                                            &decision_id_cl,
+                                            &relay::DecisionFinish {
+                                                provider_id: &pid,
+                                                ok: true,
+                                                latency_ms: ttft_ms,
+                                                prompt_tokens: 0,
+                                                output_tokens: 0,
+                                            },
+                                        )
+                                        .await;
+                                        let _ = relay::decision_finish(
+                                            &http,
+                                            base,
+                                            &decision_id_cl,
+                                            &relay::DecisionFinish {
+                                                provider_id: &primary_pid_cl,
+                                                ok: false,
+                                                latency_ms: ttft_ms,
+                                                prompt_tokens: 0,
+                                                output_tokens: 0,
+                                            },
+                                        )
+                                        .await;
+                                        crate::metrics::HEDGE_CANCELS_TOTAL
+                                            .with_label_values(&["hedge_loser"])
+                                            .inc();
+                                    }
+                                }
+                            }
+                        }
+                        if mark_now {
+                            if let Some(lid) = mark_lid {
+                                if let Err(e) =
+                                    hedge::mark_winner_and_cancel_others(&state2, lid).await
+                                {
+                                    warn!(error=?e, provider_id=%pid, lease_id=%lid, "failed to commit hedge winner");
+                                }
+                            }
+                        }
+                        if let Some("backup") = *winner.lock().await {
+                            if tx.send(chunk).await.is_err() {
+                                let mut cc = client_canceled_flag.lock().await;
+                                *cc = true;
+                                break;
+                            }
+                        } else {
+                            break;
+                        }
+                    }
                 }
+                _ => {}
             }
         });
         // tweak labels if more than one backup in future
@@ -1118,10 +1293,10 @@ pub async fn chat_completions(
                         crate::metrics::HEDGE_CANCELS_TOTAL
                             .with_label_values(&["hedge_loser"])
                             .inc();
+                    }
                 }
             }
-        }
-    });
+        });
     }
 
     Ok(response)
