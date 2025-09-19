@@ -161,4 +161,10 @@ simnet-seed: simnet-up
 # ---- Run epoch aggregator once (previous week by default) ----
 run-epoch:
 	@echo "Running epoch-aggregator (artifacts in gateway/crates/epoch-aggregator/artifacts)"
-	$(DC) $(DC_UP_ARGS) exec weekly-runner sh -lc 'epoch-aggregator --out /artifacts --with-proofs'
+	$(DC) $(DC_UP_ARGS) exec weekly-runner sh -lc '
+      epoch-aggregator \
+        --out /artifacts \
+        $${EPOCH_WEEK:+--epoch-week $$EPOCH_WEEK} \
+        $${START:+--start $$START} \
+        $${END:+--end $$END} \
+        --with-proofs'
