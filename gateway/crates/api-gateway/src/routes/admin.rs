@@ -11,7 +11,10 @@ use sqlx::Row;
 use uuid::Uuid;
 
 use super::AppState;
-use crate::{auth::{Admin, ApiAuth}, errors::ApiError};
+use crate::{
+    auth::{Admin, ApiAuth},
+    errors::ApiError,
+};
 
 #[derive(Serialize)]
 pub struct ApiKeyMeta {
@@ -156,7 +159,12 @@ pub struct AdminJobRow {
 }
 
 #[derive(Deserialize, Default)]
-pub struct Q { status: Option<String>, model: Option<String>, region: Option<String>, since: Option<chrono::DateTime<chrono::Utc>> }
+pub struct Q {
+    status: Option<String>,
+    model: Option<String>,
+    region: Option<String>,
+    since: Option<chrono::DateTime<chrono::Utc>>,
+}
 
 pub async fn admin_list_llm_jobs(
     State(state): State<AppState>,
@@ -169,33 +177,64 @@ pub async fn admin_list_llm_jobs(
     let mut base = String::from(
         "SELECT id, project_id, api_key_id, model, region, status::text AS status, priority, created_at, scheduled_at, dequeued_at, started_at, COALESCE(completed_at, ended_at) AS completed_at FROM llm_jobs WHERE project_id=$1",
     );
-    let mut args: Vec<(usize, String)> = vec![];
+    enum Arg {
+        Text(String),
+        Timestamp(chrono::DateTime<chrono::Utc>),
+    }
+
+    let mut args: Vec<Arg> = vec![];
     let mut bind_count = 1usize;
-    if let Some(ref s) = q.status { bind_count+=1; base.push_str(&format!(" AND status::text = ${}", bind_count)); args.push((bind_count, s.clone())); }
-    if let Some(ref m) = q.model { bind_count+=1; base.push_str(&format!(" AND model = ${}", bind_count)); args.push((bind_count, m.clone())); }
-    if let Some(ref r) = q.region { bind_count+=1; base.push_str(&format!(" AND region = ${}", bind_count)); args.push((bind_count, r.clone())); }
-    if let Some(since) = q.since { bind_count+=1; base.push_str(&format!(" AND created_at >= ${}", bind_count)); }
+    if let Some(ref s) = q.status {
+        bind_count += 1;
+        base.push_str(&format!(" AND status::text = ${}", bind_count));
+        args.push(Arg::Text(s.clone()));
+    }
+    if let Some(ref m) = q.model {
+        bind_count += 1;
+        base.push_str(&format!(" AND model = ${}", bind_count));
+        args.push(Arg::Text(m.clone()));
+    }
+    if let Some(ref r) = q.region {
+        bind_count += 1;
+        base.push_str(&format!(" AND region = ${}", bind_count));
+        args.push(Arg::Text(r.clone()));
+    }
+    if let Some(since) = q.since {
+        bind_count += 1;
+        base.push_str(&format!(" AND created_at >= ${}", bind_count));
+        args.push(Arg::Timestamp(since));
+    }
     base.push_str(" ORDER BY created_at DESC LIMIT 200");
 
     let mut qx = sqlx::query(&base).bind(p.project_id);
-    for (idx, val) in args { qx = qx.bind(val); }
-    if q.since.is_some() { qx = qx.bind(q.since.unwrap()); }
+    for arg in args {
+        qx = match arg {
+            Arg::Text(val) => qx.bind(val),
+            Arg::Timestamp(val) => qx.bind(val),
+        };
+    }
 
-    let rows = qx.fetch_all(&state.db).await.map_err(|e| ApiError::Anyhow(e.into()))?;
-    let out = rows.into_iter().map(|r| AdminJobRow {
-        id: r.get("id"),
-        project_id: r.get("project_id"),
-        api_key_id: r.try_get("api_key_id").ok().flatten(),
-        model: r.get("model"),
-        region: r.try_get("region").ok().flatten(),
-        status: r.get("status"),
-        priority: r.get("priority"),
-        created_at: r.get("created_at"),
-        scheduled_at: r.try_get("scheduled_at").ok().flatten(),
-        dequeued_at: r.try_get("dequeued_at").ok().flatten(),
-        started_at: r.try_get("started_at").ok().flatten(),
-        completed_at: r.try_get("completed_at").ok().flatten(),
-    }).collect();
+    let rows = qx
+        .fetch_all(&state.db)
+        .await
+        .map_err(|e| ApiError::Anyhow(e.into()))?;
+    let out = rows
+        .into_iter()
+        .map(|r| AdminJobRow {
+            id: r.get("id"),
+            project_id: r.get("project_id"),
+            api_key_id: r.try_get("api_key_id").ok().flatten(),
+            model: r.get("model"),
+            region: r.try_get("region").ok().flatten(),
+            status: r.get("status"),
+            priority: r.get("priority"),
+            created_at: r.get("created_at"),
+            scheduled_at: r.try_get("scheduled_at").ok().flatten(),
+            dequeued_at: r.try_get("dequeued_at").ok().flatten(),
+            started_at: r.try_get("started_at").ok().flatten(),
+            completed_at: r.try_get("completed_at").ok().flatten(),
+        })
+        .collect();
     Ok(Json(out))
 }
 
@@ -211,16 +250,15 @@ pub async fn admin_get_llm_job(
     ApiAuth(p): ApiAuth,
     axum::extract::Path(id): axum::extract::Path<Uuid>,
 ) -> Result<Json<AdminJobDetail>, ApiError> {
-    let job = sqlx::query(
-        "SELECT to_jsonb(j) AS job FROM llm_jobs j WHERE j.id=$1 AND j.project_id=$2",
-    )
-    .bind(id)
-    .bind(p.project_id)
-    .fetch_optional(&state.db)
-    .await
-    .map_err(|e| ApiError::Anyhow(e.into()))?
-    .and_then(|r| r.try_get::<serde_json::Value,_>("job").ok())
-    .ok_or_else(|| ApiError::Anyhow(anyhow::anyhow!("not found")))?;
+    let job =
+        sqlx::query("SELECT to_jsonb(j) AS job FROM llm_jobs j WHERE j.id=$1 AND j.project_id=$2")
+            .bind(id)
+            .bind(p.project_id)
+            .fetch_optional(&state.db)
+            .await
+            .map_err(|e| ApiError::Anyhow(e.into()))?
+            .and_then(|r| r.try_get::<serde_json::Value, _>("job").ok())
+            .ok_or_else(|| ApiError::Anyhow(anyhow::anyhow!("not found")))?;
     let leases_rows = sqlx::query(
         "SELECT to_jsonb(l) AS lease FROM llm_leases l WHERE l.job_id=$1 ORDER BY leased_at",
     )
@@ -228,7 +266,10 @@ pub async fn admin_get_llm_job(
     .fetch_all(&state.db)
     .await
     .map_err(|e| ApiError::Anyhow(e.into()))?;
-    let leases = leases_rows.into_iter().filter_map(|r| r.try_get::<serde_json::Value,_>("lease").ok()).collect();
+    let leases = leases_rows
+        .into_iter()
+        .filter_map(|r| r.try_get::<serde_json::Value, _>("lease").ok())
+        .collect();
     Ok(Json(AdminJobDetail { job, leases }))
 }
 
@@ -239,14 +280,28 @@ pub async fn admin_cancel_llm_job(
     axum::extract::Path(id): axum::extract::Path<Uuid>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     // Soft cancel job and mark active leases canceled
-    let mut tx = state.db.begin().await.map_err(|e| ApiError::Anyhow(e.into()))?;
+    let mut tx = state
+        .db
+        .begin()
+        .await
+        .map_err(|e| ApiError::Anyhow(e.into()))?;
     // Verify belongs to project
     let row = sqlx::query("SELECT 1 FROM llm_jobs WHERE id=$1 AND project_id=$2")
-        .bind(id).bind(p.project_id)
-        .fetch_optional(&mut *tx).await.map_err(|e| ApiError::Anyhow(e.into()))?;
-    if row.is_none() { return Err(ApiError::Anyhow(anyhow::anyhow!("not found"))); }
-    sqlx::query("UPDATE llm_jobs SET status='CANCELED', completed_at=now(), updated_at=now() WHERE id=$1")
-        .bind(id).execute(&mut *tx).await.map_err(|e| ApiError::Anyhow(e.into()))?;
+        .bind(id)
+        .bind(p.project_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|e| ApiError::Anyhow(e.into()))?;
+    if row.is_none() {
+        return Err(ApiError::Anyhow(anyhow::anyhow!("not found")));
+    }
+    sqlx::query(
+        "UPDATE llm_jobs SET status='CANCELED', completed_at=now(), updated_at=now() WHERE id=$1",
+    )
+    .bind(id)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| ApiError::Anyhow(e.into()))?;
     sqlx::query("UPDATE llm_leases SET status='CANCELED', ended_at=now() WHERE job_id=$1 AND status IN ('ASSIGNED','RUNNING')")
         .bind(id).execute(&mut *tx).await.map_err(|e| ApiError::Anyhow(e.into()))?;
     tx.commit().await.map_err(|e| ApiError::Anyhow(e.into()))?;
@@ -293,14 +348,30 @@ async fn load_emissions_config(db: &crate::db::Db) -> EmissionsConfigDto {
         }
     } else {
         EmissionsConfigDto {
-            prov_pool_gpy: std::env::var("PROV_POOL_GPY").ok().and_then(|v| v.parse::<f64>().ok()),
-            prov_halflife_weeks: std::env::var("PROV_HALFLIFE_WEEKS").ok().and_then(|v| v.parse::<f64>().ok()),
-            prov_genesis_epoch: std::env::var("PROV_GENESIS_EPOCH").ok().and_then(|v| v.parse::<i64>().ok()),
-            prov_h0: std::env::var("PROV_H0").ok().and_then(|v| v.parse::<f64>().ok()),
-            prov_heart_halflife_weeks: std::env::var("PROV_HEART_HALFLIFE_WEEKS").ok().and_then(|v| v.parse::<f64>().ok()),
-            prov_beta: std::env::var("PROV_BETA").ok().and_then(|v| v.parse::<f64>().ok()),
-            prov_theta: std::env::var("PROV_THETA").ok().and_then(|v| v.parse::<f64>().ok()),
-            prov_vram_baseline_gb: std::env::var("PROV_VRAM_BASELINE_GB").ok().and_then(|v| v.parse::<f64>().ok()),
+            prov_pool_gpy: std::env::var("PROV_POOL_GPY")
+                .ok()
+                .and_then(|v| v.parse::<f64>().ok()),
+            prov_halflife_weeks: std::env::var("PROV_HALFLIFE_WEEKS")
+                .ok()
+                .and_then(|v| v.parse::<f64>().ok()),
+            prov_genesis_epoch: std::env::var("PROV_GENESIS_EPOCH")
+                .ok()
+                .and_then(|v| v.parse::<i64>().ok()),
+            prov_h0: std::env::var("PROV_H0")
+                .ok()
+                .and_then(|v| v.parse::<f64>().ok()),
+            prov_heart_halflife_weeks: std::env::var("PROV_HEART_HALFLIFE_WEEKS")
+                .ok()
+                .and_then(|v| v.parse::<f64>().ok()),
+            prov_beta: std::env::var("PROV_BETA")
+                .ok()
+                .and_then(|v| v.parse::<f64>().ok()),
+            prov_theta: std::env::var("PROV_THETA")
+                .ok()
+                .and_then(|v| v.parse::<f64>().ok()),
+            prov_vram_baseline_gb: std::env::var("PROV_VRAM_BASELINE_GB")
+                .ok()
+                .and_then(|v| v.parse::<f64>().ok()),
             source: "env".into(),
         }
     }
@@ -333,10 +404,12 @@ pub async fn update_emissions_config(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     // Upsert singleton row; set only provided fields, keep others
     // Simplify by inserting a row and then updating each field via COALESCE-like logic
-    sqlx::query("INSERT INTO emissions_config (singleton) VALUES (true) ON CONFLICT (singleton) DO NOTHING")
-        .execute(&state.db)
-        .await
-        .ok();
+    sqlx::query(
+        "INSERT INTO emissions_config (singleton) VALUES (true) ON CONFLICT (singleton) DO NOTHING",
+    )
+    .execute(&state.db)
+    .await
+    .ok();
 
     let _ = sqlx::query(
         r#"UPDATE emissions_config SET
@@ -377,8 +450,10 @@ pub struct EmissionsEpochSummary {
     pub e_prov: f64,
     pub e_work: f64,
     pub e_hb: f64,
-    #[serde(skip_serializing_if = "Option::is_none")] pub root_hex: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")] pub rebate_effective_gpy_per_usd: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub root_hex: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rebate_effective_gpy_per_usd: Option<f64>,
 }
 
 // helpers already defined above
@@ -391,7 +466,10 @@ pub async fn get_emissions_recent(
     let cfg = load_emissions_config(&state.db).await;
     let now = chrono::Utc::now().timestamp();
     let current = weekly_epoch(now);
-    let count: u64 = params.get("count").and_then(|v| v.parse::<u64>().ok()).unwrap_or(8);
+    let count: u64 = params
+        .get("count")
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(8);
 
     // Resolve params: fall back to defaults when None
     let p_pool = cfg.prov_pool_gpy.unwrap_or(500_000_000.0);
@@ -426,12 +504,22 @@ pub async fn get_emissions_recent(
         let online_minutes: f64 = sqlx::query_scalar(
             r#"SELECT COALESCE(SUM(1.0),0.0) FROM provider_heartbeats WHERE ts >= $1 AND ts < $2"#,
         )
-        .bind(chrono::DateTime::<chrono::Utc>::from_timestamp(s, 0).ok_or_else(|| ApiError::Anyhow(anyhow::anyhow!("bad s")))?)
-        .bind(chrono::DateTime::<chrono::Utc>::from_timestamp(e, 0).ok_or_else(|| ApiError::Anyhow(anyhow::anyhow!("bad e")))?)
+        .bind(
+            chrono::DateTime::<chrono::Utc>::from_timestamp(s, 0)
+                .ok_or_else(|| ApiError::Anyhow(anyhow::anyhow!("bad s")))?,
+        )
+        .bind(
+            chrono::DateTime::<chrono::Utc>::from_timestamp(e, 0)
+                .ok_or_else(|| ApiError::Anyhow(anyhow::anyhow!("bad e")))?,
+        )
         .fetch_one(&state.db)
         .await
         .unwrap_or(0.0);
-        let u = if online_minutes > 0.0 { (billable_minutes / online_minutes).clamp(0.0, 1.0) } else { 0.0 };
+        let u = if online_minutes > 0.0 {
+            (billable_minutes / online_minutes).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
         let h_share = (h0 * (-(d_h * t_weeks)).exp() * (1.0 - u).powf(beta)).clamp(0.0, 1.0);
         let w_share = (1.0 - h_share).clamp(0.0, 1.0);
         let e_work = e_prov * w_share;
@@ -445,12 +533,26 @@ pub async fn get_emissions_recent(
         .await
         .unwrap_or(None)
         .map(|h: String| format!("0x{}", h));
-        let rebate_eff: Option<f64> = sqlx::query_scalar("SELECT r_effective_gpy_per_usd::float8 FROM rebate_epoch_summaries WHERE epoch=$1")
-            .bind(ep as i64)
-            .fetch_optional(&state.db)
-            .await
-            .unwrap_or(None);
-        out.push(EmissionsEpochSummary { epoch: ep, start: s, end: e, utilization: u, h_share, w_share, e_prov, e_work, e_hb, root_hex, rebate_effective_gpy_per_usd: rebate_eff });
+        let rebate_eff: Option<f64> = sqlx::query_scalar(
+            "SELECT r_effective_gpy_per_usd::float8 FROM rebate_epoch_summaries WHERE epoch=$1",
+        )
+        .bind(ep as i64)
+        .fetch_optional(&state.db)
+        .await
+        .unwrap_or(None);
+        out.push(EmissionsEpochSummary {
+            epoch: ep,
+            start: s,
+            end: e,
+            utilization: u,
+            h_share,
+            w_share,
+            e_prov,
+            e_work,
+            e_hb,
+            root_hex,
+            rebate_effective_gpy_per_usd: rebate_eff,
+        });
     }
     Ok(Json(out))
 }
@@ -458,13 +560,30 @@ pub async fn get_emissions_recent(
 // -------- Weekly runner (manual trigger) --------
 
 #[derive(Deserialize)]
-pub struct RunReq { pub epoch: Option<u64>, #[serde(default)] pub publish: Option<bool>, #[serde(default)] pub with_proofs: Option<bool> }
+pub struct RunReq {
+    pub epoch: Option<u64>,
+    #[serde(default)]
+    pub publish: Option<bool>,
+    #[serde(default)]
+    pub with_proofs: Option<bool>,
+}
 
 #[derive(Serialize)]
-pub struct RunResp { pub epoch: u64, pub root: String, #[serde(skip_serializing_if = "Option::is_none")] pub manifest_uri: Option<String>, pub already_processed: bool }
+pub struct RunResp {
+    pub epoch: u64,
+    pub root: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub manifest_uri: Option<String>,
+    pub already_processed: bool,
+}
 
-fn weekly_epoch(unix: i64) -> u64 { (unix.max(0) as u64) / 604_800 }
-fn epoch_bounds(epoch: u64) -> (i64, i64) { let s=(epoch*604_800) as i64; (s, s+604_800) }
+fn weekly_epoch(unix: i64) -> u64 {
+    (unix.max(0) as u64) / 604_800
+}
+fn epoch_bounds(epoch: u64) -> (i64, i64) {
+    let s = (epoch * 604_800) as i64;
+    (s, s + 604_800)
+}
 
 pub async fn run_weekly(
     State(state): State<AppState>,
@@ -472,16 +591,24 @@ pub async fn run_weekly(
     Json(req): Json<RunReq>,
 ) -> Result<Json<RunResp>, ApiError> {
     // Determine epoch: last completed if not provided
-    let epoch = req.epoch.unwrap_or_else(|| weekly_epoch(chrono::Utc::now().timestamp()).saturating_sub(1));
+    let epoch = req
+        .epoch
+        .unwrap_or_else(|| weekly_epoch(chrono::Utc::now().timestamp()).saturating_sub(1));
     let (s, _e) = epoch_bounds(epoch);
     // Idempotency: if weekly_roots has this week_start, skip
-    let exists: Option<i64> = sqlx::query_scalar("SELECT 1 FROM weekly_roots WHERE week_start = to_timestamp($1)::date")
-        .bind(s)
-        .fetch_optional(&state.db)
-        .await
-        .map_err(|e| ApiError::Anyhow(e.into()))?;
+    let exists: Option<i64> =
+        sqlx::query_scalar("SELECT 1 FROM weekly_roots WHERE week_start = to_timestamp($1)::date")
+            .bind(s)
+            .fetch_optional(&state.db)
+            .await
+            .map_err(|e| ApiError::Anyhow(e.into()))?;
     if exists.is_some() {
-        return Ok(Json(RunResp { epoch, root: String::new(), manifest_uri: None, already_processed: true }));
+        return Ok(Json(RunResp {
+            epoch,
+            root: String::new(),
+            manifest_uri: None,
+            already_processed: true,
+        }));
     }
 
     // Build args for aggregator run
@@ -504,7 +631,10 @@ pub async fn run_weekly(
         publish: req.publish.unwrap_or(true),
         submit: false,
         publish_s3_bucket: Some(storage.bucket.clone()),
-        publish_s3_region: storage.region.clone().or_else(|| state.cfg.s3_region.clone()),
+        publish_s3_region: storage
+            .region
+            .clone()
+            .or_else(|| state.cfg.s3_region.clone()),
         publish_s3_base_url: state.cfg.s3_epoch_cdn_base_url.clone(),
         publish_s3_prefix: Some(storage.prefix.clone()),
         publish_remote_prefix: None,
@@ -514,7 +644,9 @@ pub async fn run_weekly(
         submitter_key: None,
     };
     // Run
-    let result = epoch_aggregator::run_epoch(&args).await.map_err(|e| ApiError::Anyhow(e.into()))?;
+    let result = epoch_aggregator::run_epoch(&args)
+        .await
+        .map_err(|e| ApiError::Anyhow(e.into()))?;
     let build = result.build;
     let root_hex = build.root_hex.clone();
     // Insert into weekly_roots (date + root)
@@ -527,5 +659,10 @@ pub async fn run_weekly(
         .map_err(|e| ApiError::Anyhow(e.into()))?;
 
     let manifest_uri = result.publish.as_ref().map(|p| p.manifest_uri.clone());
-    Ok(Json(RunResp { epoch, root: root_hex, manifest_uri, already_processed: false }))
+    Ok(Json(RunResp {
+        epoch,
+        root: root_hex,
+        manifest_uri,
+        already_processed: false,
+    }))
 }
