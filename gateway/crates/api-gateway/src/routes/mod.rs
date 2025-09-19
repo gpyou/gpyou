@@ -293,6 +293,10 @@ pub fn routes() -> Router<AppState> {
         )
         .route("/v1/provider/quote", post(provider_pricing::quote))
         .route(
+            "/internal/provider_pricing",
+            post(provider_pricing::upsert_pricing_compat_single),
+        )
+        .route(
             "/v1/internal/providers/{id}/pricing",
             get(provider_pricing::get_pricing_internal).post(provider_pricing::upsert_pricing_internal),
         )
