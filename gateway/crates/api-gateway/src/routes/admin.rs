@@ -334,7 +334,7 @@ async fn load_emissions_config(db: &crate::db::Db) -> EmissionsConfigDto {
     .ok()
     .flatten();
 
-    if let Some(r) = row {
+    let mut cfg = if let Some(r) = row {
         EmissionsConfigDto {
             prov_pool_gpy: r.try_get::<f64, _>(0).ok(),
             prov_halflife_weeks: r.try_get::<f64, _>(1).ok(),
@@ -374,7 +374,15 @@ async fn load_emissions_config(db: &crate::db::Db) -> EmissionsConfigDto {
                 .and_then(|v| v.parse::<f64>().ok()),
             source: "env".into(),
         }
+    };
+
+    if cfg.prov_theta.is_none() {
+        cfg.prov_theta = std::env::var("PROV_THETA")
+            .ok()
+            .and_then(|v| v.parse::<f64>().ok());
     }
+
+    cfg
 }
 
 pub async fn get_emissions_config(
