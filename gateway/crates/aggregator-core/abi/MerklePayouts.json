@@ -1,0 +1,37 @@
+{
+  "abi": [
+    {
+      "inputs": [
+        {"internalType": "uint64", "name": "", "type": "uint64"}
+      ],
+      "name": "epochs",
+      "outputs": [
+        {"internalType": "bytes32", "name": "merkleRoot", "type": "bytes32"},
+        {"internalType": "string", "name": "manifestURI", "type": "string"},
+        {"internalType": "uint64", "name": "finalizedAt", "type": "uint64"}
+      ],
+      "stateMutability": "view",
+      "type": "function"
+    },
+    {
+      "inputs": [
+        {"internalType": "uint64", "name": "epochId", "type": "uint64"},
+        {"internalType": "bytes32", "name": "merkleRoot", "type": "bytes32"},
+        {"internalType": "string", "name": "manifestUri", "type": "string"}
+      ],
+      "name": "submitRoot",
+      "outputs": [],
+      "stateMutability": "nonpayable",
+      "type": "function"
+    },
+    {
+      "inputs": [],
+      "name": "token",
+      "outputs": [
+        {"internalType": "address", "name": "", "type": "address"}
+      ],
+      "stateMutability": "view",
+      "type": "function"
+    }
+  ]
+}

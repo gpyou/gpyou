@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 abigen!(
     MerklePayouts,
-    "../../../contracts/out/MerklePayouts.sol/MerklePayouts.json",
+    "abi/MerklePayouts.json",
 );
 
 abigen!(
@@ -50,4 +50,3 @@ pub async fn erc20_balance_of<M: ethers_providers::Middleware + 'static>(provide
     let erc = Erc20::new(token, provider);
     Ok(erc.balance_of(account).call().await?)
 }
-
