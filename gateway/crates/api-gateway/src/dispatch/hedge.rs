@@ -3,8 +3,8 @@ use chrono::Utc;
 use sqlx::Row;
 use uuid::Uuid;
 
-use crate::routes::AppState;
 use crate::relay::ProviderTarget;
+use crate::routes::AppState;
 
 #[derive(Clone, Debug)]
 pub struct HedgePolicy {
@@ -17,13 +17,17 @@ pub struct HedgePolicy {
 }
 
 impl HedgePolicy {
-    pub fn for_model_region(cfg: &crate::config::Config, model: &str, region: Option<&str>) -> Self {
-        let key = if let Some(r) = region { format!("{}:{}", model, r) } else { model.to_string() };
-        let ttfb = cfg
-            .hedge_ttfb_p95_ms
-            .get(&key)
-            .copied()
-            .unwrap_or(1500);
+    pub fn for_model_region(
+        cfg: &crate::config::Config,
+        model: &str,
+        region: Option<&str>,
+    ) -> Self {
+        let key = if let Some(r) = region {
+            format!("{}:{}", model, r)
+        } else {
+            model.to_string()
+        };
+        let ttfb = cfg.hedge_ttfb_p95_ms.get(&key).copied().unwrap_or(1500);
         Self {
             enabled: cfg.hedge_enabled,
             base_delay_ms: cfg.hedge_base_delay_ms.max(0),
@@ -41,8 +45,16 @@ pub struct PlanEntry {
     pub delay_ms: i64,
 }
 
+#[derive(Clone, Debug)]
+pub struct HedgePlan {
+    pub entries: Vec<PlanEntry>,
+    pub fanout: usize,
+}
+
 fn jitter_ms(base: i64, pct: i32, salt: i64) -> i64 {
-    if pct <= 0 { return base.max(0); }
+    if pct <= 0 {
+        return base.max(0);
+    }
     let jitter = ((base as i128) * (pct as i128) / 100) as i64;
     let sign = if salt % 2 == 0 { 1 } else { -1 };
     (base + sign * (salt % (jitter.max(1)))).max(0)
@@ -52,23 +64,56 @@ fn jitter_ms(base: i64, pct: i32, salt: i64) -> i64 {
 /// First entry (primary) has delay 0; subsequent entries are scheduled after
 /// `max(hedge_after_ms, base_delay_ms)` with jitter. If more backups are provided,
 /// each gets an incremental delay budget.
-pub fn build_plan(
+fn build_plan_with_salt(
     sched: &crate::relay::ScheduleChatResp,
     policy: &HedgePolicy,
-) -> Vec<PlanEntry> {
-    let mut out = Vec::new();
-    out.push(PlanEntry { target: sched.primary.clone(), delay_ms: 0 });
-    if !policy.enabled { return out; }
-    let mut fanout_used = 1;
-    let hedge_after = (sched.hedge_after_ms as i64).max(policy.base_delay_ms);
-    if let Some(ref b) = sched.backup {
-        if fanout_used < policy.max_fanout {
-            let d = jitter_ms(hedge_after, policy.jitter_pct, 17);
-            out.push(PlanEntry { target: b.clone(), delay_ms: d });
-            fanout_used += 1;
-        }
+    salt: i64,
+) -> HedgePlan {
+    let mut entries = Vec::new();
+    entries.push(PlanEntry {
+        target: sched.primary.clone(),
+        delay_ms: 0,
+    });
+    let mut fanout_used: usize = 1;
+    if !policy.enabled {
+        return HedgePlan {
+            entries,
+            fanout: fanout_used,
+        };
     }
-    out
+
+    let max_fanout = policy.max_fanout.max(1) as usize;
+    let hedge_after = (sched.hedge_after_ms as i64).max(policy.base_delay_ms);
+    let incremental = policy.base_delay_ms.max(0);
+
+    let mut backups: Vec<ProviderTarget> = Vec::new();
+    if let Some(ref b) = sched.backup {
+        backups.push(b.clone());
+    }
+
+    for (idx, backup) in backups.into_iter().enumerate() {
+        if fanout_used >= max_fanout {
+            break;
+        }
+        let base_delay = hedge_after + (idx as i64) * incremental;
+        let salt_for_entry = salt.wrapping_add((idx as i64) + 1);
+        let delay = jitter_ms(base_delay, policy.jitter_pct, salt_for_entry);
+        entries.push(PlanEntry {
+            target: backup,
+            delay_ms: delay,
+        });
+        fanout_used += 1;
+    }
+
+    HedgePlan {
+        entries,
+        fanout: fanout_used,
+    }
+}
+
+pub fn build_plan(sched: &crate::relay::ScheduleChatResp, policy: &HedgePolicy) -> HedgePlan {
+    let salt = Utc::now().timestamp_millis();
+    build_plan_with_salt(sched, policy, salt)
 }
 
 /// Mark `lease_id` as the winner (attempts to set is_winner=true) and best-effort cancel
@@ -86,7 +131,9 @@ pub async fn mark_winner_and_cancel_others(state: &AppState, lease_id: Uuid) -> 
         .fetch_optional(&mut *tx)
         .await
         .context("fetch lease")?;
-    let Some(r) = row else { anyhow::bail!("lease not found") };
+    let Some(r) = row else {
+        anyhow::bail!("lease not found")
+    };
     let job_id: Uuid = r.get("job_id");
     let _provider_id: Option<uuid::Uuid> = r.get::<Option<Uuid>, _>("provider_id");
     let already_winner: bool = r.get("is_winner");
@@ -99,10 +146,12 @@ pub async fn mark_winner_and_cancel_others(state: &AppState, lease_id: Uuid) -> 
 
     // Attempt to set this lease as winner. The unique partial index in DB will error if
     // another winner already exists — treat that as a lost race.
-    let res = sqlx::query("UPDATE llm_leases SET is_winner=true, status='WINNER', winner_at=now() WHERE id=$1")
-        .bind(lease_id)
-        .execute(&mut *tx)
-        .await;
+    let res = sqlx::query(
+        "UPDATE llm_leases SET is_winner=true, status='WINNER', winner_at=now() WHERE id=$1",
+    )
+    .bind(lease_id)
+    .execute(&mut *tx)
+    .await;
     match res {
         Ok(_) => {
             // Collect other active leases to cancel (ids + provider_id)
@@ -163,9 +212,13 @@ pub async fn mark_winner_and_cancel_others(state: &AppState, lease_id: Uuid) -> 
                 }
 
                 // increment gateway metric for cancel
-                crate::metrics::HEDGE_CANCELS_TOTAL.with_label_values(&["lose_hedge"]).inc();
+                crate::metrics::HEDGE_CANCELS_TOTAL
+                    .with_label_values(&["lose_hedge"])
+                    .inc();
                 // new gpy metric: include provider + relay labels (use empty provider if missing)
-                let provider_label = pid_opt.map(|p| p.to_string()).unwrap_or_else(|| "".to_string());
+                let provider_label = pid_opt
+                    .map(|p| p.to_string())
+                    .unwrap_or_else(|| "".to_string());
                 let relay_label = relay_opt.unwrap_or_else(|| "".to_string());
                 crate::metrics::GPY_HEDGE_CANCELLATIONS_TOTAL
                     .with_label_values(&["lose_hedge", &provider_label, &relay_label])
@@ -184,12 +237,15 @@ pub async fn mark_winner_and_cancel_others(state: &AppState, lease_id: Uuid) -> 
 /// Best-effort cancel a single lease: mark DB and notify provider via WS channel.
 pub async fn cancel_lease(state: &AppState, lease_id: Uuid, reason: &str) -> anyhow::Result<()> {
     let mut tx = state.db.begin().await.context("begin tx")?;
-    let row = sqlx::query("SELECT job_id, provider_id, relay_id, status FROM llm_leases WHERE id=$1")
-        .bind(lease_id)
-        .fetch_optional(&mut *tx)
-        .await
-        .context("fetch lease")?;
-    let Some(r) = row else { anyhow::bail!("lease not found") };
+    let row =
+        sqlx::query("SELECT job_id, provider_id, relay_id, status FROM llm_leases WHERE id=$1")
+            .bind(lease_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .context("fetch lease")?;
+    let Some(r) = row else {
+        anyhow::bail!("lease not found")
+    };
     let job_id: Uuid = r.get("job_id");
     let pid: Option<Uuid> = r.get::<Option<Uuid>, _>("provider_id");
     let relay: Option<String> = r.get::<Option<String>, _>("relay_id");
@@ -208,6 +264,20 @@ pub async fn cancel_lease(state: &AppState, lease_id: Uuid, reason: &str) -> any
             "reason": reason,
         });
         let _ = state.ws.send_text(&provider_id, &payload.to_string()).await;
+        if !state.cfg.scheduler_base_urls.is_empty() {
+            let body = serde_json::json!({
+                "lease_id": lease_id.to_string(),
+                "provider_id": provider_id.to_string(),
+                "ok": false,
+                "latency_ms": 0,
+                "prompt_tokens": 0,
+                "output_tokens": 0,
+            });
+            for base in &state.cfg.scheduler_base_urls {
+                let url = format!("{}/v1/jobs/release", base.trim_end_matches('/'));
+                let _ = state.http.post(&url).json(&body).send().await;
+            }
+        }
         // also record gpy cancel metric
         let provider_label = provider_id.to_string();
         let relay_label = relay.unwrap_or_else(|| "".to_string());
@@ -215,6 +285,77 @@ pub async fn cancel_lease(state: &AppState, lease_id: Uuid, reason: &str) -> any
             .with_label_values(&[reason, &provider_label, &relay_label])
             .inc();
     }
-    crate::metrics::HEDGE_CANCELS_TOTAL.with_label_values(&[reason]).inc();
+    crate::metrics::HEDGE_CANCELS_TOTAL
+        .with_label_values(&[reason])
+        .inc();
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn make_sched() -> crate::relay::ScheduleChatResp {
+        crate::relay::ScheduleChatResp {
+            decision_id: "dec".into(),
+            lease_id: Uuid::new_v4().to_string(),
+            expires_at: chrono::Utc::now(),
+            primary: ProviderTarget {
+                provider_id: "primary".into(),
+                base_url: "http://primary".into(),
+                region: "us".into(),
+            },
+            hedge_after_ms: 300,
+            backup: Some(ProviderTarget {
+                provider_id: "backup".into(),
+                base_url: "http://backup".into(),
+                region: "us".into(),
+            }),
+            quote_id: None,
+            ttl_seconds: Some(30),
+            hedge_group_id: None,
+        }
+    }
+
+    fn make_policy() -> HedgePolicy {
+        HedgePolicy {
+            enabled: true,
+            base_delay_ms: 200,
+            ack_ttl_ms: 500,
+            ttfb_p95_ms: 900,
+            max_fanout: 3,
+            jitter_pct: 20,
+        }
+    }
+
+    #[test]
+    fn plan_uses_salt_for_jitter() {
+        let sched = make_sched();
+        let policy = make_policy();
+        let base_delay = (sched.hedge_after_ms as i64).max(policy.base_delay_ms);
+        let plan_a = build_plan_with_salt(&sched, &policy, 11);
+        let plan_b = build_plan_with_salt(&sched, &policy, 12);
+        assert_eq!(plan_a.entries.len(), 2);
+        assert_eq!(plan_b.entries.len(), 2);
+        assert_ne!(plan_a.entries[1].delay_ms, plan_b.entries[1].delay_ms);
+        let expected_b = jitter_ms(base_delay, policy.jitter_pct, 13);
+        assert_eq!(plan_b.entries[1].delay_ms, expected_b);
+    }
+
+    #[test]
+    fn plan_respects_fanout_cap() {
+        let sched = make_sched();
+        let mut policy = make_policy();
+        policy.max_fanout = 1;
+        let plan_single = build_plan_with_salt(&sched, &policy, 5);
+        assert_eq!(plan_single.entries.len(), 1);
+        assert_eq!(plan_single.fanout, 1);
+
+        policy.max_fanout = 2;
+        let plan_dual = build_plan_with_salt(&sched, &policy, 5);
+        assert_eq!(plan_dual.entries.len(), 2);
+        assert_eq!(plan_dual.entries[0].target.provider_id, "primary");
+        assert_eq!(plan_dual.entries[1].target.provider_id, "backup");
+        assert!(plan_dual.entries[1].delay_ms >= 0);
+    }
 }

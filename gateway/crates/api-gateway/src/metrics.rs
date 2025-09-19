@@ -116,6 +116,15 @@ pub static GPY_HEDGE_FANOUT: Lazy<IntGaugeVec> = Lazy::new(|| {
     .expect("register gpy_hedge_fanout")
 });
 
+pub static GPY_HEDGE_FANOUT_TOTAL: Lazy<IntCounterVec> = Lazy::new(|| {
+    prometheus::register_int_counter_vec!(
+        "gpy_hedge_fanout_total",
+        "Observed fanout per hedged dispatch plan",
+        &["model", "fanout"],
+    )
+    .expect("register gpy_hedge_fanout_total")
+});
+
 pub static GPY_HEDGE_CANCELLATIONS_TOTAL: Lazy<IntCounterVec> = Lazy::new(|| {
     prometheus::register_int_counter_vec!(
         "gpy_hedge_cancellations_total",
@@ -130,7 +139,7 @@ pub static GPY_FIRST_TOKEN_LATENCY_MS: Lazy<HistogramVec> = Lazy::new(|| {
         "gpy_first_token_latency_ms",
         "Time from created -> first token (ms)",
         &["model", "region", "provider", "relay"],
-        vec![25.0,50.0,100.0,200.0,400.0,800.0,1200.0,2000.0,4000.0]
+        vec![25.0, 50.0, 100.0, 200.0, 400.0, 800.0, 1200.0, 2000.0, 4000.0]
     )
     .expect("register gpy_first_token_latency_ms")
 });
@@ -140,7 +149,7 @@ pub static GPY_ACK_LATENCY_MS: Lazy<HistogramVec> = Lazy::new(|| {
         "gpy_ack_latency_ms",
         "Lease assigned -> ACK latency (ms)",
         &["model", "region", "provider", "relay"],
-        vec![10.0,25.0,50.0,100.0,200.0,400.0,800.0,1600.0]
+        vec![10.0, 25.0, 50.0, 100.0, 200.0, 400.0, 800.0, 1600.0]
     )
     .expect("register gpy_ack_latency_ms")
 });
@@ -223,6 +232,7 @@ pub fn init() {
     let _ = &*GPY_LLM_JOB_LATENCY_SECONDS;
     let _ = &*GPY_HEDGE_ATTEMPTS_TOTAL;
     let _ = &*GPY_HEDGE_FANOUT;
+    let _ = &*GPY_HEDGE_FANOUT_TOTAL;
     let _ = &*GPY_HEDGE_CANCELLATIONS_TOTAL;
     let _ = &*GPY_FIRST_TOKEN_LATENCY_MS;
     let _ = &*GPY_ACK_LATENCY_MS;
