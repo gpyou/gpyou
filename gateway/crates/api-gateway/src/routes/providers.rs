@@ -182,16 +182,23 @@ pub async fn heartbeat(
         let lease_id = Uuid::now_v7();
 
         // Create lease + advance status
+        // Perform INSERT and UPDATE as separate statements; Postgres prepared statements
+        // cannot include multiple commands at once.
         sqlx::query(
-            r#"
-            INSERT INTO studio_leases (id, job_id, provider_id, status, leased_at, lease_expires_at)
-            VALUES ($1, $2, $3, 'ASSIGNED', now(), now() + interval '10 minutes');
-            UPDATE studio_jobs SET status='ASSIGNED', started_at = COALESCE(started_at, now()) WHERE id=$2;
-            "#,
+            r#"INSERT INTO studio_leases (id, job_id, provider_id, status, leased_at, lease_expires_at)
+               VALUES ($1, $2, $3, 'ASSIGNED', now(), now() + interval '10 minutes')"#,
         )
         .bind(lease_id)
         .bind(job_id)
         .bind(p.provider_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| ApiError::Anyhow(e.into()))?;
+
+        sqlx::query(
+            r#"UPDATE studio_jobs SET status='ASSIGNED', started_at = COALESCE(started_at, now()) WHERE id=$1"#,
+        )
+        .bind(job_id)
         .execute(&mut *tx)
         .await
         .map_err(|e| ApiError::Anyhow(e.into()))?;

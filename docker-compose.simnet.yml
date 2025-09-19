@@ -154,7 +154,8 @@ services:
       HEARTBEAT_MS: "5000"
       # Gateway provider heartbeat + vLLM proxy
       GATEWAY_BASE: http://gateway:8787
-      PROVIDER_KEY: provider-key-a
+      # Use distinct first 8 chars for provider key prefixes
+      PROVIDER_KEY: provA-key-a
       VLLM_BASE_URL: ${LLM_BASE_URL}
       RUST_LOG: info
     depends_on:
@@ -182,7 +183,8 @@ services:
       MAX_CONCURRENCY: "2"
       HEARTBEAT_MS: "5000"
       GATEWAY_BASE: http://gateway:8787
-      PROVIDER_KEY: provider-key-b
+      # Use distinct first 8 chars for provider key prefixes
+      PROVIDER_KEY: provB-key-b
       VLLM_BASE_URL: ${LLM_BASE_URL}
       RUST_LOG: info
     depends_on:
