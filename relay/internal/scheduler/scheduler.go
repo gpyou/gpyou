@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"log/slog"
+	"math"
 	"sort"
 	"strings"
 	"time"
@@ -42,31 +43,69 @@ func (s *Scheduler) ScheduleChat(req types.ScheduleChatRequest) (types.ScheduleC
 		return types.ScheduleChatResponse{}, false
 	}
 
-	type sc struct {
-		P     *registry.Provider
-		Score float64
+	type scoredCandidate struct {
+		provider     *registry.Provider
+		score        float64
+		price        float64
+		pricePenalty float64
 	}
-    var scored []sc
-    // Compute price normalization across candidates to derive a [0,1] penalty where 0 = cheapest
-    minPrice := 1e18
-    maxPrice := 0.0
-    for _, p := range cands {
-        price := priceFor(p, req.Kind)
-        if price < minPrice { minPrice = price }
-        if price > maxPrice { maxPrice = price }
-    }
-    denom := maxPrice - minPrice
-    if denom < 1e-12 { denom = 0 }
-    for _, p := range cands {
-        price := priceFor(p, req.Kind)
-        metrics.SchedulerCandidatePriceUSDPer1kOutput.WithLabelValues(req.Model, regionLabel).Observe(price)
-        var pricePenalty float64
-        if denom == 0 { pricePenalty = 0 } else { pricePenalty = (price - minPrice) / denom }
-        scored = append(scored, sc{P: p, Score: s.score(p, req, pricePenalty)})
-    }
-	sort.Slice(scored, func(i, j int) bool { return scored[i].Score > scored[j].Score })
-	primary := scored[0].P
-	metrics.SchedulerSelectedPriceUSDPer1kOutput.WithLabelValues(req.Model, regionLabel).Observe(priceFor(primary, req.Kind))
+
+	minPrice := math.MaxFloat64
+	maxPrice := 0.0
+	for _, cand := range cands {
+		price := priceFor(cand, req.Kind)
+		if price < minPrice {
+			minPrice = price
+		}
+		if price > maxPrice {
+			maxPrice = price
+		}
+	}
+
+	priceRange := maxPrice - minPrice
+	s.log.Debug("scheduler price normalization", "min_price", minPrice, "max_price", maxPrice, "theta", s.weights.Price)
+
+	var scored []scoredCandidate
+	for _, cand := range cands {
+		price := priceFor(cand, req.Kind)
+		metrics.SchedulerCandidatePriceUSDPer1kOutput.WithLabelValues(req.Model, regionLabel).Observe(price)
+
+		penalty := 0.0
+		if priceRange > 0 {
+			penalty = (price - minPrice) / priceRange
+		}
+
+		score := s.score(cand, req, penalty)
+		s.log.Debug(
+			"scheduler candidate score",
+			"provider_id", cand.HB.ProviderID,
+			"score", score,
+			"price", price,
+			"price_penalty", penalty,
+			"theta", s.weights.Price,
+		)
+
+		scored = append(scored, scoredCandidate{
+			provider:     cand,
+			score:        score,
+			price:        price,
+			pricePenalty: penalty,
+		})
+	}
+
+	sort.Slice(scored, func(i, j int) bool {
+		return scored[i].score > scored[j].score
+	})
+
+	primary := scored[0]
+	metrics.SchedulerSelectedPriceUSDPer1kOutput.WithLabelValues(req.Model, regionLabel).Observe(primary.price)
+	s.log.Debug(
+		"scheduler primary selected",
+		"provider_id", primary.provider.HB.ProviderID,
+		"score", primary.score,
+		"price_penalty", primary.pricePenalty,
+		"theta", s.weights.Price,
+	)
 
 	// Create lease & bump usage
 	jobID := req.JobID
@@ -78,12 +117,12 @@ func (s *Scheduler) ScheduleChat(req types.ScheduleChatRequest) (types.ScheduleC
 			return types.ScheduleChatResponse{}, false
 		}
 	}
-	lease, err := s.leases.New(jobID, primary.HB.ProviderID)
+	lease, err := s.leases.New(jobID, primary.provider.HB.ProviderID)
 	if err != nil {
 		s.log.Error("failed to create lease", "err", err)
 		return types.ScheduleChatResponse{}, false
 	}
-	s.reg.IncUse(primary.HB.ProviderID)
+	s.reg.IncUse(primary.provider.HB.ProviderID)
 	metrics.LeasesActive.Inc()
 
 	decisionID, err := newID()
@@ -96,28 +135,30 @@ func (s *Scheduler) ScheduleChat(req types.ScheduleChatRequest) (types.ScheduleC
 	// Formula: min(max(200, 0.8 * p95_ms), 1200). Use provider EWMA as a proxy for p95.
 	hedgeAfter := s.hedgeAfter
 	if s.hedging {
-		base := primary.EWMAms
+		base := primary.provider.EWMAms
 		if base <= 0 {
 			base = 800 // conservative default in ms when no telemetry yet
 		}
 		ms := time.Duration(minInt(1200, max(200, int(0.8*base)))) * time.Millisecond
 		hedgeAfter = ms
 	}
-    // Approximate TTL seconds from current lease expiry
-    ttlSecs := int(time.Until(lease.ExpiresAt).Seconds())
-    if ttlSecs < 0 { ttlSecs = 0 }
-    out := types.ScheduleChatResponse{
-        DecisionID:   decisionID,
-        LeaseID:      lease.LeaseID,
-        ExpiresAt:    lease.ExpiresAt,
-        Primary:      types.ProviderTarget{ProviderID: primary.HB.ProviderID, BaseURL: primary.HB.ProviderURL, Region: primary.HB.Region},
-        HedgeAfterMS: int(hedgeAfter.Milliseconds()),
-        TTLSeconds:   ttlSecs,
-        HedgeGroupID: decisionID,
-    }
+	// Approximate TTL seconds from current lease expiry
+	ttlSecs := int(time.Until(lease.ExpiresAt).Seconds())
+	if ttlSecs < 0 {
+		ttlSecs = 0
+	}
+	out := types.ScheduleChatResponse{
+		DecisionID:   decisionID,
+		LeaseID:      lease.LeaseID,
+		ExpiresAt:    lease.ExpiresAt,
+		Primary:      types.ProviderTarget{ProviderID: primary.provider.HB.ProviderID, BaseURL: primary.provider.HB.ProviderURL, Region: primary.provider.HB.Region},
+		HedgeAfterMS: int(hedgeAfter.Milliseconds()),
+		TTLSeconds:   ttlSecs,
+		HedgeGroupID: decisionID,
+	}
 
 	if s.hedging && req.AllowHedge && len(scored) > 1 {
-		backup := scored[1].P
+		backup := scored[1].provider
 		out.Backup = &types.ProviderTarget{
 			ProviderID: backup.HB.ProviderID,
 			BaseURL:    backup.HB.ProviderURL,
@@ -162,12 +203,12 @@ func (s *Scheduler) Finish(_ string, providerID string, _ bool, latencyMS int64)
 }
 
 func (s *Scheduler) score(p *registry.Provider, req types.ScheduleChatRequest, pricePenalty float64) float64 {
-    w := s.weights
-    cache := overlap(p.HB.Cache.BaseModels, req.CacheKeys) // 0..1
-    prio := priority(req.Priority)                         // 0.3/0.6/1.0
-    eta := clamp01(1.0 - float64(p.HB.ETAms)/5000.0)
-    lat := clamp01(inv(ms(p.EWMAms))) // 1/ewma
-    perf := clamp01(p.HB.PerfNorm / 1.5)
+	w := s.weights
+	cache := overlap(p.HB.Cache.BaseModels, req.CacheKeys) // 0..1
+	prio := priority(req.Priority)                         // 0.3/0.6/1.0
+	eta := clamp01(1.0 - float64(p.HB.ETAms)/5000.0)
+	lat := clamp01(inv(ms(p.EWMAms))) // 1/ewma
+	perf := clamp01(p.HB.PerfNorm / 1.5)
 	sticky := 0.0
 	if req.StickyLease != "" {
 		if l, ok := s.leases.Get(req.StickyLease); ok && l.ProviderID == p.HB.ProviderID && l.ExpiresAt.After(time.Now()) {
@@ -178,7 +219,7 @@ func (s *Scheduler) score(p *registry.Provider, req types.ScheduleChatRequest, p
 	if eqFold(first(req.Region, s.region), p.HB.Region) || req.Region == "" {
 		region = 1.0
 	}
-    return cache*w.Cache + prio*w.Priority + eta*w.ETA + lat*w.Latency + perf*w.PerfNorm + sticky*w.Sticky + region*w.Region - pricePenalty*w.Price
+	return cache*w.Cache + prio*w.Priority + eta*w.ETA + lat*w.Latency + perf*w.PerfNorm + sticky*w.Sticky + region*w.Region - pricePenalty*w.Price
 }
 
 func priceFor(p *registry.Provider, kind string) float64 {
