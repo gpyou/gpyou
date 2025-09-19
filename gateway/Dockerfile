@@ -30,9 +30,11 @@ RUN mkdir -p crates/api-gateway/src && \
 # Build full workspace
 COPY . ./
 RUN if [ "$PROFILE" = "release" ]; then \
-      cargo +nightly build -p api-gateway --release --bins; \
+      cargo +nightly build -p api-gateway --release --bins && \
+      cargo +nightly build -p epoch-aggregator --release --bins; \
     else \
-      cargo +nightly build -p api-gateway --bins; \
+      cargo +nightly build -p api-gateway --bins && \
+      cargo +nightly build -p epoch-aggregator --bins; \
     fi
 
 # --- Runtime stage ---
@@ -48,6 +50,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
 COPY --from=builder /app/target/${PROFILE}/api-gateway /usr/local/bin/api-gateway
 COPY --from=builder /app/target/${PROFILE}/seed_dev /usr/local/bin/seed_dev
 COPY --from=builder /app/target/${PROFILE}/seed_provider /usr/local/bin/seed_provider
+COPY --from=builder /app/target/${PROFILE}/epoch-aggregator /usr/local/bin/epoch-aggregator
 
 ENV RUST_LOG=info
 

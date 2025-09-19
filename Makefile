@@ -22,7 +22,8 @@ DC_ARGS := --env-file $(SIMNET_ENV) -f docker-compose.simnet.yml -p $(PROJECT_NA
 DC_UP_ARGS := --env-file $(SIMNET_ENV) --profile $(SIMNET_PROFILE) -f docker-compose.simnet.yml -p $(PROJECT_NAME)
 
 .PHONY: simnet-up simnet-down simnet-logs simnet-ps simnet-reup \
-        simnet-up-vllm simnet-up-gguf simnet-test simnet-test-down health
+        simnet-up-vllm simnet-up-gguf simnet-test simnet-test-down health \
+        simnet-seed run-epoch
 
 # Keep simnet-down output clean; suppress command echos
 .SILENT: simnet-down
@@ -151,3 +152,13 @@ health:
 	@curl -fsS http://127.0.0.1:8787/health || true
 	@echo "\nGateway /v1/models:"
 	@curl -fsS http://127.0.0.1:8787/v1/models || true
+
+# ---- Seeding: create admin session, credit balance, set provider wallets, run sample jobs ----
+simnet-seed: simnet-up
+	@echo "Seeding simnet: admin, credits, provider wallets, sample jobs"
+	@bash scripts/simnet-seed.sh
+
+# ---- Run epoch aggregator once (previous week by default) ----
+run-epoch:
+	@echo "Running epoch-aggregator (artifacts in gateway/crates/epoch-aggregator/artifacts)"
+	$(DC) $(DC_UP_ARGS) exec weekly-runner sh -lc 'epoch-aggregator --out /artifacts --with-proofs'

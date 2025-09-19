@@ -117,6 +117,23 @@ services:
         condition: service_started
     networks: [simnet]
 
+  weekly-runner:
+    image: gpyou/gateway:simnet
+    restart: unless-stopped
+    command: ["sleep", "infinity"]
+    environment:
+      DATABASE_URL: postgresql://gpyou:gpyou@postgres:5432/gpyou
+      REDIS_URL: redis://redis:6379/0
+      RUST_LOG: info
+    depends_on:
+      postgres:
+        condition: service_healthy
+      db-migrate:
+        condition: service_completed_successfully
+    volumes:
+      - ./gateway/crates/epoch-aggregator/artifacts:/artifacts
+    networks: [simnet]
+
   agent-a:
     build:
       context: ./agent

@@ -71,3 +71,39 @@ Pricing & Quotes (DEV)
   - `POST /v1/internal/providers/{id}/pricing` — internal variant (auth: Provider)
   - `POST /internal/provider_pricing` — simple ingest for local testing (no auth):
     `{ "provider_id":"p1", "model":"qwen", "price_per_1k_tokens":0.0003, "ttl_sec":120 }`
+
+Simnet Bring-Up (One-File)
+
+- make simnet-up — starts Postgres, Redis, Relay, Gateway, two agents, and an LLM backend (vLLM if GPU available; llama.cpp CPU fallback)
+- make simnet-seed — seeds an admin session, grants credits (simulated), assigns provider payout wallets, and fires a few chat requests to generate receipts
+- make run-epoch — runs the weekly aggregator once and writes artifacts under gateway/crates/epoch-aggregator/artifacts/<epoch>
+
+End-to-end walkthrough (≈10 minutes)
+
+1) Bring up the stack
+
+   make simnet-up
+
+2) Seed data (admin + credits + providers + sample jobs)
+
+   make simnet-seed
+
+3) Buy credits → In simnet, credits are granted via the internal webhook; check your balance:
+
+   curl -fsS -H "Authorization: Bearer sk_dev_ChangeMe" http://localhost:8787/api/auth/dev-login
+   curl -fsS http://localhost:8787/v1/billing/credits/summary | jq
+
+4) Run chat via Gateway
+
+   MODEL=$(curl -fsS http://localhost:8787/v1/models | jq -r '.data[0].id')
+   curl -fsS -H "Authorization: Bearer sk_dev_ChangeMe" -H 'Content-Type: application/json' \
+     -d '{"model":"'"$MODEL"'","messages":[{"role":"user","content":"ping"}],"max_tokens":8}' \
+     http://localhost:8787/v1/chat/completions | jq
+
+5) View invoices/rebates → Use the website dashboard in simnet; rebates finalize when running the weekly pipeline.
+
+6) Run epoch aggregation
+
+   make run-epoch
+
+Artifacts land under gateway/crates/epoch-aggregator/artifacts/<epoch>. The acceptance epoch JSON includes an exclusions[] section noting any providers excluded (e.g., readiness < 95% or unregistered). Proofs live under proofs/<provider>.json.
