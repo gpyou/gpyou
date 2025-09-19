@@ -346,17 +346,35 @@ pub async fn get_pricing(
         .await
         .map_err(|e| ApiError::Anyhow(e.into()))?;
 
+    let model_filter = q.model.as_ref().map(|m| m.to_lowercase());
+
     let out = rows
         .into_iter()
-        .map(|r| ProviderPricingView {
-            model: r.get("model"),
-            region: r.get::<String,_>("region"),
-            price_usd_per_1k_prompt: r.get("price_usd_per_1k_prompt"),
-            price_usd_per_1k_output: r.get("price_usd_per_1k_output"),
-            price_usd_per_wu: r.get("price_usd_per_wu"),
-            ttl_secs: r.try_get::<Option<i64>, _>("ttl_secs").ok().flatten(),
-            effective_from: r.get("effective_from"),
-            expires_at: r.try_get::<Option<chrono::DateTime<chrono::Utc>>,_>("expires_at").ok().flatten(),
+        .filter_map(|r| {
+            let model: String = r.get("model");
+            if let Some(ref filter) = model_filter {
+                if &model != filter {
+                    return None;
+                }
+            }
+
+            let region: String = r.get::<String, _>("region");
+            let ttl_secs = r.try_get::<Option<i64>, _>("ttl_secs").ok().flatten();
+            let expires_at = r
+                .try_get::<Option<chrono::DateTime<chrono::Utc>>,_>("expires_at")
+                .ok()
+                .flatten();
+
+            Some(ProviderPricingView {
+                model,
+                region,
+                price_usd_per_1k_prompt: r.get("price_usd_per_1k_prompt"),
+                price_usd_per_1k_output: r.get("price_usd_per_1k_output"),
+                price_usd_per_wu: r.get("price_usd_per_wu"),
+                ttl_secs,
+                effective_from: r.get("effective_from"),
+                expires_at,
+            })
         })
         .collect();
 
