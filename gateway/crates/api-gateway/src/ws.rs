@@ -35,7 +35,7 @@ impl ProviderHub {
         info!(%provider_id, "provider connected (ws)");
     }
 
-    pub async fn unregister(&self, provider_id: &Uuid) {
+    pub async fn unregister(&self, provider_id: &Uuid, reason: &str) {
         let mut conn = match self.redis.get().await {
             Ok(c) => c,
             Err(e) => {
@@ -48,7 +48,7 @@ impl ProviderHub {
             .arg(provider_id.to_string())
             .query_async(&mut *conn)
             .await;
-        info!(%provider_id, "provider disconnected (ws)");
+        info!(%provider_id, reason = %reason, "provider disconnected (ws)");
     }
 
     pub async fn send_text(&self, provider_id: &Uuid, payload: &str) -> bool {
@@ -86,7 +86,12 @@ impl ProviderHub {
     }
 }
 
-pub async fn run_provider_ws(hub: ProviderHub, state: AppState, provider_id: Uuid, socket: WebSocket) {
+pub async fn run_provider_ws(
+    hub: ProviderHub,
+    state: AppState,
+    provider_id: Uuid,
+    socket: WebSocket,
+) {
     // Outbound channel: Redis fanout -> WS sink
     let (tx, mut rx) = mpsc::unbounded_channel::<Message>();
 
@@ -98,7 +103,9 @@ pub async fn run_provider_ws(hub: ProviderHub, state: AppState, provider_id: Uui
 
     // Greet
     let _ = sink
-        .send(Message::Text("{\"type\":\"hello\",\"role\":\"provider\"}".into()))
+        .send(Message::Text(
+            "{\"type\":\"hello\",\"role\":\"provider\"}".into(),
+        ))
         .await;
 
     // Subscribe Redis → pump into tx (provider-specific + broadcast)
@@ -152,28 +159,35 @@ pub async fn run_provider_ws(hub: ProviderHub, state: AppState, provider_id: Uui
                         last_seen = std::time::Instant::now();
                     }
                     Some(Ok(Message::Close(_))) => {
-                        disconnect_reason = "peer_close";
                         break;
                     }
-                    Some(Err(_e)) => {
+                    Some(Err(e)) => {
+                        error!(error = ?e, %provider_id, "provider ws stream error");
                         disconnect_reason = "error";
                         break;
                     }
                     None => {
-                        disconnect_reason = "peer_close";
                         break;
                     }
                 }
             }
             // Gateway -> Provider (fanout)
             Some(out) = rx.recv() => {
-                if sink.send(out).await.is_err() { disconnect_reason = "error"; break; }
+                if let Err(e) = sink.send(out).await {
+                    error!(error = ?e, %provider_id, "provider ws sink send failed");
+                    disconnect_reason = "error";
+                    break;
+                }
             }
             // Idle timeout
             _ = tokio::time::sleep(idle) => {
                 if last_seen.elapsed() >= idle {
-                    let _ = sink.send(Message::Close(None)).await;
-                    disconnect_reason = "idle";
+                    disconnect_reason = if let Err(e) = sink.send(Message::Close(None)).await {
+                        error!(error = ?e, %provider_id, "provider ws close send failed");
+                        "error"
+                    } else {
+                        "timeout"
+                    };
                     break;
                 }
             }
@@ -181,7 +195,7 @@ pub async fn run_provider_ws(hub: ProviderHub, state: AppState, provider_id: Uui
     }
 
     // Cleanup + recovery
-    hub.unregister(&provider_id).await;
+    hub.unregister(&provider_id, disconnect_reason).await;
     sub_task.abort();
     recover_provider_leases(&state, provider_id, disconnect_reason).await;
 }
