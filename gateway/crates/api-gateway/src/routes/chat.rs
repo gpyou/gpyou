@@ -396,16 +396,18 @@ pub async fn chat_completions(
                     started_at,
                     ended_at_now,
                     &body_json_bytes,
-                    *kid,
+                    signer.kid,
                 );
                 if let Ok(digest) = crate::crypto::eip712::eip712_digest(&msg) {
                     if let Ok(sig65) = signer.sign_digest(digest) {
                         let sig_hex = crate::crypto::eip712::hex_encode_lower(&sig65);
-                        let hdr = format!("eip712:{}:{}", kid, sig_hex);
-                        resp_builder = resp_builder.header("GPY-Signature", hdr).header(
-                            "GPY-Signer",
-                            crate::crypto::eip712::hex_encode_lower(&signer.address),
-                        );
+                        let hdr = format!("eip712:{}:{}", signer.kid, sig_hex);
+                        let signer_hex = crate::crypto::eip712::hex_encode_lower(&signer.address);
+                        resp_builder = resp_builder
+                            .header("GPY-EIP712-Signature", hdr.as_str())
+                            .header("GPY-EIP712-Signer", signer_hex.as_str())
+                            .header("GPY-Signature", hdr)
+                            .header("GPY-Signer", signer_hex);
                     }
                 }
             }
@@ -1155,7 +1157,6 @@ pub async fn chat_completions(
                                 (prompt_tokens as i64 + output_tokens as i64).max(0) as u64;
                             let _ = crate::receipts::attach_eip712_signature(
                                 &mut signed,
-                                *kid,
                                 &signer,
                                 id,
                                 project_id,
@@ -1394,7 +1395,6 @@ async fn write_receipt_background(
                             (prompt_tokens as i64 + output_tokens as i64).max(0) as u64;
                         let _ = crate::receipts::attach_eip712_signature(
                             &mut signed,
-                            *kid,
                             &signer,
                             id,
                             project_id,

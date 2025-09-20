@@ -61,14 +61,18 @@ pub fn decode_b64_urlsafe(s: &str) -> anyhow::Result<Vec<u8>> {
 
 /// Load active HMAC key by KID from DB
 pub async fn load_hmac_key(db: &Db, kid: &str) -> Result<HmacKey> {
-    let row = sqlx::query("SELECT key_b64, alg FROM hmac_keys WHERE kid = $1 AND disabled_at IS NULL")
-        .bind(kid)
-        .fetch_one(db)
-        .await?;
+    let row =
+        sqlx::query("SELECT key_b64, alg FROM hmac_keys WHERE kid = $1 AND disabled_at IS NULL")
+            .bind(kid)
+            .fetch_one(db)
+            .await?;
     let key_b64: String = row.get("key_b64");
     let raw = decode_b64_urlsafe(&key_b64).map_err(|e| anyhow::anyhow!("invalid b64 key: {e}"))?;
     let key = hmac::Key::new(hmac::HMAC_SHA256, &raw);
-    Ok(HmacKey { kid: kid.to_string(), key })
+    Ok(HmacKey {
+        kid: kid.to_string(),
+        key,
+    })
 }
 
 pub struct SignedReceipt {
@@ -80,8 +84,8 @@ pub struct SignedReceipt {
     // EIP-712 additions (optional if signer not configured)
     pub body_keccak256: Option<Vec<u8>>, // bytes32
     pub eip712_kid: Option<u16>,
-    pub eip712_sig: Option<Vec<u8>>,     // 65 bytes r||s||v
-    pub eip712_signer: Option<Vec<u8>>,  // 20 bytes address
+    pub eip712_sig: Option<Vec<u8>>,    // 65 bytes r||s||v
+    pub eip712_signer: Option<Vec<u8>>, // 20 bytes address
 }
 
 /// Sign the canonical body json and return wire fields.
@@ -111,7 +115,6 @@ pub fn sign_receipt_body(body: &UsageReceiptBody<'_>, hkey: &HmacKey) -> SignedR
 /// Compute EIP-712 message + signature and attach to SignedReceipt.
 pub fn attach_eip712_signature(
     signed: &mut SignedReceipt,
-    kid: u16,
     signer: &crate::crypto::eip712::Eip712Signer,
     receipt_id: Uuid,
     project_id: Uuid,
@@ -131,17 +134,16 @@ pub fn attach_eip712_signature(
         started_at,
         finished_at,
         signed.body_json.as_bytes(),
-        kid,
+        signer.kid,
     );
     let digest = e712::eip712_digest(&msg)?;
     let sig = signer.sign_digest(digest)?;
     signed.body_keccak256 = Some(body_keccak.to_vec());
-    signed.eip712_kid = Some(kid);
+    signed.eip712_kid = Some(signer.kid);
     signed.eip712_sig = Some(sig.to_vec());
     signed.eip712_signer = Some(signer.address.to_vec());
     Ok(())
 }
-
 
 #[cfg(test)]
 mod tests {
