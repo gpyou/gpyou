@@ -310,6 +310,9 @@ pub async fn stripe_webhook(
     {
         // Credit via ledger (idempotent with stripe_session_id key)
         let credits_i = credits.round() as i64;
+        crate::billing::ledger::ensure_account(&state.db, user_id)
+            .await
+            .map_err(|e| anyhow!(e))?;
         let _ = crate::billing::ledger::tx_insert_idem(
             &state.db,
             user_id,

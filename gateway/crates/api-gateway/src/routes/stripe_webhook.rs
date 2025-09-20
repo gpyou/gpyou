@@ -211,6 +211,9 @@ pub async fn internal_webhook(
         v.get("credits").and_then(|n| n.as_i64()),
     ) {
         if let Ok(user_id) = Uuid::parse_str(uid) {
+            crate::billing::ledger::ensure_account(&state.db, user_id)
+                .await
+                .map_err(|e| ApiError::Anyhow(e.into()))?;
             let _ = crate::billing::ledger::tx_insert_idem(
                 &state.db,
                 user_id,
@@ -260,6 +263,7 @@ async fn credit_session_direct(state: &AppState, stripe_session_id: &str, idem: 
     .fetch_optional(&state.db)
     .await? {
         let credits_i = credits.round() as i64;
+        crate::billing::ledger::ensure_account(&state.db, user_id).await?;
         let _ = crate::billing::ledger::tx_insert_idem(
             &state.db,
             user_id,
@@ -282,6 +286,7 @@ async fn credit_user_idempotent(state: &AppState, stripe_session_id: &str, event
     .fetch_optional(&state.db)
     .await? {
         let credits_i = credits.round() as i64;
+        crate::billing::ledger::ensure_account(&state.db, user_id).await?;
         let _ = crate::billing::ledger::tx_insert_idem(
             &state.db,
             user_id,
@@ -308,6 +313,7 @@ async fn refund_user_idempotent(state: &AppState, stripe_session_id: &str, event
         let user_id: Uuid = r.get("user_id");
         let credits: f64 = r.get("credits");
         let credits_i = credits.round() as i64;
+        crate::billing::ledger::ensure_account(&state.db, user_id).await?;
         let _ = crate::billing::ledger::tx_insert_idem(
             &state.db,
             user_id,

@@ -18,6 +18,7 @@ use uuid::Uuid;
 use super::AppState;
 use crate::{
     auth::{session::hash_session_token, SessionAuth},
+    billing,
     errors::ApiError,
     receipts::load_hmac_key,
 };
@@ -53,6 +54,10 @@ async fn create_session(
     let token = hex::encode(raw);
     let token_hash = hash_session_token(&token);
     let expires_at = Utc::now() + Duration::seconds(SESSION_TTL_SECS);
+
+    billing::ledger::ensure_account(&state.db, user_id)
+        .await
+        .map_err(|e| ApiError::Anyhow(e.into()))?;
 
     let session_id: Uuid = sqlx::query_scalar(
         "INSERT INTO sessions (user_id, session_token, expires_at, mfa_verified_at) VALUES ($1,$2,$3,$4) RETURNING id",
