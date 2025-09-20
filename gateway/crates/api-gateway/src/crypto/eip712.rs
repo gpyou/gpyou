@@ -1,6 +1,9 @@
 use anyhow::{anyhow, Result};
 use ethers_core::{
-    types::{transaction::eip712::{TypedData, Eip712}, H256, U256},
+    types::{
+        transaction::eip712::{Eip712, TypedData},
+        H256, U256,
+    },
     utils::keccak256,
 };
 use ethers_signers::{LocalWallet, Signer};
@@ -38,15 +41,24 @@ pub struct Eip712Signer {
 
 impl Eip712Signer {
     pub fn from_hex_privkey(kid: u16, priv_hex: &str) -> Result<Self> {
-        let wallet: LocalWallet = priv_hex.parse().map_err(|e| anyhow!("invalid privkey: {e}"))?;
+        let wallet: LocalWallet = priv_hex
+            .parse()
+            .map_err(|e| anyhow!("invalid privkey: {e}"))?;
         let addr_bytes = wallet.address().0;
         let mut addr = [0u8; 20];
         addr.copy_from_slice(&addr_bytes);
-        Ok(Self { kid, wallet, address: addr })
+        Ok(Self {
+            kid,
+            wallet,
+            address: addr,
+        })
     }
 
     pub fn sign_digest(&self, digest: H256) -> Result<[u8; 65]> {
-        let sig = self.wallet.sign_hash(digest).map_err(|e| anyhow!("sign: {e}"))?;
+        let sig = self
+            .wallet
+            .sign_hash(digest)
+            .map_err(|e| anyhow!("sign: {e}"))?;
         let mut out = [0u8; 65];
         let r = sig.r;
         let s = sig.s;
@@ -73,13 +85,21 @@ pub fn uuid_to_bytes32_from_project(u: &uuid::Uuid) -> [u8; 32] {
     uuid_to_bytes32(u)
 }
 
-pub fn zero_address() -> [u8; 20] { [0u8; 20] }
+pub fn zero_address() -> [u8; 20] {
+    [0u8; 20]
+}
 
-pub fn keccak32(data: &[u8]) -> [u8; 32] { keccak256(data) }
+pub fn keccak32(data: &[u8]) -> [u8; 32] {
+    keccak256(data)
+}
 
-pub fn model_hash(model_id: &str) -> [u8; 32] { keccak256(model_id.as_bytes()) }
+pub fn model_hash(model_id: &str) -> [u8; 32] {
+    keccak256(model_id.as_bytes())
+}
 
-pub fn epoch_week(unix_secs: i64) -> u32 { (unix_secs.max(0) as u64 / 604_800) as u32 }
+pub fn epoch_week(unix_secs: i64) -> u32 {
+    (unix_secs.max(0) as u64 / 604_800) as u32
+}
 
 pub fn build_message(
     receipt_id: uuid::Uuid,
@@ -150,7 +170,6 @@ pub fn build_message_from_parts(
 
 pub fn eip712_digest(msg: &GPYReceiptFields<'_>) -> Result<H256> {
     use serde_json::json;
-    use std::collections::BTreeMap;
 
     // Types declaration
     let types_json = json!({
@@ -195,18 +214,22 @@ pub fn eip712_digest(msg: &GPYReceiptFields<'_>) -> Result<H256> {
         "primaryType": "GPYReceipt",
         "message": message_json,
     });
-    let td: TypedData = serde_json::from_value(td_val)
-        .map_err(|e| anyhow!("typed data build: {e}"))?;
-    let digest_bytes = td.encode_eip712().map_err(|e| anyhow!("typed data digest: {e}"))?;
+    let td: TypedData =
+        serde_json::from_value(td_val).map_err(|e| anyhow!("typed data build: {e}"))?;
+    let digest_bytes = td
+        .encode_eip712()
+        .map_err(|e| anyhow!("typed data digest: {e}"))?;
     Ok(H256::from(digest_bytes))
 }
 
-pub fn hex_encode_lower(bytes: &[u8]) -> String { format!("0x{}", hex::encode(bytes)) }
+pub fn hex_encode_lower(bytes: &[u8]) -> String {
+    format!("0x{}", hex::encode(bytes))
+}
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ethers_core::types::{Signature as EthSig, Address};
+    use ethers_core::types::{Address, Signature as EthSig};
 
     #[test]
     fn eip712_sign_and_recover() {
@@ -224,13 +247,23 @@ mod tests {
             1,
         );
         let digest = eip712_digest(&msg).unwrap();
-        let signer = Eip712Signer::from_hex_privkey(1, "0x59c6995e998f97a5a004497e5f618207f27bd8df6e7923f2d2d0e6c3c6d8e0a8").unwrap();
+        let signer = Eip712Signer::from_hex_privkey(
+            1,
+            "0x59c6995e998f97a5a004497e5f618207f27bd8df6e7923f2d2d0e6c3c6d8e0a8",
+        )
+        .unwrap();
         let sig = signer.sign_digest(digest).unwrap();
         assert_eq!(sig.len(), 65);
-        let mut r32 = [0u8; 32]; r32.copy_from_slice(&sig[0..32]);
-        let mut s32 = [0u8; 32]; s32.copy_from_slice(&sig[32..64]);
+        let mut r32 = [0u8; 32];
+        r32.copy_from_slice(&sig[0..32]);
+        let mut s32 = [0u8; 32];
+        s32.copy_from_slice(&sig[32..64]);
         let v = sig[64] as u64;
-        let eth_sig = EthSig { r: U256::from_big_endian(&r32), s: U256::from_big_endian(&s32), v };
+        let eth_sig = EthSig {
+            r: U256::from_big_endian(&r32),
+            s: U256::from_big_endian(&s32),
+            v,
+        };
         let addr = eth_sig.recover(digest).unwrap();
         assert_eq!(addr.0, signer.address);
     }
