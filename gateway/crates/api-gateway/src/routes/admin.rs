@@ -8,6 +8,7 @@ use password_hash::{
 use redis::AsyncCommands;
 use serde::{Deserialize, Serialize};
 use sqlx::Row;
+use tracing::error;
 use uuid::Uuid;
 
 use super::AppState;
@@ -295,6 +296,19 @@ pub async fn admin_cancel_llm_job(
     if row.is_none() {
         return Err(ApiError::Anyhow(anyhow::anyhow!("not found")));
     }
+    let lease_rows = sqlx::query(
+        "SELECT id, provider_id FROM llm_leases WHERE job_id=$1 AND status IN ('ASSIGNED','RUNNING')",
+    )
+    .bind(id)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(|e| ApiError::Anyhow(e.into()))?;
+    let mut lease_targets: Vec<(Uuid, Option<Uuid>)> = Vec::new();
+    for row in lease_rows {
+        let lease_id: Uuid = row.get("id");
+        let provider_id: Option<Uuid> = row.get("provider_id");
+        lease_targets.push((lease_id, provider_id));
+    }
     sqlx::query(
         "UPDATE llm_jobs SET status='CANCELED', completed_at=now(), updated_at=now() WHERE id=$1",
     )
@@ -305,6 +319,33 @@ pub async fn admin_cancel_llm_job(
     sqlx::query("UPDATE llm_leases SET status='CANCELED', ended_at=now() WHERE job_id=$1 AND status IN ('ASSIGNED','RUNNING')")
         .bind(id).execute(&mut *tx).await.map_err(|e| ApiError::Anyhow(e.into()))?;
     tx.commit().await.map_err(|e| ApiError::Anyhow(e.into()))?;
+    for (lease_id, provider_id_opt) in lease_targets {
+        if let Some(provider_id) = provider_id_opt {
+            let payload = serde_json::json!({
+                "type": "lease_cancel",
+                "job_id": id.to_string(),
+                "lease_id": lease_id.to_string(),
+                "reason": "admin_cancel",
+            });
+            if !state.ws.send_text(&provider_id, &payload.to_string()).await {
+                error!(%lease_id, %provider_id, "admin lease cancel push had no subscribers");
+            }
+            if !state.cfg.scheduler_base_urls.is_empty() {
+                let body = serde_json::json!({
+                    "lease_id": lease_id.to_string(),
+                    "provider_id": provider_id.to_string(),
+                    "ok": false,
+                    "latency_ms": 0,
+                    "prompt_tokens": 0,
+                    "output_tokens": 0,
+                });
+                for base in &state.cfg.scheduler_base_urls {
+                    let url = format!("{}/v1/jobs/release", base.trim_end_matches('/'));
+                    let _ = state.http.post(&url).json(&body).send().await;
+                }
+            }
+        }
+    }
     Ok(Json(serde_json::json!({"status":"ok"})))
 }
 
