@@ -1,7 +1,34 @@
 use sqlx::postgres::PgPoolOptions;
 use uuid::Uuid;
 
-use api_gateway::{billing, routes::AppState};
+use api_gateway::billing;
+
+#[tokio::test]
+#[ignore]
+async fn ensure_account_idempotent() {
+    let db_url = std::env::var("TEST_DATABASE_URL").expect("set TEST_DATABASE_URL");
+    let db = PgPoolOptions::new().max_connections(5).connect(&db_url).await.unwrap();
+    sqlx::migrate!("../../migrations").run(&db).await.unwrap();
+
+    let user_id = Uuid::new_v4();
+    sqlx::query("INSERT INTO users (id, email) VALUES ($1,$2)")
+        .bind(user_id)
+        .bind(format!("user+{}@test", &user_id.to_string()[..8]))
+        .execute(&db)
+        .await
+        .unwrap();
+
+    let account_id = billing::ledger::ensure_account(&db, user_id).await.unwrap();
+    let second = billing::ledger::ensure_account(&db, user_id).await.unwrap();
+    assert_eq!(account_id, second, "ensure_account must be idempotent");
+
+    let (count,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM credit_accounts WHERE user_id=$1")
+        .bind(user_id)
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    assert_eq!(count, 1, "only one credit account row expected");
+}
 
 #[tokio::test]
 #[ignore]

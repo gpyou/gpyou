@@ -3,24 +3,24 @@ use uuid::Uuid;
 
 use crate::db::Db;
 
+const INSERT_ACCOUNT_SQL: &str =
+    "INSERT INTO credit_accounts (user_id) VALUES ($1) ON CONFLICT (user_id) DO NOTHING RETURNING id";
+
 /// Ensure a credit account exists for the given user and return its id.
 pub async fn ensure_account(db: &Db, user_id: Uuid) -> anyhow::Result<Uuid> {
-    if let Some((id,)) = sqlx::query_as::<_, (Uuid,)>(
-        "SELECT id FROM credit_accounts WHERE user_id=$1",
-    )
-    .bind(user_id)
-    .fetch_optional(db)
-    .await? {
+    if let Some((id,)) = sqlx::query_as::<_, (Uuid,)>(INSERT_ACCOUNT_SQL)
+        .bind(user_id)
+        .fetch_optional(db)
+        .await?
+    {
+        tracing::info!(%user_id, %id, "created credits wallet");
         return Ok(id);
     }
-    let _ = sqlx::query("INSERT INTO credit_accounts (user_id) VALUES ($1) ON CONFLICT (user_id) DO NOTHING")
-        .bind(user_id)
-        .execute(db)
-        .await?;
     let (id,) = sqlx::query_as::<_, (Uuid,)>("SELECT id FROM credit_accounts WHERE user_id=$1")
         .bind(user_id)
         .fetch_one(db)
         .await?;
+    tracing::debug!(%user_id, %id, "credits wallet already exists");
     Ok(id)
 }
 
