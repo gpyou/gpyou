@@ -15,6 +15,28 @@ use crate::errors::ApiError;
 use crate::provider_auth::ProviderAuth;
 use crate::ws::run_provider_ws;
 
+fn clamp_i64_to_i32(v: i64) -> i32 {
+    if v <= 0 { 0 } else if v >= i64::from(i32::MAX) { i32::MAX } else { v as i32 }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::clamp_i64_to_i32;
+
+    #[test]
+    fn clamp_handles_lower_boundaries() {
+        assert_eq!(clamp_i64_to_i32(-5), 0);
+        assert_eq!(clamp_i64_to_i32(0), 0);
+        assert_eq!(clamp_i64_to_i32(12), 12);
+    }
+
+    #[test]
+    fn clamp_caps_at_i32_max() {
+        let above_max = i64::from(i32::MAX) + 500;
+        assert_eq!(clamp_i64_to_i32(above_max), i32::MAX);
+    }
+}
+
 /// ——— Heartbeat payload & response ———
 #[derive(Deserialize)]
 pub struct Heartbeat {
@@ -481,11 +503,20 @@ pub async fn lease_complete(
     match crate::receipts::load_hmac_key(&state.db, &state.cfg.hmac_active_kid).await {
         Ok(hkey) => {
             let signed = crate::receipts::sign_receipt_body(&body, &hkey);
+            let (input_bytes_i64, output_bytes_i64) = match crate::routes::studio::job_asset_bytes(&state.db, job_id).await {
+                Ok(bytes) => bytes,
+                Err(e) => {
+                    error!(error=?e, ?job_id, "failed to load studio asset bytes");
+                    (0, 0)
+                }
+            };
+            let input_bytes = clamp_i64_to_i32(input_bytes_i64);
+            let output_bytes = clamp_i64_to_i32(output_bytes_i64);
             let extras = crate::receipts::ReceiptExtras {
                 endpoint: "studio",
                 request_id: job_id,
-                input_bytes: 0,
-                output_bytes: 0,
+                input_bytes,
+                output_bytes,
                 status_code: if done.ok { 200 } else { 500 },
                 request_sha256: request_sha,
                 response_sha256: response_sha,

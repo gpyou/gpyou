@@ -1,6 +1,6 @@
 // crates/api-gateway/src/routes/mod.rs
 use axum::{
-    routing::{delete, get, post, put},
+    routing::{delete, get, post},
     Router,
 };
 
@@ -166,6 +166,7 @@ pub fn routes() -> Router<AppState> {
         .route("/v1/studio/jobs/{id}", delete(studio::job_cancel))
         .route("/v1/studio/jobs/{id}/events", get(studio::job_events))
         .route("/v1/studio/upload-url", post(studio::upload_url))
+        .route("/v1/studio/upload-verify", post(studio::upload_verify))
         .route("/v1/studio/download-url", get(studio::download_url))
         // LLM job status
         .route("/v1/llm/jobs/{id}", get(llm::job_status))

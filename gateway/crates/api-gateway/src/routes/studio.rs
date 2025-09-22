@@ -16,6 +16,8 @@ use crate::receipts::{UsageReceiptBody, load_hmac_key, sign_receipt_body, insert
 use crate::types::studio::{StudioJobSpec, StudioEstimate, CreateStudioJobResp};
 use crate::studio::wu::estimate_wu;
 
+const DEFAULT_VAULT_QUOTA_BYTES: i64 = 10_000_000_000; // 10 GB baseline quota
+
 #[derive(Serialize)]
 pub struct JobStatusResp {
     pub id: Uuid,
@@ -401,6 +403,20 @@ pub struct UploadUrlResp {
     pub expires_at: chrono::DateTime<chrono::Utc>,
 }
 
+#[derive(Deserialize)]
+pub struct UploadVerifyReq {
+    pub job_id: Uuid,
+    pub object_key: String,
+    pub size_bytes: i64,
+}
+
+#[derive(Serialize)]
+pub struct UploadVerifyResp {
+    pub status: String,
+    pub usage_bytes: i64,
+    pub quota_bytes: i64,
+}
+
 pub async fn upload_url(
     State(state): State<AppState>,
     ApiAuth(principal): ApiAuth,
@@ -448,6 +464,64 @@ pub async fn upload_url(
         .map_err(|e| ApiError::Anyhow(e.into()))?;
 
     Ok(Json(UploadUrlResp { url: presigned.url, headers: presigned.headers, object_key, bucket, expires_at }))
+}
+
+pub async fn upload_verify(
+    State(state): State<AppState>,
+    ApiAuth(principal): ApiAuth,
+    Json(req): Json<UploadVerifyReq>,
+) -> Result<Json<UploadVerifyResp>, ApiError> {
+    if req.size_bytes < 0 {
+        return Err(ApiError::BadRequest("size_bytes must be non-negative".into()));
+    }
+
+    let mut tx = state.db.begin().await.map_err(|e| ApiError::Anyhow(e.into()))?;
+
+    let row = sqlx::query(
+        "SELECT a.kind, j.project_id FROM studio_assets a JOIN studio_jobs j ON j.id = a.job_id WHERE a.job_id=$1 AND a.object_key=$2 FOR UPDATE",
+    )
+    .bind(req.job_id)
+    .bind(&req.object_key)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|e| ApiError::Anyhow(e.into()))?;
+
+    let Some(row) = row else {
+        let _ = tx.rollback().await;
+        return Err(ApiError::NotFound("asset not found".into()));
+    };
+
+    let project_id: Uuid = row.get("project_id");
+    if project_id != principal.project_id {
+        let _ = tx.rollback().await;
+        return Err(ApiError::Forbidden);
+    }
+    let asset_kind: String = row.get("kind");
+
+    sqlx::query("UPDATE studio_assets SET bytes=$3 WHERE job_id=$1 AND object_key=$2")
+        .bind(req.job_id)
+        .bind(&req.object_key)
+        .bind(req.size_bytes)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| ApiError::Anyhow(e.into()))?;
+
+    let usage: i64 = sqlx::query_scalar(
+        "SELECT COALESCE(SUM(a.bytes), 0) FROM studio_assets a JOIN studio_jobs j ON j.id = a.job_id WHERE j.project_id = $1 AND a.kind = 'output'",
+    )
+    .bind(project_id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|e| ApiError::Anyhow(e.into()))?;
+
+    if asset_kind == "output" && usage > DEFAULT_VAULT_QUOTA_BYTES {
+        let _ = tx.rollback().await;
+        return Err(ApiError::PayloadTooLarge("vault_quota_exceeded".into()));
+    }
+
+    tx.commit().await.map_err(|e| ApiError::Anyhow(e.into()))?;
+
+    Ok(Json(UploadVerifyResp { status: "ok".into(), usage_bytes: usage, quota_bytes: DEFAULT_VAULT_QUOTA_BYTES }))
 }
 
 // —— Storage: presigned download URL ——
@@ -584,4 +658,252 @@ pub async fn job_cancel(
     crate::studio::events::publish_status(job_id, "CANCELED");
 
     Ok(Json(serde_json::json!({"status":"ok"})))
+}
+
+pub async fn job_asset_bytes(db: &crate::db::Db, job_id: Uuid) -> Result<(i64, i64), sqlx::Error> {
+    let row = sqlx::query(
+        "SELECT \
+            COALESCE(SUM(CASE WHEN kind = 'input' THEN bytes ELSE 0 END), 0) AS input_bytes, \
+            COALESCE(SUM(CASE WHEN kind = 'output' THEN bytes ELSE 0 END), 0) AS output_bytes \
+         FROM studio_assets \
+         WHERE job_id = $1",
+    )
+    .bind(job_id)
+    .fetch_one(db)
+    .await?;
+
+    let input_bytes: i64 = row.get("input_bytes");
+    let output_bytes: i64 = row.get("output_bytes");
+    Ok((input_bytes, output_bytes))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{extract::State, Json};
+    use sqlx::postgres::PgPoolOptions;
+
+    use crate::{
+        auth::api::{ApiAuth, ApiPrincipal},
+        config::Config,
+        routes::AppState,
+    };
+
+    async fn setup_state() -> Option<(AppState, ApiPrincipal)> {
+        let db_url = match std::env::var("TEST_DATABASE_URL") {
+            Ok(url) => url,
+            Err(_) => return None,
+        };
+
+        let db = PgPoolOptions::new()
+            .max_connections(5)
+            .connect(&db_url)
+            .await
+            .expect("connect test database");
+
+        sqlx::migrate!("../../migrations")
+            .run(&db)
+            .await
+            .expect("run migrations");
+
+        let project_id = Uuid::now_v7();
+        sqlx::query("INSERT INTO projects (id, name) VALUES ($1,$2)")
+            .bind(project_id)
+            .bind(format!("test-{project_id}"))
+            .execute(&db)
+            .await
+            .expect("insert project");
+
+        let mut cfg = Config::default();
+        cfg.database_url = db_url.clone();
+        cfg.redis_url = "redis://127.0.0.1:65535".into();
+        cfg.dev_override_api_key = Some("override".into());
+
+        let http = reqwest::Client::builder()
+            .build()
+            .expect("build reqwest client");
+        let redis = crate::redis::connect(&cfg.redis_url)
+            .await
+            .expect("create redis pool");
+        let redis_client = redis::Client::open(cfg.redis_url.clone()).expect("build redis client");
+        let ws = crate::ws::ProviderHub::new(redis.clone(), redis_client);
+
+        let state = AppState {
+            db: db.clone(),
+            cfg,
+            http,
+            redis,
+            ws,
+            epoch_storage: None,
+        };
+
+        let principal = ApiPrincipal {
+            project_id,
+            api_key_id: Uuid::now_v7(),
+            rl_refill: 1,
+            rl_burst: 60,
+            prefix: "testkey".into(),
+        };
+
+        Some((state, principal))
+    }
+
+    async fn insert_job(state: &AppState, principal: &ApiPrincipal) -> Uuid {
+        let job_id = Uuid::now_v7();
+        sqlx::query(
+            "INSERT INTO studio_jobs (id, project_id, kind, model, spec, status, created_at) \
+             VALUES ($1,$2,$3,$4,$5,'PENDING', now())",
+        )
+        .bind(job_id)
+        .bind(principal.project_id)
+        .bind("image.generate")
+        .bind("test-model")
+        .bind(serde_json::json!({}))
+        .execute(&state.db)
+        .await
+        .expect("insert studio job");
+        job_id
+    }
+
+    async fn insert_asset(db: &crate::db::Db, job_id: Uuid, kind: &str, object_key: &str, bytes: i64) {
+        let expires_at = chrono::Utc::now() + chrono::Duration::days(1);
+        sqlx::query(
+            "INSERT INTO studio_assets (id, job_id, kind, bucket, object_key, bytes, content_type, expires_at) \
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8)",
+        )
+        .bind(Uuid::now_v7())
+        .bind(job_id)
+        .bind(kind)
+        .bind("bucket")
+        .bind(object_key)
+        .bind(bytes)
+        .bind("application/octet-stream")
+        .bind(expires_at)
+        .execute(db)
+        .await
+        .expect("insert studio asset");
+    }
+
+    async fn cleanup(state: &AppState, principal: &ApiPrincipal, job_id: Uuid) {
+        let _ = sqlx::query("DELETE FROM studio_jobs WHERE id=$1")
+            .bind(job_id)
+            .execute(&state.db)
+            .await;
+        let _ = sqlx::query("DELETE FROM projects WHERE id=$1")
+            .bind(principal.project_id)
+            .execute(&state.db)
+            .await;
+    }
+
+    #[tokio::test]
+    async fn upload_verify_updates_usage_and_quota_response() {
+        let Some((state, principal)) = setup_state().await else {
+            eprintln!("skipping upload_verify_updates_usage_and_quota_response; TEST_DATABASE_URL not set");
+            return;
+        };
+
+        let job_id = insert_job(&state, &principal).await;
+
+        let existing_key = format!("studio/{}/{}", job_id, Uuid::now_v7());
+        let verify_key = format!("studio/{}/{}", job_id, Uuid::now_v7());
+        insert_asset(&state.db, job_id, "output", &existing_key, 50).await;
+        insert_asset(&state.db, job_id, "output", &verify_key, 0).await;
+
+        let req = UploadVerifyReq {
+            job_id,
+            object_key: verify_key.clone(),
+            size_bytes: 150,
+        };
+
+        let Json(resp) = upload_verify(State(state.clone()), ApiAuth(principal.clone()), Json(req))
+            .await
+            .expect("upload_verify response");
+
+        assert_eq!(resp.status, "ok");
+        assert_eq!(resp.usage_bytes, 200);
+        assert_eq!(resp.quota_bytes, DEFAULT_VAULT_QUOTA_BYTES);
+
+        let stored: i64 = sqlx::query_scalar(
+            "SELECT bytes FROM studio_assets WHERE job_id=$1 AND object_key=$2",
+        )
+        .bind(job_id)
+        .bind(&verify_key)
+        .fetch_one(&state.db)
+        .await
+        .expect("fetch stored bytes");
+        assert_eq!(stored, 150);
+
+        cleanup(&state, &principal, job_id).await;
+    }
+
+    #[tokio::test]
+    async fn upload_verify_enforces_vault_quota() {
+        let Some((state, principal)) = setup_state().await else {
+            eprintln!("skipping upload_verify_enforces_vault_quota; TEST_DATABASE_URL not set");
+            return;
+        };
+
+        let job_id = insert_job(&state, &principal).await;
+
+        let existing_key = format!("studio/{}/{}", job_id, Uuid::now_v7());
+        let verify_key = format!("studio/{}/{}", job_id, Uuid::now_v7());
+        insert_asset(
+            &state.db,
+            job_id,
+            "output",
+            &existing_key,
+            DEFAULT_VAULT_QUOTA_BYTES - 10,
+        )
+        .await;
+        insert_asset(&state.db, job_id, "output", &verify_key, 0).await;
+
+        let req = UploadVerifyReq {
+            job_id,
+            object_key: verify_key.clone(),
+            size_bytes: 20,
+        };
+
+        let result = upload_verify(State(state.clone()), ApiAuth(principal.clone()), Json(req)).await;
+
+        match result {
+            Err(ApiError::PayloadTooLarge(msg)) => assert_eq!(msg, "vault_quota_exceeded"),
+            other => panic!("expected PayloadTooLarge, got {other:?}"),
+        }
+
+        let stored: i64 = sqlx::query_scalar(
+            "SELECT bytes FROM studio_assets WHERE job_id=$1 AND object_key=$2",
+        )
+        .bind(job_id)
+        .bind(&verify_key)
+        .fetch_one(&state.db)
+        .await
+        .expect("fetch stored bytes after quota");
+        assert_eq!(stored, 0);
+
+        cleanup(&state, &principal, job_id).await;
+    }
+
+    #[tokio::test]
+    async fn job_asset_bytes_reports_totals() {
+        let Some((state, principal)) = setup_state().await else {
+            eprintln!("skipping job_asset_bytes_reports_totals; TEST_DATABASE_URL not set");
+            return;
+        };
+
+        let job_id = insert_job(&state, &principal).await;
+        let prefix = format!("studio/{}/{}", job_id, Uuid::now_v7());
+        insert_asset(&state.db, job_id, "input", &format!("{prefix}-in1"), 11).await;
+        insert_asset(&state.db, job_id, "input", &format!("{prefix}-in2"), 4).await;
+        insert_asset(&state.db, job_id, "output", &format!("{prefix}-out1"), 7).await;
+        insert_asset(&state.db, job_id, "output", &format!("{prefix}-out2"), 3).await;
+
+        let (input_bytes, output_bytes) = job_asset_bytes(&state.db, job_id)
+            .await
+            .expect("job_asset_bytes result");
+
+        assert_eq!(input_bytes, 15);
+        assert_eq!(output_bytes, 10);
+
+        cleanup(&state, &principal, job_id).await;
+    }
 }
