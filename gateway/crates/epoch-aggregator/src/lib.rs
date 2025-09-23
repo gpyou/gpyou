@@ -1053,17 +1053,18 @@ async fn submit_epoch(args: &Args, build: &BuildArtifacts, publish: &PublishResu
         .context("missing --submitter-key or ETH_PRIVATE_KEY")?;
 
     let (client, wallet_addr) = chain::client_with_wallet(&rpc_url, chain_id, &submitter_key)?;
-    println!("submitter wallet: 0x{:x}", wallet_addr);
+    println!("submitter: from=0x{:x}", wallet_addr);
     let contract_addr: Address = contract_addr_str
         .parse()
         .context("parse merkle payouts address")?;
     let contract = Arc::new(chain::contract(client, contract_addr));
+    let submitter_addr = wallet_addr;
     let tx_hash = submit_epoch_with(build.epoch, build.root, &publish.manifest_uri, {
         let contract = Arc::clone(&contract);
         move |epoch, root, uri| {
             let contract = Arc::clone(&contract);
             let uri_owned = uri.to_string();
-            async move { chain::submit_root(&contract, epoch, root, &uri_owned).await }
+            async move { chain::submit_root(&contract, epoch, root, &uri_owned, submitter_addr).await }
         }
     })
     .await?;

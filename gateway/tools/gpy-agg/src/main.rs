@@ -17,13 +17,44 @@ struct Cli {
 enum Cmd {
     Build { #[arg(long)] epoch: String, #[arg(long)] from: String, #[arg(long)] to: String, #[arg(long)] dry_run: bool },
     Publish { #[arg(long)] epoch: String },
-    Submit { #[arg(long)] epoch: String },
-    RunWeekly { #[arg(long)] epoch: String, #[arg(long)] from: String, #[arg(long)] to: String },
+    Submit { #[arg(long)] epoch: String, #[arg(long = "submitter-key")] submitter_key: Option<String> },
+    RunWeekly {
+        #[arg(long)] epoch: String,
+        #[arg(long)] from: String,
+        #[arg(long)] to: String,
+        #[arg(long)] submit: bool,
+        #[arg(long = "submitter-key")] submitter_key: Option<String>,
+    },
 }
 
 fn artifacts_dir(epoch: &str) -> PathBuf { Path::new("artifacts/epochs").join(epoch) }
 fn write_file(path: &Path, data: &str) -> Result<()> { if let Some(p)=path.parent(){std::fs::create_dir_all(p)?;} std::fs::write(path, data).with_context(|| format!("write {}", path.display())) }
 fn sha256_file(path: &Path) -> Result<String> { let mut h=sha2::Sha256::new(); let mut f=std::fs::File::open(path)?; std::io::copy(&mut f,&mut h)?; Ok(format!("0x{}",hex::encode(h.finalize()))) }
+
+fn derive_submitter_addr(sk_hex: &str, chain_id: u64) -> Result<Address> {
+    let wallet = core::signing::wallet_from_hex_sk(sk_hex, chain_id)?;
+    Ok(core::signing::address_of(&wallet))
+}
+
+fn update_summary_with_submitter(base_dir: &Path, sk_hex: &str, chain_id: u64, submitter: Address) -> Result<()> {
+    let sum_path = base_dir.join("summary.json");
+    let mut sum: serde_json::Value = serde_json::from_slice(&std::fs::read(&sum_path)?)?;
+    if let Some(obj) = sum.as_object_mut() {
+        obj.insert(
+            "submitter".to_string(),
+            serde_json::Value::String(format!("0x{:x}", submitter)),
+        );
+        let man_bytes = std::fs::read(base_dir.join("manifest.json"))?;
+        let wallet = core::signing::wallet_from_hex_sk(sk_hex, chain_id)?;
+        let sig = core::signing::personal_sign(&wallet, &sha2::Sha256::digest(&man_bytes))?;
+        obj.insert(
+            "signature".to_string(),
+            serde_json::Value::String(format!("0x{}", hex::encode(sig))),
+        );
+    }
+    core::storage::write_json_pretty(&sum_path, &sum)?;
+    Ok(())
+}
 
 fn write_artifacts(br: &core::BuildResult, base_dir: &Path) -> Result<()> {
     std::fs::create_dir_all(base_dir)?;
@@ -90,27 +121,21 @@ async fn main() -> Result<()> {
             core::storage::write_json_pretty(&man_path, &manifest)?;
             println!("published to {}", remote);
         }
-        Cmd::Submit { epoch } => {
+        Cmd::Submit { epoch, submitter_key } => {
             let base = artifacts_dir(&epoch);
             let man: core::Manifest = serde_json::from_slice(&std::fs::read(base.join("manifest.json"))?)?;
             let root_hex = std::fs::read_to_string(base.join("root.txt"))?;
             let mut root32 = [0u8; 32]; hex::decode_to_slice(root_hex.trim().trim_start_matches("0x"), &mut root32)?;
-            let pk = cfg.wallet.submitter_key.or_else(|| std::env::var("ETH_PRIVATE_KEY").ok()).context("missing submitter key")?;
+            let pk = submitter_key
+                .or_else(|| cfg.wallet.submitter_key.clone())
+                .or_else(|| std::env::var("ETH_PRIVATE_KEY").ok())
+                .context("missing submitter key")?;
             let (client, addr) = core::chain::client_with_wallet(&cfg.chain.rpc_url, cfg.chain.chain_id, &pk)?;
+            println!("submitter: from=0x{:x}", addr);
             let contract_addr: Address = cfg.contracts.merkle_payouts_addr.parse()?;
             let c = core::chain::contract(client.clone(), contract_addr);
 
-            // sign summary
-            let sum_path = base.join("summary.json");
-            let mut sum: serde_json::Value = serde_json::from_slice(&std::fs::read(&sum_path)?)?;
-            let submitter = format!("0x{:x}", addr);
-            if let Some(obj) = sum.as_object_mut() {
-                obj.insert("submitter".to_string(), serde_json::Value::String(submitter.clone()));
-                let man_bytes = std::fs::read(base.join("manifest.json"))?;
-                let sig = core::signing::personal_sign(&core::signing::wallet_from_hex_sk(&pk, cfg.chain.chain_id)?, &sha2::Sha256::digest(&man_bytes))?;
-                obj.insert("signature".to_string(), serde_json::Value::String(format!("0x{}", hex::encode(sig))));
-            }
-            core::storage::write_json_pretty(&sum_path, &sum)?;
+            update_summary_with_submitter(&base, &pk, cfg.chain.chain_id, addr)?;
 
             // pre-check token balance
             let token_addr = core::chain::get_token_address(&c).await?;
@@ -121,14 +146,29 @@ async fn main() -> Result<()> {
             // submit
             let base_uri = man.proofs_base_uri.trim_end_matches('/').trim_end_matches("proofs").trim_end_matches('/');
             let manifest_uri = format!("{}/manifest.json", base_uri);
-            let tx_hash = core::chain::submit_root(&c, epoch.parse::<u64>()?, root32, &manifest_uri).await?;
+            let tx_hash = core::chain::submit_root(&c, epoch.parse::<u64>()?, root32, &manifest_uri, addr).await?;
             println!("submitRoot sent tx 0x{}", hex::encode(tx_hash.0));
             let got = core::chain::get_epoch(&c, epoch.parse::<u64>()?).await?;
             if got.0 != root32 { anyhow::bail!("on-chain root mismatch") }
             if got.1 != manifest_uri { anyhow::bail!("on-chain manifest uri mismatch") }
             println!("verified epoch {} on-chain.", epoch);
         }
-        Cmd::RunWeekly { epoch, from, to } => {
+        Cmd::RunWeekly { epoch, from, to, submit, submitter_key } => {
+            let submitter_key = submitter_key
+                .or_else(|| cfg.wallet.submitter_key.clone())
+                .or_else(|| std::env::var("ETH_PRIVATE_KEY").ok());
+            let submitter_addr = if let Some(pk) = submitter_key.as_deref() {
+                let addr = derive_submitter_addr(pk, cfg.chain.chain_id)?;
+                println!("submitter: from=0x{:x}", addr);
+                Some(addr)
+            } else {
+                println!("submitter: from=(not configured)");
+                None
+            };
+            if submit && submitter_key.is_none() {
+                anyhow::bail!("--submit requires --submitter-key or wallet.submitter_key or ETH_PRIVATE_KEY");
+            }
+
             // build
             let receipts = core::read_receipts_from_glob(&cfg.inputs.receipts_glob)?;
             let from_dt = chrono::DateTime::parse_from_rfc3339(&from)?.with_timezone(&chrono::Utc);
@@ -152,27 +192,36 @@ async fn main() -> Result<()> {
             manifest.proofs_base_uri = format!("{}/proofs", remote.trim_end_matches('/'));
             core::storage::write_json_pretty(&man_path, &manifest)?;
 
-            // submit
-            let pk = cfg.wallet.submitter_key.or_else(|| std::env::var("ETH_PRIVATE_KEY").ok()).context("missing submitter key")?;
-            let (client, addr) = core::chain::client_with_wallet(&cfg.chain.rpc_url, cfg.chain.chain_id, &pk)?;
-            let contract_addr: Address = cfg.contracts.merkle_payouts_addr.parse()?;
-            let c = core::chain::contract(client.clone(), contract_addr);
-            // pre-check
-            let token_addr = core::chain::get_token_address(&c).await?;
-            let bal = core::chain::erc20_balance_of(client.clone(), token_addr, contract_addr).await?;
-            let net = core::parse_u256_dec(&manifest.totals_wei.net).unwrap_or(U256::zero());
-            if bal < net { eprintln!("warning: contract balance {} < net_wei {}", bal, net); }
+            if submit {
+                let pk = submitter_key.expect("checked above");
+                let (client, addr) = core::chain::client_with_wallet(&cfg.chain.rpc_url, cfg.chain.chain_id, &pk)?;
+                if let Some(expected) = submitter_addr {
+                    if addr != expected {
+                        anyhow::bail!("derived submitter address mismatch");
+                    }
+                }
+                let contract_addr: Address = cfg.contracts.merkle_payouts_addr.parse()?;
+                let c = core::chain::contract(client.clone(), contract_addr);
+                update_summary_with_submitter(&base, &pk, cfg.chain.chain_id, addr)?;
+                // pre-check
+                let token_addr = core::chain::get_token_address(&c).await?;
+                let bal = core::chain::erc20_balance_of(client.clone(), token_addr, contract_addr).await?;
+                let net = core::parse_u256_dec(&manifest.totals_wei.net).unwrap_or(U256::zero());
+                if bal < net { eprintln!("warning: contract balance {} < net_wei {}", bal, net); }
 
-            let root_hex = std::fs::read_to_string(base.join("root.txt"))?;
-            let mut root32 = [0u8; 32]; hex::decode_to_slice(root_hex.trim().trim_start_matches("0x"), &mut root32)?;
-            let base_uri = manifest.proofs_base_uri.trim_end_matches('/').trim_end_matches("proofs").trim_end_matches('/');
-            let manifest_uri = format!("{}/manifest.json", base_uri);
-            let tx_hash = core::chain::submit_root(&c, epoch.parse::<u64>()?, root32, &manifest_uri).await?;
-            println!("submitted epoch {} tx=0x{}", epoch, hex::encode(tx_hash.0));
-            let got = core::chain::get_epoch(&c, epoch.parse::<u64>()?).await?;
-            if got.0 != root32 { anyhow::bail!("on-chain root mismatch") }
-            if got.1 != manifest_uri { anyhow::bail!("on-chain manifest uri mismatch") }
-            println!("verified on-chain epoch {}", epoch);
+                let root_hex = std::fs::read_to_string(base.join("root.txt"))?;
+                let mut root32 = [0u8; 32]; hex::decode_to_slice(root_hex.trim().trim_start_matches("0x"), &mut root32)?;
+                let base_uri = manifest.proofs_base_uri.trim_end_matches('/').trim_end_matches("proofs").trim_end_matches('/');
+                let manifest_uri = format!("{}/manifest.json", base_uri);
+                let tx_hash = core::chain::submit_root(&c, epoch.parse::<u64>()?, root32, &manifest_uri, addr).await?;
+                println!("submitted epoch {} tx=0x{}", epoch, hex::encode(tx_hash.0));
+                let got = core::chain::get_epoch(&c, epoch.parse::<u64>()?).await?;
+                if got.0 != root32 { anyhow::bail!("on-chain root mismatch") }
+                if got.1 != manifest_uri { anyhow::bail!("on-chain manifest uri mismatch") }
+                println!("verified on-chain epoch {}", epoch);
+            } else {
+                println!("skipping on-chain submit (--submit not set)");
+            }
         }
     }
     Ok(())

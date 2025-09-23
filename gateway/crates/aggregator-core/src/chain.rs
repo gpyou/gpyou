@@ -37,8 +37,16 @@ pub async fn get_epoch<M: ethers_providers::Middleware + 'static>(client: &Merkl
     Ok((ep.0, ep.1, ep.2))
 }
 
-pub async fn submit_root<'a, M: ethers_providers::Middleware + 'static>(client: &MerklePayouts<M>, epoch_id: u64, merkle_root: [u8; 32], manifest_uri: &'a str) -> Result<H256> {
-    let tx = client.submit_root(epoch_id, merkle_root, manifest_uri.to_string());
+pub async fn submit_root<'a, M: ethers_providers::Middleware + 'static>(
+    client: &MerklePayouts<M>,
+    epoch_id: u64,
+    merkle_root: [u8; 32],
+    manifest_uri: &'a str,
+    from: Address,
+) -> Result<H256> {
+    let tx = client
+        .submit_root(epoch_id, merkle_root, manifest_uri.to_string())
+        .from(from);
     let pending = tx.send().await?;
     let receipt = pending.await?.context("no receipt")?;
     Ok(receipt.transaction_hash)
