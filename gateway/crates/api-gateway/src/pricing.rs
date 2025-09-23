@@ -16,10 +16,6 @@ pub fn for_model(model: &str) -> ModelPricing {
     pricing_spec::for_model(model)
 }
 
-pub fn wu_rate() -> f64 {
-    pricing_spec::wu_rate()
-}
-
 pub fn usd_per_wu() -> f64 {
     pricing_spec::usd_per_wu()
 }
