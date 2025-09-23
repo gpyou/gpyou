@@ -140,7 +140,6 @@ async fn make_gateway_state(scheduler_base: String) -> api_gateway::routes::AppS
         price_max_multiplier: 4.0,
         quote_ttl_seconds: 3600,
         stripe_secret_key: None,
-        stripe_publishable_key: None,
         stripe_webhook_secret: None,
         hedge_enabled: true,
         hedge_base_delay_ms: 100,
@@ -149,7 +148,6 @@ async fn make_gateway_state(scheduler_base: String) -> api_gateway::routes::AppS
         hedge_max_fanout: 2,
         hedge_jitter_pct: 20,
         lease_assigned_ttl_ms: 3000,
-        lease_running_idle_ttl_ms: 20000,
         ws_idle_seconds: 45,
         ..api_gateway::config::Config::default()
     };
@@ -216,7 +214,13 @@ async fn hedge_backup_wins_and_loser_finished() {
         top_p: None,
         gpu_count: None,
     };
-    let principal = api_gateway::auth::ApiPrincipal { project_id: uuid::Uuid::new_v4(), api_key_id: uuid::Uuid::new_v4(), rl_refill: 1, rl_burst: 10, prefix: "test".into() };
+    let principal = api_gateway::auth::ApiPrincipal {
+        project_id: uuid::Uuid::new_v4(),
+        api_key_id: uuid::Uuid::new_v4(),
+        rl_refill: 1,
+        rl_burst: 10,
+        prefix: "test".into(),
+    };
     let headers = HeaderMap::new();
     let resp = chat::chat_completions(
         State(state),
@@ -260,7 +264,10 @@ async fn hedge_backup_wins_and_loser_finished() {
     assert!(body_str.contains("gpy_first_token_latency_ms"));
     // cancel should mention provider id of the loser (primary)
     // Cancellation metric may be emitted under new `gpy_` name or legacy name; accept either.
-    assert!(body_str.contains("gpy_hedge_cancellations_total") || body_str.contains("hedge_cancels_total"));
+    assert!(
+        body_str.contains("gpy_hedge_cancellations_total")
+            || body_str.contains("hedge_cancels_total")
+    );
     if body_str.contains("gpy_hedge_cancellations_total") {
         assert!(body_str.contains("prov_primary") || body_str.contains(""));
     }
@@ -302,7 +309,13 @@ async fn hedge_primary_wins_and_backup_never_starts() {
         top_p: None,
         gpu_count: None,
     };
-    let principal = api_gateway::auth::ApiPrincipal { project_id: uuid::Uuid::new_v4(), api_key_id: uuid::Uuid::new_v4(), rl_refill: 1, rl_burst: 10, prefix: "test".into() };
+    let principal = api_gateway::auth::ApiPrincipal {
+        project_id: uuid::Uuid::new_v4(),
+        api_key_id: uuid::Uuid::new_v4(),
+        rl_refill: 1,
+        rl_burst: 10,
+        prefix: "test".into(),
+    };
     let headers = HeaderMap::new();
     let resp = chat::chat_completions(
         State(state),

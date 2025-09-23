@@ -3,8 +3,8 @@
 // and Redis, plus the gateway migrations applied.
 // To run locally: `DATABASE_URL=postgres://... REDIS_URL=redis://... cargo test -- --ignored`
 
-use api_gateway::routes::AppState;
 use api_gateway::config::Config;
+use api_gateway::routes::AppState;
 use axum::Router;
 use sqlx::postgres::PgPoolOptions;
 
@@ -41,7 +41,6 @@ async fn onboard_happy_path() {
         price_max_multiplier: 4.0,
         quote_ttl_seconds: 3600,
         stripe_secret_key: None,
-        stripe_publishable_key: None,
         stripe_webhook_secret: None,
         hedge_enabled: true,
         hedge_base_delay_ms: 100,
@@ -50,12 +49,18 @@ async fn onboard_happy_path() {
         hedge_max_fanout: 2,
         hedge_jitter_pct: 20,
         lease_assigned_ttl_ms: 3000,
-        lease_running_idle_ttl_ms: 20000,
         ws_idle_seconds: 45,
         ..Config::default()
     };
     let epoch_storage = cfg.epoch_storage();
-    let state = AppState { db, cfg, http: reqwest::Client::new(), redis, ws, epoch_storage };
+    let state = AppState {
+        db,
+        cfg,
+        http: reqwest::Client::new(),
+        redis,
+        ws,
+        epoch_storage,
+    };
     let _app: Router<AppState> = api_gateway::routes::routes().with_state(state.clone());
     // For full E2E, spin server and perform HTTP calls with reqwest.
     // Omitted here to keep test environment simple.

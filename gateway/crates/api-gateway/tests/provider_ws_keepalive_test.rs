@@ -7,7 +7,9 @@ use uuid::Uuid;
 async fn serve_router(r: Router) -> (String, tokio::task::JoinHandle<()>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let jh = tokio::spawn(async move { axum::serve(listener, r).await.unwrap(); });
+    let jh = tokio::spawn(async move {
+        axum::serve(listener, r).await.unwrap();
+    });
     (format!("http://{}", addr), jh)
 }
 
@@ -55,7 +57,6 @@ async fn provider_ws_ping_pong_and_disconnect_requeue() {
         price_max_multiplier: 4.0,
         quote_ttl_seconds: 3600,
         stripe_secret_key: None,
-        stripe_publishable_key: None,
         stripe_webhook_secret: None,
         hedge_enabled: true,
         hedge_base_delay_ms: 100,
@@ -64,7 +65,6 @@ async fn provider_ws_ping_pong_and_disconnect_requeue() {
         hedge_max_fanout: 2,
         hedge_jitter_pct: 20,
         lease_assigned_ttl_ms: 3000,
-        lease_running_idle_ttl_ms: 20000,
         ws_idle_seconds: 3,
         ..api_gateway::config::Config::default()
     };
@@ -136,7 +136,11 @@ async fn provider_ws_ping_pong_and_disconnect_requeue() {
     let api_key_id = Uuid::new_v4();
     let key_prefix = format!(
         "testprefix_{}",
-        Uuid::new_v4().to_string().chars().take(6).collect::<String>()
+        Uuid::new_v4()
+            .to_string()
+            .chars()
+            .take(6)
+            .collect::<String>()
     );
     sqlx::query("INSERT INTO api_keys (id, project_id, prefix, hash) VALUES ($1,$2,$3,$4)")
         .bind(api_key_id)

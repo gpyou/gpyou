@@ -62,7 +62,6 @@ async fn quote_respects_ttl_from_db() {
         price_max_multiplier: 4.0,
         quote_ttl_seconds: 3600,
         stripe_secret_key: None,
-        stripe_publishable_key: None,
         stripe_webhook_secret: None,
         hedge_enabled: true,
         hedge_base_delay_ms: 100,
@@ -71,7 +70,6 @@ async fn quote_respects_ttl_from_db() {
         hedge_max_fanout: 2,
         hedge_jitter_pct: 20,
         lease_assigned_ttl_ms: 3000,
-        lease_running_idle_ttl_ms: 20000,
         ws_idle_seconds: 45,
         ..Config::default()
     };

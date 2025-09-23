@@ -60,7 +60,14 @@ async fn llm_job_lifecycle_direct_vllm() {
         .await
         .unwrap();
     let api_key_id = Uuid::new_v4();
-    let key_prefix = format!("testprefix_{}", Uuid::new_v4().to_string().chars().take(6).collect::<String>());
+    let key_prefix = format!(
+        "testprefix_{}",
+        Uuid::new_v4()
+            .to_string()
+            .chars()
+            .take(6)
+            .collect::<String>()
+    );
     sqlx::query("INSERT INTO api_keys (id, project_id, prefix, hash) VALUES ($1,$2,$3,$4)")
         .bind(api_key_id)
         .bind(project_id)
@@ -96,7 +103,6 @@ async fn llm_job_lifecycle_direct_vllm() {
         price_max_multiplier: 4.0,
         quote_ttl_seconds: 3600,
         stripe_secret_key: None,
-        stripe_publishable_key: None,
         stripe_webhook_secret: None,
         hedge_enabled: true,
         hedge_base_delay_ms: 100,
@@ -105,7 +111,6 @@ async fn llm_job_lifecycle_direct_vllm() {
         hedge_max_fanout: 2,
         hedge_jitter_pct: 20,
         lease_assigned_ttl_ms: 3000,
-        lease_running_idle_ttl_ms: 20000,
         ws_idle_seconds: 45,
         ..api_gateway::config::Config::default()
     };
@@ -137,7 +142,13 @@ async fn llm_job_lifecycle_direct_vllm() {
         top_p: None,
         gpu_count: None,
     };
-    let principal = api_gateway::auth::ApiPrincipal { project_id, api_key_id, rl_refill: 1, rl_burst: 10, prefix: "test".into() };
+    let principal = api_gateway::auth::ApiPrincipal {
+        project_id,
+        api_key_id,
+        rl_refill: 1,
+        rl_burst: 10,
+        prefix: "test".into(),
+    };
     let headers = HeaderMap::new();
     let resp = chat::chat_completions(
         axum::extract::State(state),
