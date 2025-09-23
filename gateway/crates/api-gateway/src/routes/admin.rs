@@ -526,7 +526,6 @@ pub async fn get_emissions_recent(
     let h0 = cfg.prov_h0.unwrap_or(0.40);
     let hl_h = cfg.prov_heart_halflife_weeks.unwrap_or(26.0);
     let beta = cfg.prov_beta.unwrap_or(2.0);
-    let theta = cfg.prov_theta.unwrap_or(0.5);
     let _v_baseline = cfg.prov_vram_baseline_gb.unwrap_or(24.0);
     let genesis = cfg.prov_genesis_epoch.unwrap_or(0).max(0) as u64;
     let d_p = (2f64).ln() / hl_p.max(1.0);
