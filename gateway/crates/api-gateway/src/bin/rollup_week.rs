@@ -2,7 +2,7 @@
 // Compute weekly_project_summaries and weekly_roots for a given ISO week start (UTC Monday).
 // Usage:
 //   DATABASE_URL=... cargo run -p api-gateway --bin rollup_week -- --week-start 2025-08-25
-use anyhow::{Context, Result};
+use anyhow::{ensure, Context, Result};
 use clap::Parser;
 use api_gateway::crypto::eip712;
 use ethers_core::types::{U256, Address};
@@ -38,6 +38,7 @@ async fn main() -> Result<()> {
     struct RegSigner { kid: u16, address: String, status: String }
     let registry_url = std::env::var("SIGNER_REGISTRY_URL").unwrap_or_else(|_| "http://127.0.0.1:8080/.well-known/gpy-signers.json".to_string());
     let reg: Registry = reqwest::get(&registry_url).await?.json().await?;
+    ensure!(reg.version == 1, "unsupported signer registry schema version {}", reg.version);
     let mut reg_map: std::collections::HashMap<u16, Address> = Default::default();
     for s in reg.signers.into_iter().filter(|s| s.status == "active") {
         if let Ok(addr) = s.address.parse::<ethers_core::types::Address>() { reg_map.insert(s.kid, addr); }
