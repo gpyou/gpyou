@@ -165,13 +165,17 @@ pub async fn create_job(
                     Ok(pid) => pid,
                     Err(e) => {
                         error!(error=?e, "comfy submit failed");
-                        let _ = sqlx::query(
+                        if sqlx::query(
                             "UPDATE studio_jobs SET status='FAILED', error=$2 WHERE id=$1",
                         )
                         .bind(job_id)
                         .bind(format!("{e:?}"))
                         .execute(&db)
-                        .await;
+                        .await
+                        .is_ok()
+                        {
+                            crate::studio::events::close(job_id);
+                        }
                         return;
                     }
                 };
@@ -179,12 +183,16 @@ pub async fn create_job(
                 info!(?prompt_id, ?job_id, "studio job submitted (dev-direct)");
 
                 // v0: we don't poll results; mark COMPLETED immediately with wu_final = wu_est
-                let _ = sqlx::query(
+                if sqlx::query(
                     "UPDATE studio_jobs SET status='COMPLETED', ended_at=now(), wu_final=wu_est WHERE id=$1",
                 )
                 .bind(job_id)
                 .execute(&db)
-                .await;
+                .await
+                .is_ok()
+                {
+                    crate::studio::events::close(job_id);
+                }
 
                 // ——— Write a usage receipt (endpoint = 'studio') ———
                 let started_at = chrono::Utc::now(); // best-effort
@@ -802,6 +810,7 @@ pub async fn job_cancel(
 
     // Fan out status update
     crate::studio::events::publish_status(job_id, "CANCELED");
+    crate::studio::events::close(job_id);
 
     Ok(Json(serde_json::json!({"status":"ok"})))
 }
