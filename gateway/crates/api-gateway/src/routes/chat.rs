@@ -120,6 +120,7 @@ pub async fn chat_completions(
     let job_id = prior_job_opt.unwrap_or_else(Uuid::now_v7);
     let job_id_str = job_id.to_string();
     let spec_val = upstream.clone();
+    let mut job_region = state.cfg.region.clone();
     // Derive params subset (temperature, max_tokens, etc.)
     let mut params = serde_json::Map::new();
     if let Some(t) = payload.temperature {
@@ -143,7 +144,7 @@ pub async fn chat_completions(
     .bind(principal.project_id)
     .bind(principal.api_key_id)
     .bind(&payload.model)
-    .bind(state.cfg.region.as_deref())
+    .bind(job_region.as_deref())
     .bind(spec_val)
     .bind(params_val)
     .bind(&chosen_idem)
@@ -154,7 +155,7 @@ pub async fn chat_completions(
     let mut schedule: Option<relay::ScheduleChatResp> = None;
     let mut sched_base: Option<String> = None;
     if !state.cfg.scheduler_base_urls.is_empty() {
-        let region = state.cfg.region.as_deref();
+        let region = job_region.as_deref();
         match relay::schedule_chat_any(
             &state.http,
             &state.cfg.scheduler_base_urls,
@@ -167,8 +168,15 @@ pub async fn chat_completions(
         .await
         {
             Ok((s, base)) => {
+                let schedule_region = s.primary.region.clone();
+                job_region = Some(schedule_region.clone());
                 schedule = Some(s);
                 sched_base = Some(base);
+                let _ = sqlx::query("UPDATE llm_jobs SET region=$2 WHERE id=$1")
+                    .bind(job_id)
+                    .bind(&schedule_region)
+                    .execute(&state.db)
+                    .await;
                 // Mark ASSIGNED; best-effort. Also insert a lease if UUIDs parse.
                 let _ = sqlx::query("UPDATE llm_jobs SET status='ASSIGNED', dequeued_at=now(), updated_at=now() WHERE id=$1")
                     .bind(job_id)
@@ -311,6 +319,7 @@ pub async fn chat_completions(
             &body_vec,
             status.as_u16() as i32,
             "chat.completions",
+            job_region.clone(),
             schedule.as_ref().map(|s| s.primary.provider_id.clone()),
             schedule.as_ref().and_then(|s| s.quote_id),
             schedule.as_ref().map(|s| {
@@ -328,7 +337,7 @@ pub async fn chat_completions(
             .execute(&state.db)
             .await;
         // Metrics: job completed
-        let region_label = state.cfg.region.as_deref().unwrap_or("");
+        let region_label = job_region.as_deref().unwrap_or("");
         crate::metrics::GPY_LLM_JOBS_TOTAL
             .with_label_values(&["COMPLETED", &payload.model, region_label])
             .inc();
@@ -362,7 +371,7 @@ pub async fn chat_completions(
                 project_id: principal.project_id,
                 api_key_id: principal.api_key_id,
                 model_id: &payload.model,
-                region: state.cfg.region.as_deref(),
+                region: job_region.as_deref(),
                 started_at,
                 ended_at: ended_at_now,
                 latency_ms: started_wall.elapsed().as_millis() as i64,
@@ -483,13 +492,12 @@ pub async fn chat_completions(
             .await;
         }
     }
-    let policy =
-        HedgePolicy::for_model_region(&state.cfg, &payload.model, state.cfg.region.as_deref());
+    let policy = HedgePolicy::for_model_region(&state.cfg, &payload.model, job_region.as_deref());
     let plan = hedge::build_plan(&sched, &policy);
     let fanout_count = plan.fanout as i64;
     let fanout_label = fanout_count.to_string();
     let model_label = payload.model.clone();
-    let region_label = state.cfg.region.clone().unwrap_or_else(|| "".to_string());
+    let region_label = job_region.clone().unwrap_or_else(|| "".to_string());
     crate::metrics::GPY_HEDGE_FANOUT
         .with_label_values(&[&model_label])
         .set(fanout_count);
@@ -1071,6 +1079,7 @@ pub async fn chat_completions(
         let primary_started = primary_started.clone();
         let backup_started = backup_started.clone();
         let lease_ids_map_fin = lease_ids_by_provider.clone();
+        let job_region_final = job_region.clone();
 
         tokio::spawn(async move {
             // Wait until a winner produces output, with a soft fallback delay
@@ -1106,7 +1115,9 @@ pub async fn chat_completions(
                 &model,
                 prompt_tokens,
                 output_tokens,
-                cfg.region.as_deref(),
+                job_region_final
+                    .as_deref()
+                    .or_else(|| cfg.region.as_deref()),
                 None,
                 Some(&winner_provider_id),
                 sched.quote_id,
@@ -1137,7 +1148,9 @@ pub async fn chat_completions(
                 project_id,
                 api_key_id,
                 model_id: &model,
-                region: None,
+                region: job_region_final
+                    .as_deref()
+                    .or_else(|| cfg.region.as_deref()),
                 started_at,
                 ended_at,
                 latency_ms,
@@ -1208,15 +1221,13 @@ pub async fn chat_completions(
             .execute(&db)
             .await;
             // Metrics: job completed
-            if let Some(region) = cfg.region.as_deref() {
-                crate::metrics::GPY_LLM_JOBS_TOTAL
-                    .with_label_values(&["COMPLETED", &model, region])
-                    .inc();
-            } else {
-                crate::metrics::GPY_LLM_JOBS_TOTAL
-                    .with_label_values(&["COMPLETED", &model, ""])
-                    .inc();
-            }
+            let job_region_label = job_region_final
+                .as_deref()
+                .or_else(|| cfg.region.as_deref())
+                .unwrap_or("");
+            crate::metrics::GPY_LLM_JOBS_TOTAL
+                .with_label_values(&["COMPLETED", &model, job_region_label])
+                .inc();
             // Mark the winner lease COMPLETED (best-effort)
             {
                 let lease_map = lease_ids_map_fin.clone();
@@ -1317,6 +1328,7 @@ async fn write_receipt_background(
     body_vec: &[u8],
     status_code: i32,
     endpoint: &'static str,
+    job_region: Option<String>,
     provider_id: Option<String>,
     quote_id: Option<Uuid>,
     hedge_group: Option<String>,
@@ -1327,6 +1339,7 @@ async fn write_receipt_background(
     let model = model.to_string();
     let canonical_req = canonical_req.to_vec();
     let body_vec = body_vec.to_vec();
+    let job_region = job_region.clone();
     let provider_id = provider_id.clone();
 
     tokio::spawn(async move {
@@ -1341,7 +1354,7 @@ async fn write_receipt_background(
             &model,
             prompt_tokens,
             output_tokens,
-            cfg.region.as_deref(),
+            job_region.as_deref().or_else(|| cfg.region.as_deref()),
             None,
             provider_id.as_deref(),
             quote_id,
@@ -1374,7 +1387,7 @@ async fn write_receipt_background(
             project_id,
             api_key_id,
             model_id: &model,
-            region: None,
+            region: job_region.as_deref().or_else(|| cfg.region.as_deref()),
             started_at,
             ended_at,
             latency_ms,
