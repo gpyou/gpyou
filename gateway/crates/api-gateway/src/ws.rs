@@ -201,7 +201,6 @@ pub async fn run_provider_ws(
 }
 
 async fn recover_provider_leases(state: &AppState, provider_id: Uuid, reason: &str) {
-    use sqlx::Row;
 
     // 1) expire provider's active LLM leases
     let rows = sqlx::query(

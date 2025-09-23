@@ -561,7 +561,7 @@ pub async fn download_url(
         return Err(ApiError::BadRequest("blocked_by_moderation".into()));
     }
 
-    let mut target_bucket = bucket.clone();
+    let target_bucket = bucket.clone();
     let mut target_key = key.clone();
     // Watermark policy
     let require_wm = state.cfg.studio_require_watermark || rec.forced_watermark;

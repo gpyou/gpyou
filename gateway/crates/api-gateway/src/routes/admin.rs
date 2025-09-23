@@ -665,7 +665,7 @@ pub async fn run_weekly(
         .cfg
         .epoch_storage()
         .ok_or_else(|| ApiError::BadRequest("epoch storage not configured".into()))?;
-    let mut args = epoch_aggregator::Args {
+    let args = epoch_aggregator::Args {
         epoch: Some(epoch),
         epoch_week: None,
         start: None,

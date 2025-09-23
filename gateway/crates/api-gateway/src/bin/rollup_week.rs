@@ -5,7 +5,7 @@
 use anyhow::{Context, Result};
 use clap::Parser;
 use api_gateway::crypto::eip712;
-use ethers_core::types::{H256, U256, Address};
+use ethers_core::types::{U256, Address};
 use sha2::{Digest, Sha256};
 use sqlx::{postgres::PgPoolOptions, PgPool, Row};
 use uuid::Uuid;

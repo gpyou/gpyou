@@ -1,7 +1,7 @@
 // crates/api-gateway/src/studio/moderation.rs
 use serde::{Deserialize, Serialize};
 use sqlx::Row;
-use tracing::{debug, info, warn};
+use tracing::{debug, warn};
 use uuid::Uuid;
 
 use crate::{config::Config, db::Db};

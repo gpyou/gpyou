@@ -1,6 +1,4 @@
 use std::collections::HashMap;
-use std::sync::Arc;
-
 use bytes::Bytes;
 use once_cell::sync::Lazy;
 use tokio::sync::{broadcast, RwLock};

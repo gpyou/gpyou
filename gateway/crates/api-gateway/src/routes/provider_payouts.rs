@@ -153,7 +153,7 @@ pub async fn get_proof(
             }
         }
     }
-    let (mut index, leaf_rec) = found_leaf.ok_or_else(|| ApiError::NotFound("leaf not found for provider".into()))?;
+    let (index, leaf_rec) = found_leaf.ok_or_else(|| ApiError::NotFound("leaf not found for provider".into()))?;
 
     // Verify merkle proof using index and sibling hashes
     let computed_root_hex = verify_merkle_from_index(&leaf_rec.leaf_hash, &proof, index)
