@@ -1,20 +1,27 @@
 // crates/api-gateway/src/routes/studio.rs
-use axum::{extract::{Path, State}, http::HeaderMap, Json};
 use axum::response::Response;
+use axum::{
+    extract::{Path, State},
+    http::HeaderMap,
+    Json,
+};
 use bytes::Bytes;
+use serde::{Deserialize, Serialize};
+use sqlx::Row;
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
-use serde::{Serialize, Deserialize};
 use tracing::{error, info};
 use uuid::Uuid;
-use sqlx::Row;
 
 use super::AppState;
-use crate::{auth::{ApiAuth}, errors::ApiError};
 use crate::idempotency::{compute_dedup_sha, get as idem_get, put as idem_put};
-use crate::receipts::{UsageReceiptBody, load_hmac_key, sign_receipt_body, insert_signed_receipt_billed, ReceiptExtras, BillingFields};
-use crate::types::studio::{StudioJobSpec, StudioEstimate, CreateStudioJobResp};
+use crate::receipts::{
+    insert_signed_receipt_billed, load_hmac_key, sign_receipt_body, BillingFields, ReceiptExtras,
+    UsageReceiptBody,
+};
 use crate::studio::wu::estimate_wu;
+use crate::types::studio::{CreateStudioJobResp, StudioEstimate, StudioJobSpec};
+use crate::{auth::ApiAuth, errors::ApiError};
 
 const DEFAULT_VAULT_QUOTA_BYTES: i64 = 10_000_000_000; // 10 GB baseline quota
 
@@ -34,7 +41,10 @@ pub async fn estimate_studio(
 ) -> Result<Json<StudioEstimate>, ApiError> {
     let wu = estimate_wu(&spec);
     let price = wu * crate::pricing::usd_per_wu();
-    Ok(Json(StudioEstimate { wu_estimate: wu, price_usd: Some(price) }))
+    Ok(Json(StudioEstimate {
+        wu_estimate: wu,
+        price_usd: Some(price),
+    }))
 }
 
 pub async fn create_job(
@@ -50,10 +60,15 @@ pub async fn create_job(
 
     if let Some(k) = idem_key {
         if let Ok(Some(cached)) = idem_get(&state.db, principal.project_id, k, &dedup_sha).await {
-            let v: CreateStudioJobResp = serde_json::from_value(cached).unwrap_or_else(|_| CreateStudioJobResp {
-                job_id: Uuid::nil(), status: "unknown".into(),
-                estimate: StudioEstimate { wu_estimate: 0.0, price_usd: Some(0.0) }
-            });
+            let v: CreateStudioJobResp =
+                serde_json::from_value(cached).unwrap_or_else(|_| CreateStudioJobResp {
+                    job_id: Uuid::nil(),
+                    status: "unknown".into(),
+                    estimate: StudioEstimate {
+                        wu_estimate: 0.0,
+                        price_usd: Some(0.0),
+                    },
+                });
             return Ok(Json(v));
         }
     }
@@ -84,20 +99,39 @@ pub async fn create_job(
     .map_err(|e| ApiError::Anyhow(e.into()))?;
 
     // If a session cookie is present and valid, reserve estimated credits and store reservation tx id.
-    if let Some(cookie) = headers.get(axum::http::header::COOKIE).and_then(|v| v.to_str().ok()) {
-        if let Some(token) = cookie.split(';').find_map(|s| s.trim().strip_prefix("session=")) {
-            if let Ok(Some(sess)) = crate::auth::session::verify_session(&state.db, &state.redis, token).await {
-                let credits_est = crate::billing::usd_to_credits_ceil(price, state.cfg.usd_per_credit);
-                match crate::billing::ledger::reserve_for_job(&state.db, sess.user_id, job_id, credits_est).await {
+    if let Some(cookie) = headers
+        .get(axum::http::header::COOKIE)
+        .and_then(|v| v.to_str().ok())
+    {
+        if let Some(token) = cookie
+            .split(';')
+            .find_map(|s| s.trim().strip_prefix("session="))
+        {
+            if let Ok(Some(sess)) =
+                crate::auth::session::verify_session(&state.db, &state.redis, token).await
+            {
+                let credits_est =
+                    crate::billing::usd_to_credits_ceil(price, state.cfg.usd_per_credit);
+                match crate::billing::ledger::reserve_for_job(
+                    &state.db,
+                    sess.user_id,
+                    job_id,
+                    credits_est,
+                )
+                .await
+                {
                     Ok(res_tx) => {
-                        let _ = sqlx::query("UPDATE studio_jobs SET reservation_tx_id=$2 WHERE id=$1")
-                            .bind(job_id)
-                            .bind(res_tx)
-                            .execute(&state.db)
-                            .await;
+                        let _ =
+                            sqlx::query("UPDATE studio_jobs SET reservation_tx_id=$2 WHERE id=$1")
+                                .bind(job_id)
+                                .bind(res_tx)
+                                .execute(&state.db)
+                                .await;
                     }
                     Err(e) => {
-                        return Err(ApiError::Anyhow(anyhow::anyhow!(format!("insufficient credits: {e}"))));
+                        return Err(ApiError::Anyhow(anyhow::anyhow!(format!(
+                            "insufficient credits: {e}"
+                        ))));
                     }
                 }
             }
@@ -118,16 +152,26 @@ pub async fn create_job(
 
             tokio::spawn(async move {
                 // Mark RUNNING
-                let _ = sqlx::query("UPDATE studio_jobs SET status='RUNNING', started_at=now() WHERE id=$1")
-                    .bind(job_id).execute(&db).await;
+                let _ = sqlx::query(
+                    "UPDATE studio_jobs SET status='RUNNING', started_at=now() WHERE id=$1",
+                )
+                .bind(job_id)
+                .execute(&db)
+                .await;
 
                 // Submit to Comfy
-                let prompt_id = match crate::studio::comfy::submit_graph(&http, &base, &graph).await {
+                let prompt_id = match crate::studio::comfy::submit_graph(&http, &base, &graph).await
+                {
                     Ok(pid) => pid,
                     Err(e) => {
                         error!(error=?e, "comfy submit failed");
-                        let _ = sqlx::query("UPDATE studio_jobs SET status='FAILED', error=$2 WHERE id=$1")
-                            .bind(job_id).bind(format!("{e:?}")).execute(&db).await;
+                        let _ = sqlx::query(
+                            "UPDATE studio_jobs SET status='FAILED', error=$2 WHERE id=$1",
+                        )
+                        .bind(job_id)
+                        .bind(format!("{e:?}"))
+                        .execute(&db)
+                        .await;
                         return;
                     }
                 };
@@ -181,13 +225,16 @@ pub async fn create_job(
                             request_sha256: request_sha,
                             response_sha256: response_sha,
                             studio_json: {
-                                let row = sqlx::query("SELECT moderation FROM studio_jobs WHERE id=$1")
-                                    .bind(job_id)
-                                    .fetch_optional(&db)
-                                    .await
-                                    .ok()
-                                    .flatten();
-                                row.and_then(|r| r.try_get::<serde_json::Value, _>("moderation").ok())
+                                let row =
+                                    sqlx::query("SELECT moderation FROM studio_jobs WHERE id=$1")
+                                        .bind(job_id)
+                                        .fetch_optional(&db)
+                                        .await
+                                        .ok()
+                                        .flatten();
+                                row.and_then(|r| {
+                                    r.try_get::<serde_json::Value, _>("moderation").ok()
+                                })
                             },
                             hedge_group: None,
                         };
@@ -202,7 +249,9 @@ pub async fn create_job(
                             quote_id: None,
                         };
 
-                        if let Err(e) = insert_signed_receipt_billed(&db, &signed, &body, &extras, &bill).await {
+                        if let Err(e) =
+                            insert_signed_receipt_billed(&db, &signed, &body, &extras, &bill).await
+                        {
                             error!(error=?e, "studio receipt insert failed");
                         } else {
                             let _ = crate::webhooks::enqueue_receipt(&db, body.id).await;
@@ -218,7 +267,10 @@ pub async fn create_job(
     let resp = CreateStudioJobResp {
         job_id,
         status: "PENDING".into(),
-        estimate: StudioEstimate { wu_estimate: wu, price_usd: Some(price) },
+        estimate: StudioEstimate {
+            wu_estimate: wu,
+            price_usd: Some(price),
+        },
     };
 
     // Notify SSE listeners (early)
@@ -226,15 +278,18 @@ pub async fn create_job(
 
     // Notify connected providers over WebSocket (hybrid push/pull)
     {
-        let kind = match spec.kind { crate::types::studio::StudioKind::ImageGenerate => "image.generate",
-                                      crate::types::studio::StudioKind::ImageUpscale   => "image.upscale",
-                                      crate::types::studio::StudioKind::VideoGenerate  => "video.generate", };
+        let kind = match spec.kind {
+            crate::types::studio::StudioKind::ImageGenerate => "image.generate",
+            crate::types::studio::StudioKind::ImageUpscale => "image.upscale",
+            crate::types::studio::StudioKind::VideoGenerate => "video.generate",
+        };
         let payload = serde_json::json!({
             "type": "job_available",
             "job_id": job_id, // informational: providers still call heartbeat for assignment
             "kind": kind,
             "model": spec.model,
-        }).to_string();
+        })
+        .to_string();
         // Fire-and-forget broadcast; providers will self-filter and then call heartbeat
         let _ = state.ws.broadcast_text(&payload).await;
     }
@@ -242,8 +297,12 @@ pub async fn create_job(
     // idempotency store
     if let Some(k) = idem_key {
         match serde_json::to_value(&resp) {
-            Ok(v) => { let _ = idem_put(&state.db, principal.project_id, k, &dedup_sha, &v).await; }
-            Err(e) => { tracing::error!(error=?e, "failed to serialize studio idempotency response"); }
+            Ok(v) => {
+                let _ = idem_put(&state.db, principal.project_id, k, &dedup_sha, &v).await;
+            }
+            Err(e) => {
+                tracing::error!(error=?e, "failed to serialize studio idempotency response");
+            }
         }
     }
 
@@ -255,14 +314,16 @@ pub async fn job_events(
     State(state): State<AppState>,
     ApiAuth(principal): ApiAuth,
     Path(job_id): Path<Uuid>,
-    ) -> Result<Response, ApiError> {
+) -> Result<Response, ApiError> {
     // Authorize job belongs to project
-    let row = sqlx::query("SELECT id, status::text AS status FROM studio_jobs WHERE id=$1 AND project_id=$2")
-        .bind(job_id)
-        .bind(principal.project_id)
-        .fetch_optional(&state.db)
-        .await
-        .map_err(|e| ApiError::Anyhow(e.into()))?;
+    let row = sqlx::query(
+        "SELECT id, status::text AS status FROM studio_jobs WHERE id=$1 AND project_id=$2",
+    )
+    .bind(job_id)
+    .bind(principal.project_id)
+    .fetch_optional(&state.db)
+    .await
+    .map_err(|e| ApiError::Anyhow(e.into()))?;
 
     if row.is_none() {
         // Not found or forbidden
@@ -278,15 +339,21 @@ pub async fn job_events(
             let mut first = true;
             let mut last_status: Option<String> = None;
             // Initial status emit
-            if let Ok(Some(r)) = sqlx::query("SELECT status::text AS status FROM studio_jobs WHERE id=$1")
-                .bind(job_id)
-                .fetch_optional(&db)
-                .await
+            if let Ok(Some(r)) =
+                sqlx::query("SELECT status::text AS status FROM studio_jobs WHERE id=$1")
+                    .bind(job_id)
+                    .fetch_optional(&db)
+                    .await
             {
                 let status: String = r.get("status");
                 last_status = Some(status.clone());
                 let payload = serde_json::json!({"job_id": job_id, "status": status, "ts": chrono::Utc::now()});
-                let _ = tx.send(Ok(Bytes::from(format!("event: status\ndata: {}\n\n", payload.to_string())))).await;
+                let _ = tx
+                    .send(Ok(Bytes::from(format!(
+                        "event: status\ndata: {}\n\n",
+                        payload.to_string()
+                    ))))
+                    .await;
             }
 
             let mut rx_b = crate::studio::events::subscribe(job_id);
@@ -366,7 +433,7 @@ pub async fn job_status(
     .map_err(|e| ApiError::Anyhow(e.into()))?;
 
     if let Some(r) = row {
-        let status = map_status(&r.get::<String,_>("status"));
+        let status = map_status(&r.get::<String, _>("status"));
         let created_at = r.get::<chrono::DateTime<chrono::Utc>, _>("created_at");
         let updated_at = r.get::<chrono::DateTime<chrono::Utc>, _>("updated_at");
         let meta = serde_json::json!({
@@ -376,7 +443,13 @@ pub async fn job_status(
             "model": r.try_get::<Option<String>, _>("model").ok().flatten(),
             "kind": r.try_get::<Option<String>, _>("kind").ok().flatten(),
         });
-        Ok(Json(JobStatusResp { id: job_id, status, created_at, updated_at, meta }))
+        Ok(Json(JobStatusResp {
+            id: job_id,
+            status,
+            created_at,
+            updated_at,
+            meta,
+        }))
     } else {
         Err(ApiError::Anyhow(anyhow::anyhow!("not found")))
     }
@@ -386,12 +459,12 @@ pub async fn job_status(
 #[derive(Deserialize)]
 pub struct UploadUrlReq {
     pub job_id: Uuid,
-    pub kind: String,                 // 'input' | 'output'
+    pub kind: String, // 'input' | 'output'
     pub content_type: String,
     #[serde(default)]
     pub size_hint: Option<i64>,
     #[serde(default)]
-    pub sha256: Option<String>,       // optional integrity metadata
+    pub sha256: Option<String>, // optional integrity metadata
 }
 
 #[derive(Serialize)]
@@ -433,16 +506,30 @@ pub async fn upload_url(
     }
 
     let (bucket, ttl_days) = if req.kind.to_lowercase() == "input" {
-        (state.cfg.s3_bucket_inputs.clone(), state.cfg.studio_input_ttl_days)
+        (
+            state.cfg.s3_bucket_inputs.clone(),
+            state.cfg.studio_input_ttl_days,
+        )
     } else {
-        (state.cfg.s3_bucket_outputs.clone(), state.cfg.studio_output_ttl_days)
+        (
+            state.cfg.s3_bucket_outputs.clone(),
+            state.cfg.studio_output_ttl_days,
+        )
     };
-    let bucket = bucket.ok_or_else(|| ApiError::Anyhow(anyhow::anyhow!("missing bucket config")))?;
+    let bucket =
+        bucket.ok_or_else(|| ApiError::Anyhow(anyhow::anyhow!("missing bucket config")))?;
 
     // Derive object key
     let object_key = format!("studio/{}/{}", req.job_id, Uuid::now_v7());
-    let presigned = crate::storage::s3::presign_put(&state.cfg, &bucket, &object_key, &req.content_type, req.sha256.as_deref()).await
-        .map_err(|e| ApiError::Anyhow(e.into()))?;
+    let presigned = crate::storage::s3::presign_put(
+        &state.cfg,
+        &bucket,
+        &object_key,
+        &req.content_type,
+        req.sha256.as_deref(),
+    )
+    .await
+    .map_err(|e| ApiError::Anyhow(e.into()))?;
     let expires_at = chrono::Utc::now() + chrono::Duration::days(ttl_days as i64);
 
     // Insert/Upsert asset row
@@ -463,7 +550,13 @@ pub async fn upload_url(
         .await
         .map_err(|e| ApiError::Anyhow(e.into()))?;
 
-    Ok(Json(UploadUrlResp { url: presigned.url, headers: presigned.headers, object_key, bucket, expires_at }))
+    Ok(Json(UploadUrlResp {
+        url: presigned.url,
+        headers: presigned.headers,
+        object_key,
+        bucket,
+        expires_at,
+    }))
 }
 
 pub async fn upload_verify(
@@ -472,10 +565,16 @@ pub async fn upload_verify(
     Json(req): Json<UploadVerifyReq>,
 ) -> Result<Json<UploadVerifyResp>, ApiError> {
     if req.size_bytes < 0 {
-        return Err(ApiError::BadRequest("size_bytes must be non-negative".into()));
+        return Err(ApiError::BadRequest(
+            "size_bytes must be non-negative".into(),
+        ));
     }
 
-    let mut tx = state.db.begin().await.map_err(|e| ApiError::Anyhow(e.into()))?;
+    let mut tx = state
+        .db
+        .begin()
+        .await
+        .map_err(|e| ApiError::Anyhow(e.into()))?;
 
     let row = sqlx::query(
         "SELECT a.kind, j.project_id FROM studio_assets a JOIN studio_jobs j ON j.id = a.job_id WHERE a.job_id=$1 AND a.object_key=$2 FOR UPDATE",
@@ -521,15 +620,24 @@ pub async fn upload_verify(
 
     tx.commit().await.map_err(|e| ApiError::Anyhow(e.into()))?;
 
-    Ok(Json(UploadVerifyResp { status: "ok".into(), usage_bytes: usage, quota_bytes: DEFAULT_VAULT_QUOTA_BYTES }))
+    Ok(Json(UploadVerifyResp {
+        status: "ok".into(),
+        usage_bytes: usage,
+        quota_bytes: DEFAULT_VAULT_QUOTA_BYTES,
+    }))
 }
 
 // —— Storage: presigned download URL ——
 #[derive(Deserialize)]
-pub struct DownloadUrlQuery { pub job_id: Uuid, pub file: String }
+pub struct DownloadUrlQuery {
+    pub job_id: Uuid,
+    pub file: String,
+}
 
 #[derive(Serialize)]
-pub struct DownloadUrlResp { pub url: String }
+pub struct DownloadUrlResp {
+    pub url: String,
+}
 
 pub async fn download_url(
     State(state): State<AppState>,
@@ -546,18 +654,25 @@ pub async fn download_url(
     .await
     .map_err(|e| ApiError::Anyhow(e.into()))?;
 
-    let Some(r) = row else { return Err(ApiError::Anyhow(anyhow::anyhow!("not found"))); };
+    let Some(r) = row else {
+        return Err(ApiError::Anyhow(anyhow::anyhow!("not found")));
+    };
     let project_id: Uuid = r.get("project_id");
-    if project_id != principal.project_id { return Err(ApiError::Anyhow(anyhow::anyhow!("forbidden"))); }
+    if project_id != principal.project_id {
+        return Err(ApiError::Anyhow(anyhow::anyhow!("forbidden")));
+    }
     let bucket: String = r.get("bucket");
     let key: String = r.get("object_key");
     let content_type: Option<String> = r.try_get("content_type").ok();
-    let size_bytes: Option<i64> = r.try_get("bytes").ok();
 
     // Moderation gate: compute if missing, then enforce
-    let rec = crate::studio::moderation::moderate_outputs(&state.db, &state.cfg, q.job_id).await
+    let rec = crate::studio::moderation::moderate_outputs(&state.db, &state.cfg, q.job_id)
+        .await
         .map_err(|e| ApiError::Anyhow(e.into()))?;
-    if matches!(rec.decision, crate::studio::moderation::ModerationDecision::HardFail) {
+    if matches!(
+        rec.decision,
+        crate::studio::moderation::ModerationDecision::HardFail
+    ) {
         return Err(ApiError::BadRequest("blocked_by_moderation".into()));
     }
 
@@ -568,15 +683,20 @@ pub async fn download_url(
     if require_wm {
         if let Some(ct) = content_type.as_deref() {
             // Derive a wm key near original
-            let wm_key = if let Some(dot) = key.rfind('.') { format!("{}-wm{}", &key[..dot], &key[dot..]) } else { format!("{}-wm", key) };
+            let wm_key = if let Some(dot) = key.rfind('.') {
+                format!("{}-wm{}", &key[..dot], &key[dot..])
+            } else {
+                format!("{}-wm", key)
+            };
             // Check if already exists in DB
-            let exists = sqlx::query("SELECT 1 FROM studio_assets WHERE job_id=$1 AND object_key=$2")
-                .bind(q.job_id)
-                .bind(&wm_key)
-                .fetch_optional(&state.db)
-                .await
-                .map_err(|e| ApiError::Anyhow(e.into()))?
-                .is_some();
+            let exists =
+                sqlx::query("SELECT 1 FROM studio_assets WHERE job_id=$1 AND object_key=$2")
+                    .bind(q.job_id)
+                    .bind(&wm_key)
+                    .fetch_optional(&state.db)
+                    .await
+                    .map_err(|e| ApiError::Anyhow(e.into()))?
+                    .is_some();
             if !exists {
                 // Try to generate and upload watermark variant
                 use crate::studio::watermark::{detect_media_kind, MediaKind};
@@ -584,16 +704,35 @@ pub async fn download_url(
                 match crate::storage::s3::get_object_bytes(&state.cfg, &bucket, &key).await {
                     Ok(bytes) => {
                         let wm_bytes: Vec<u8> = match kind {
-                            MediaKind::Image => crate::studio::watermark::watermark_image_bytes(&bytes, ct, q.job_id).unwrap_or_else(|_| bytes.to_vec()),
-                            MediaKind::Video => crate::studio::watermark::watermark_video_bytes(&state.cfg, &bytes, ct, q.job_id).unwrap_or_else(|_| bytes.to_vec()),
+                            MediaKind::Image => crate::studio::watermark::watermark_image_bytes(
+                                &bytes, ct, q.job_id,
+                            )
+                            .unwrap_or_else(|_| bytes.to_vec()),
+                            MediaKind::Video => crate::studio::watermark::watermark_video_bytes(
+                                &state.cfg, &bytes, ct, q.job_id,
+                            )
+                            .unwrap_or_else(|_| bytes.to_vec()),
                             MediaKind::Other => bytes.to_vec(),
                         };
-                        let ctype = if matches!(kind, MediaKind::Video) { "video/mp4" } else { ct };
-                        if let Err(e) = crate::storage::s3::put_object_bytes(&state.cfg, &bucket, &wm_key, ctype, bytes::Bytes::from(wm_bytes.clone())).await {
+                        let ctype = if matches!(kind, MediaKind::Video) {
+                            "video/mp4"
+                        } else {
+                            ct
+                        };
+                        if let Err(e) = crate::storage::s3::put_object_bytes(
+                            &state.cfg,
+                            &bucket,
+                            &wm_key,
+                            ctype,
+                            bytes::Bytes::from(wm_bytes.clone()),
+                        )
+                        .await
+                        {
                             tracing::error!(error=?e, ?q.job_id, "failed to upload watermarked variant");
                         } else {
                             // Insert new asset row best-effort (with same expiry policy)
-                            let expires_at = chrono::Utc::now() + chrono::Duration::days(state.cfg.studio_output_ttl_days as i64);
+                            let expires_at = chrono::Utc::now()
+                                + chrono::Duration::days(state.cfg.studio_output_ttl_days as i64);
                             let _ = sqlx::query(
                                 r#"INSERT INTO studio_assets (id, job_id, kind, bucket, object_key, bytes, content_type, expires_at)
                                    VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
@@ -622,7 +761,8 @@ pub async fn download_url(
         }
     }
 
-    let presigned = crate::storage::s3::presign_get(&state.cfg, &target_bucket, &target_key).await
+    let presigned = crate::storage::s3::presign_get(&state.cfg, &target_bucket, &target_key)
+        .await
         .map_err(|e| ApiError::Anyhow(e.into()))?;
     Ok(Json(DownloadUrlResp { url: presigned.url }))
 }
@@ -632,7 +772,11 @@ pub async fn job_cancel(
     ApiAuth(principal): ApiAuth,
     Path(job_id): Path<Uuid>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let mut tx = state.db.begin().await.map_err(|e| ApiError::Anyhow(e.into()))?;
+    let mut tx = state
+        .db
+        .begin()
+        .await
+        .map_err(|e| ApiError::Anyhow(e.into()))?;
     // Ensure ownership
     let row = sqlx::query("SELECT 1 FROM studio_jobs WHERE id=$1 AND project_id=$2")
         .bind(job_id)
@@ -640,7 +784,9 @@ pub async fn job_cancel(
         .fetch_optional(&mut *tx)
         .await
         .map_err(|e| ApiError::Anyhow(e.into()))?;
-    if row.is_none() { return Err(ApiError::Anyhow(anyhow::anyhow!("not found"))); }
+    if row.is_none() {
+        return Err(ApiError::Anyhow(anyhow::anyhow!("not found")));
+    }
 
     sqlx::query("UPDATE studio_jobs SET status='CANCELED', ended_at=now() WHERE id=$1 AND status IN ('PENDING','ASSIGNED','RUNNING')")
         .bind(job_id)
@@ -765,7 +911,13 @@ mod tests {
         job_id
     }
 
-    async fn insert_asset(db: &crate::db::Db, job_id: Uuid, kind: &str, object_key: &str, bytes: i64) {
+    async fn insert_asset(
+        db: &crate::db::Db,
+        job_id: Uuid,
+        kind: &str,
+        object_key: &str,
+        bytes: i64,
+    ) {
         let expires_at = chrono::Utc::now() + chrono::Duration::days(1);
         sqlx::query(
             "INSERT INTO studio_assets (id, job_id, kind, bucket, object_key, bytes, content_type, expires_at) \
@@ -823,14 +975,13 @@ mod tests {
         assert_eq!(resp.usage_bytes, 200);
         assert_eq!(resp.quota_bytes, DEFAULT_VAULT_QUOTA_BYTES);
 
-        let stored: i64 = sqlx::query_scalar(
-            "SELECT bytes FROM studio_assets WHERE job_id=$1 AND object_key=$2",
-        )
-        .bind(job_id)
-        .bind(&verify_key)
-        .fetch_one(&state.db)
-        .await
-        .expect("fetch stored bytes");
+        let stored: i64 =
+            sqlx::query_scalar("SELECT bytes FROM studio_assets WHERE job_id=$1 AND object_key=$2")
+                .bind(job_id)
+                .bind(&verify_key)
+                .fetch_one(&state.db)
+                .await
+                .expect("fetch stored bytes");
         assert_eq!(stored, 150);
 
         cleanup(&state, &principal, job_id).await;
@@ -863,21 +1014,21 @@ mod tests {
             size_bytes: 20,
         };
 
-        let result = upload_verify(State(state.clone()), ApiAuth(principal.clone()), Json(req)).await;
+        let result =
+            upload_verify(State(state.clone()), ApiAuth(principal.clone()), Json(req)).await;
 
         match result {
             Err(ApiError::PayloadTooLarge(msg)) => assert_eq!(msg, "vault_quota_exceeded"),
             other => panic!("expected PayloadTooLarge, got {other:?}"),
         }
 
-        let stored: i64 = sqlx::query_scalar(
-            "SELECT bytes FROM studio_assets WHERE job_id=$1 AND object_key=$2",
-        )
-        .bind(job_id)
-        .bind(&verify_key)
-        .fetch_one(&state.db)
-        .await
-        .expect("fetch stored bytes after quota");
+        let stored: i64 =
+            sqlx::query_scalar("SELECT bytes FROM studio_assets WHERE job_id=$1 AND object_key=$2")
+                .bind(job_id)
+                .bind(&verify_key)
+                .fetch_one(&state.db)
+                .await
+                .expect("fetch stored bytes after quota");
         assert_eq!(stored, 0);
 
         cleanup(&state, &principal, job_id).await;
