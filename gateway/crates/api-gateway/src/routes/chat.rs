@@ -187,8 +187,8 @@ pub async fn chat_completions(
                         Uuid::parse_str(&s.lease_id),
                         Uuid::parse_str(&s.primary.provider_id),
                     ) {
-                        // Set ASSIGNED TTL based on config
-                        let ttl_secs = (state.cfg.lease_assigned_ttl_ms / 1000).max(1) as i64;
+                        // Set ASSIGNED TTL using scheduler expiry with config fallback
+                        let ttl_secs = lease_ttl_secs(s, state.cfg.lease_assigned_ttl_ms);
                         let _ = sqlx::query(
                             r#"INSERT INTO llm_leases (id, job_id, provider_id, status, leased_at, lease_expires_at)
                             VALUES ($1,$2,$3,'ASSIGNED', now(), now() + make_interval(secs => $4))
@@ -447,10 +447,7 @@ pub async fn chat_completions(
         .clone()
         .unwrap_or_else(|| sched.decision_id.clone());
     // TTL seconds hint for assigned leases
-    let ttl_secs_hint: i64 = sched
-        .ttl_seconds
-        .unwrap_or_else(|| (state.cfg.lease_assigned_ttl_ms / 1000) as i32)
-        .max(1) as i64;
+    let ttl_secs_hint = lease_ttl_secs(&sched, state.cfg.lease_assigned_ttl_ms);
     // Insert/ensure primary lease
     if let (Ok(primary_lease), Ok(primary_pid)) = (
         Uuid::parse_str(&sched.lease_id),
@@ -1312,6 +1309,20 @@ pub async fn chat_completions(
     }
 
     Ok(response)
+}
+
+fn lease_ttl_secs(schedule: &relay::ScheduleChatResp, default_ttl_ms: i64) -> i64 {
+    let remaining = schedule
+        .expires_at
+        .signed_duration_since(chrono::Utc::now());
+
+    if remaining.num_milliseconds() > 0 {
+        remaining.num_seconds().max(1)
+    } else if let Some(ttl) = schedule.ttl_seconds {
+        (ttl as i64).max(1)
+    } else {
+        (default_ttl_ms / 1000).max(1)
+    }
 }
 
 // Spawn a background task to write a receipt for non-streaming responses.
