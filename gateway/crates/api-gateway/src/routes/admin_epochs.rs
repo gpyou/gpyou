@@ -2,7 +2,10 @@ use std::collections::BTreeMap;
 
 use aggregator_core::Manifest;
 use anyhow::{Error, Result as AnyResult};
-use axum::{extract::{Path, State}, Json};
+use axum::{
+    extract::{Path, State},
+    Json,
+};
 use serde::Serialize;
 use tracing::warn;
 
@@ -15,7 +18,7 @@ use crate::{
 };
 
 #[derive(Serialize)]
-struct FileArtifact {
+pub struct FileArtifact {
     pub canonical: String,
     pub signed: String,
     pub bucket: String,
@@ -27,7 +30,7 @@ struct FileArtifact {
 }
 
 #[derive(Serialize, Default)]
-struct SummaryData {
+pub struct SummaryData {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub epoch_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -40,7 +43,7 @@ struct SummaryData {
 }
 
 #[derive(Serialize)]
-struct ProofsDescriptor {
+pub struct ProofsDescriptor {
     pub canonical_base: String,
     pub manifest_base_uri: String,
     pub bucket: String,
@@ -60,9 +63,15 @@ pub struct EpochArtifactsResponse {
 type GetObjectError = aws_sdk_s3::operation::get_object::GetObjectError;
 type GetObjectSdkError = aws_sdk_s3::error::SdkError<GetObjectError>;
 
-fn canonical_or_s3(storage: &EpochStorageConfig, bucket: &str, key: &str) -> String {
+fn canonical_or_s3(
+    storage: &EpochStorageConfig,
+    epoch: u64,
+    bucket: &str,
+    key: &str,
+    name: &str,
+) -> String {
     storage
-        .canonical_url(key)
+        .canonical_for(epoch, name)
         .unwrap_or_else(|| format!("s3://{}/{}", bucket, key))
 }
 
@@ -103,7 +112,7 @@ fn parse_summary(bytes: &[u8]) -> AnyResult<SummaryData> {
         .and_then(|v| v.as_str())
         .map(|s| s.to_string());
     if let Some(obj) = value.get("sha256").and_then(|v| v.as_object()) {
-    data.sha256 = obj
+        data.sha256 = obj
             .iter()
             .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string())))
             .collect();
@@ -185,7 +194,7 @@ pub async fn get_epoch(
     artifacts.insert(
         "manifest".to_string(),
         FileArtifact {
-            canonical: canonical_or_s3(&storage, &bucket, &manifest_key),
+            canonical: canonical_or_s3(&storage, epoch, &bucket, &manifest_key, "manifest.json"),
             signed: manifest_signed.url.clone(),
             bucket: manifest_signed.bucket,
             key: manifest_signed.object_key,
@@ -196,7 +205,7 @@ pub async fn get_epoch(
     artifacts.insert(
         "summary".to_string(),
         FileArtifact {
-            canonical: canonical_or_s3(&storage, &bucket, &summary_key),
+            canonical: canonical_or_s3(&storage, epoch, &bucket, &summary_key, "summary.json"),
             signed: summary_signed.url.clone(),
             bucket: summary_signed.bucket,
             key: summary_signed.object_key,
@@ -207,7 +216,7 @@ pub async fn get_epoch(
     artifacts.insert(
         "root".to_string(),
         FileArtifact {
-            canonical: canonical_or_s3(&storage, &bucket, &root_key),
+            canonical: canonical_or_s3(&storage, epoch, &bucket, &root_key, "root.txt"),
             signed: root_signed.url.clone(),
             bucket: root_signed.bucket,
             key: root_signed.object_key,
@@ -218,7 +227,7 @@ pub async fn get_epoch(
     artifacts.insert(
         "leaves".to_string(),
         FileArtifact {
-            canonical: canonical_or_s3(&storage, &bucket, &leaves_key),
+            canonical: canonical_or_s3(&storage, epoch, &bucket, &leaves_key, "leaves.csv"),
             signed: leaves_signed.url.clone(),
             bucket: leaves_signed.bucket,
             key: leaves_signed.object_key,
@@ -229,7 +238,8 @@ pub async fn get_epoch(
 
     let proofs_prefix = storage.object_key(epoch, "proofs");
     let canonical_base = storage
-        .canonical_url(&proofs_prefix)
+        .canonical_epoch_base(epoch)
+        .map(|base| format!("{}/proofs", base.trim_end_matches('/')))
         .unwrap_or_else(|| format!("s3://{}/{}", bucket, proofs_prefix));
 
     let manifest_root = manifest.merkle_root.clone();
