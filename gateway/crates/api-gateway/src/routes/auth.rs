@@ -952,6 +952,16 @@ pub async fn passkey_verify(
         sig_count_bytes[3],
     ]) as i64;
 
+    if let Some(client_sign_count) = req.sign_count {
+        // This legacy field is only logged because authenticator_data's counter is the source of truth.
+        tracing::debug!(
+            client_sign_count,
+            authenticator_sign_count = new_count,
+            stored_sign_counter = current_counter,
+            "passkey_verify request included legacy sign_count",
+        );
+    }
+
     // UP (User Present) must be set
     if flags & 0x01 == 0 {
         return Err(ApiError::Unauthorized);
