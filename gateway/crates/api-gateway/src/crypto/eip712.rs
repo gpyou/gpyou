@@ -136,38 +136,6 @@ pub fn build_message(
     }
 }
 
-pub fn build_message_from_parts(
-    receipt_id: uuid::Uuid,
-    project_id: uuid::Uuid,
-    provider_addr: Option<[u8; 20]>,
-    model_id: &str,
-    usage_total_tokens: u64,
-    started_at: u64,
-    finished_at: u64,
-    body_hash: [u8; 32],
-    kid: u16,
-) -> GPYReceiptFields<'static> {
-    let receipt_id_bytes = uuid_to_bytes32(&receipt_id);
-    let project_id_bytes = uuid_to_bytes32_from_project(&project_id);
-    let provider = provider_addr.unwrap_or_else(zero_address);
-    let model_hash_bytes = model_hash(model_id);
-    let usage = U256::from(usage_total_tokens);
-    let epoch = (finished_at / 604_800) as u32;
-    GPYReceiptFields {
-        receipt_id: receipt_id_bytes,
-        project_id: project_id_bytes,
-        provider,
-        model_hash: model_hash_bytes,
-        usage,
-        started_at,
-        finished_at,
-        body_hash,
-        epoch,
-        kid,
-        _phantom: core::marker::PhantomData,
-    }
-}
-
 pub fn eip712_digest(msg: &GPYReceiptFields<'_>) -> Result<H256> {
     use serde_json::json;
 

@@ -3,12 +3,44 @@
 // Usage:
 //   DATABASE_URL=... cargo run -p api-gateway --bin rollup_week -- --week-start 2025-08-25
 use anyhow::{ensure, Context, Result};
-use clap::Parser;
 use api_gateway::crypto::eip712;
-use ethers_core::types::{U256, Address};
+use clap::Parser;
+use ethers_core::types::{Address, U256};
 use sha2::{Digest, Sha256};
 use sqlx::{postgres::PgPoolOptions, PgPool, Row};
 use uuid::Uuid;
+
+fn build_message_from_parts(
+    receipt_id: Uuid,
+    project_id: Uuid,
+    provider_addr: Option<[u8; 20]>,
+    model_id: &str,
+    usage_total_tokens: u64,
+    started_at: u64,
+    finished_at: u64,
+    body_hash: [u8; 32],
+    kid: u16,
+) -> eip712::GPYReceiptFields<'static> {
+    let receipt_id_bytes = eip712::uuid_to_bytes32(&receipt_id);
+    let project_id_bytes = eip712::uuid_to_bytes32_from_project(&project_id);
+    let provider = provider_addr.unwrap_or_else(eip712::zero_address);
+    let model_hash_bytes = eip712::model_hash(model_id);
+    let usage = U256::from(usage_total_tokens);
+    let epoch = (finished_at / 604_800) as u32;
+    eip712::GPYReceiptFields {
+        receipt_id: receipt_id_bytes,
+        project_id: project_id_bytes,
+        provider,
+        model_hash: model_hash_bytes,
+        usage,
+        started_at,
+        finished_at,
+        body_hash,
+        epoch,
+        kid,
+        _phantom: core::marker::PhantomData,
+    }
+}
 
 #[derive(Parser, Debug)]
 #[command(version, about = "Compute weekly rollups and Merkle root")]
@@ -24,7 +56,10 @@ async fn main() -> Result<()> {
     dotenvy::dotenv().ok();
 
     let db_url = std::env::var("DATABASE_URL").context("DATABASE_URL is required")?;
-    let pool: PgPool = PgPoolOptions::new().max_connections(5).connect(&db_url).await?;
+    let pool: PgPool = PgPoolOptions::new()
+        .max_connections(5)
+        .connect(&db_url)
+        .await?;
 
     let week_start = chrono::NaiveDate::parse_from_str(&args.week_start, "%Y-%m-%d")
         .context("invalid --week-start (YYYY-MM-DD)")?;
@@ -33,15 +68,29 @@ async fn main() -> Result<()> {
     // Aggregate by project for the week (WU and USD are nullable in v1; coalesce)
     // Load signer registry for KID->address
     #[derive(serde::Deserialize)]
-    struct Registry { version: u32, signers: Vec<RegSigner> }
+    struct Registry {
+        version: u32,
+        signers: Vec<RegSigner>,
+    }
     #[derive(serde::Deserialize)]
-    struct RegSigner { kid: u16, address: String, status: String }
-    let registry_url = std::env::var("SIGNER_REGISTRY_URL").unwrap_or_else(|_| "http://127.0.0.1:8080/.well-known/gpy-signers.json".to_string());
+    struct RegSigner {
+        kid: u16,
+        address: String,
+        status: String,
+    }
+    let registry_url = std::env::var("SIGNER_REGISTRY_URL")
+        .unwrap_or_else(|_| "http://127.0.0.1:8080/.well-known/gpy-signers.json".to_string());
     let reg: Registry = reqwest::get(&registry_url).await?.json().await?;
-    ensure!(reg.version == 1, "unsupported signer registry schema version {}", reg.version);
+    ensure!(
+        reg.version == 1,
+        "unsupported signer registry schema version {}",
+        reg.version
+    );
     let mut reg_map: std::collections::HashMap<u16, Address> = Default::default();
     for s in reg.signers.into_iter().filter(|s| s.status == "active") {
-        if let Ok(addr) = s.address.parse::<ethers_core::types::Address>() { reg_map.insert(s.kid, addr); }
+        if let Ok(addr) = s.address.parse::<ethers_core::types::Address>() {
+            reg_map.insert(s.kid, addr);
+        }
     }
 
     // Scan receipts for the week and verify EIP-712 where present
@@ -55,8 +104,16 @@ async fn main() -> Result<()> {
         ORDER BY project_id
         "#,
     )
-    .bind(week_start.and_hms_opt(0, 0, 0).ok_or_else(|| anyhow::anyhow!("invalid week_start datetime"))?)
-    .bind(week_end.and_hms_opt(0, 0, 0).ok_or_else(|| anyhow::anyhow!("invalid week_end datetime"))?)
+    .bind(
+        week_start
+            .and_hms_opt(0, 0, 0)
+            .ok_or_else(|| anyhow::anyhow!("invalid week_start datetime"))?,
+    )
+    .bind(
+        week_end
+            .and_hms_opt(0, 0, 0)
+            .ok_or_else(|| anyhow::anyhow!("invalid week_end datetime"))?,
+    )
     .fetch_all(&pool)
     .await?;
 
@@ -81,9 +138,13 @@ async fn main() -> Result<()> {
         if let (Some(kid), Some(sig), Some(bkh)) = (kid, sig.clone(), body_keccak.clone()) {
             // Build digest
             let mut bh = [0u8; 32];
-            if bkh.len() == 32 { bh.copy_from_slice(&bkh); } else { valid = false; }
+            if bkh.len() == 32 {
+                bh.copy_from_slice(&bkh);
+            } else {
+                valid = false;
+            }
             if valid {
-                let msg = eip712::build_message_from_parts(
+                let msg = build_message_from_parts(
                     id,
                     project_id,
                     None,
@@ -97,8 +158,9 @@ async fn main() -> Result<()> {
                 let digest = eip712::eip712_digest(&msg)?;
 
                 // Parse signature
-                if sig.len() != 65 { valid = false; }
-                else {
+                if sig.len() != 65 {
+                    valid = false;
+                } else {
                     let mut r32 = [0u8; 32];
                     let mut s32 = [0u8; 32];
                     r32.copy_from_slice(&sig[0..32]);
@@ -126,15 +188,26 @@ async fn main() -> Result<()> {
         }
 
         let entry = per_project.entry(project_id).or_insert((0.0, 0.0));
-        let wu_v: f64 = wu.as_deref().and_then(|s| s.parse::<f64>().ok()).unwrap_or(0.0);
-        let usd_v: f64 = price_usd.as_deref().and_then(|s| s.parse::<f64>().ok()).unwrap_or(0.0);
+        let wu_v: f64 = wu
+            .as_deref()
+            .and_then(|s| s.parse::<f64>().ok())
+            .unwrap_or(0.0);
+        let usd_v: f64 = price_usd
+            .as_deref()
+            .and_then(|s| s.parse::<f64>().ok())
+            .unwrap_or(0.0);
         entry.0 += wu_v;
         entry.1 += usd_v;
     }
 
     if !invalid.is_empty() {
-        eprintln!("{} invalid receipts detected; excluding from rollup:", invalid.len());
-        for (id, why) in &invalid { eprintln!("- {}: {}", id, why); }
+        eprintln!(
+            "{} invalid receipts detected; excluding from rollup:",
+            invalid.len()
+        );
+        for (id, why) in &invalid {
+            eprintln!("- {}: {}", id, why);
+        }
     }
 
     // Upsert per-project weekly summaries
@@ -209,6 +282,10 @@ async fn main() -> Result<()> {
     .execute(&pool)
     .await?;
 
-    println!("weekly_roots: root={} for {}", hex::encode(root), week_start);
+    println!(
+        "weekly_roots: root={} for {}",
+        hex::encode(root),
+        week_start
+    );
     Ok(())
 }
