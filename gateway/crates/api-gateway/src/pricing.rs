@@ -134,7 +134,6 @@ pub async fn price_and_wu(
                     price_usd_per_1k_prompt: f64,
                     price_usd_per_1k_output: f64,
                     price_usd_per_wu: f64,
-                    model: Option<String>,
                 }
                 if let Ok(q) = serde_json::from_str::<QuoteRate>(&val) {
                     usd_per_1k_prompt = q.price_usd_per_1k_prompt;
