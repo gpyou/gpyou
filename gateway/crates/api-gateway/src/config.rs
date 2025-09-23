@@ -43,7 +43,6 @@ pub struct Config {
     #[serde(default = "default_quote_ttl_seconds")]
     pub quote_ttl_seconds: u64,
     pub stripe_secret_key: Option<String>,
-    pub stripe_publishable_key: Option<String>,
     pub stripe_webhook_secret: Option<String>,
     // Feature flags
     #[serde(default = "default_hedging_enabled")]
@@ -62,8 +61,6 @@ pub struct Config {
     // Lease TTLs (ms)
     #[serde(default = "default_lease_assigned_ttl_ms")]
     pub lease_assigned_ttl_ms: i64,
-    #[serde(default = "default_lease_running_idle_ttl_ms")]
-    pub lease_running_idle_ttl_ms: i64,
     // WebSocket idle timeout (seconds) for provider channel
     #[serde(default = "default_ws_idle_seconds")]
     pub ws_idle_seconds: u64,
@@ -147,7 +144,6 @@ impl Default for Config {
             price_max_multiplier: default_price_max_multiplier(),
             quote_ttl_seconds: default_quote_ttl_seconds(),
             stripe_secret_key: None,
-            stripe_publishable_key: None,
             stripe_webhook_secret: None,
             hedge_enabled: default_hedging_enabled(),
             hedge_base_delay_ms: default_hedge_base_delay_ms(),
@@ -156,7 +152,6 @@ impl Default for Config {
             hedge_max_fanout: default_hedge_max_fanout(),
             hedge_jitter_pct: default_hedge_jitter_pct(),
             lease_assigned_ttl_ms: default_lease_assigned_ttl_ms(),
-            lease_running_idle_ttl_ms: default_lease_running_idle_ttl_ms(),
             ws_idle_seconds: default_ws_idle_seconds(),
             usd_per_credit: default_usd_per_credit(),
             s3_endpoint: None,
@@ -204,7 +199,11 @@ impl EpochStorageConfig {
         if dir.is_empty() {
             name.trim_start_matches('/').to_owned()
         } else {
-            format!("{}/{}", dir.trim_end_matches('/'), name.trim_start_matches('/'))
+            format!(
+                "{}/{}",
+                dir.trim_end_matches('/'),
+                name.trim_start_matches('/')
+            )
         }
     }
 
@@ -215,7 +214,10 @@ impl EpochStorageConfig {
         } else if let Some(endpoint) = &self.endpoint {
             Some(format!("{}/{}", endpoint.trim_end_matches('/'), key))
         } else if let Some(region) = &self.region {
-            Some(format!("https://{}.s3.{}.amazonaws.com/{}", self.bucket, region, key))
+            Some(format!(
+                "https://{}.s3.{}.amazonaws.com/{}",
+                self.bucket, region, key
+            ))
         } else {
             Some(format!("https://{}.s3.amazonaws.com/{}", self.bucket, key))
         }
@@ -246,8 +248,14 @@ impl Config {
             .unwrap_or_else(|| "epochs".to_string());
         Some(EpochStorageConfig {
             bucket,
-            region: self.s3_epoch_region.clone().or_else(|| self.s3_region.clone()),
-            endpoint: self.s3_epoch_endpoint.clone().or_else(|| self.s3_endpoint.clone()),
+            region: self
+                .s3_epoch_region
+                .clone()
+                .or_else(|| self.s3_region.clone()),
+            endpoint: self
+                .s3_epoch_endpoint
+                .clone()
+                .or_else(|| self.s3_endpoint.clone()),
             prefix,
             cdn_base_url: self.s3_epoch_cdn_base_url.clone(),
         })
@@ -263,8 +271,12 @@ fn default_rate_limit_refill() -> u64 {
 fn default_rate_limit_burst() -> u64 {
     60
 }
-fn default_rate_limit_unauth_refill() -> u64 { 1 }
-fn default_rate_limit_unauth_burst() -> u64 { 20 }
+fn default_rate_limit_unauth_refill() -> u64 {
+    1
+}
+fn default_rate_limit_unauth_burst() -> u64 {
+    20
+}
 fn default_cookie_secure() -> bool {
     true
 }
@@ -285,21 +297,46 @@ fn default_hedging_enabled() -> bool {
     true
 }
 
-fn default_hedge_base_delay_ms() -> i64 { 120 }
-fn default_hedge_ack_ttl_ms() -> i64 { 800 }
-fn default_hedge_max_fanout() -> i32 { 2 }
-fn default_hedge_jitter_pct() -> i32 { 20 }
-fn default_lease_assigned_ttl_ms() -> i64 { 3000 }
-fn default_lease_running_idle_ttl_ms() -> i64 { 20_000 }
-fn default_ws_idle_seconds() -> u64 { 45 }
-fn default_usd_per_credit() -> f64 { 1.0 }
-fn default_s3_sign_ttl_seconds() -> Option<u32> { Some(900) }
-fn default_studio_input_ttl_days() -> u32 { 7 }
-fn default_studio_output_ttl_days() -> u32 { 30 }
-fn default_studio_moderation_mode() -> String { "allow".to_string() }
-fn default_studio_require_watermark() -> bool { false }
+fn default_hedge_base_delay_ms() -> i64 {
+    120
+}
+fn default_hedge_ack_ttl_ms() -> i64 {
+    800
+}
+fn default_hedge_max_fanout() -> i32 {
+    2
+}
+fn default_hedge_jitter_pct() -> i32 {
+    20
+}
+fn default_lease_assigned_ttl_ms() -> i64 {
+    3000
+}
+fn default_ws_idle_seconds() -> u64 {
+    45
+}
+fn default_usd_per_credit() -> f64 {
+    1.0
+}
+fn default_s3_sign_ttl_seconds() -> Option<u32> {
+    Some(900)
+}
+fn default_studio_input_ttl_days() -> u32 {
+    7
+}
+fn default_studio_output_ttl_days() -> u32 {
+    30
+}
+fn default_studio_moderation_mode() -> String {
+    "allow".to_string()
+}
+fn default_studio_require_watermark() -> bool {
+    false
+}
 
-fn deserialize_ms_map<'de, D>(deserializer: D) -> Result<std::collections::HashMap<String, i64>, D::Error>
+fn deserialize_ms_map<'de, D>(
+    deserializer: D,
+) -> Result<std::collections::HashMap<String, i64>, D::Error>
 where
     D: Deserializer<'de>,
 {
@@ -321,7 +358,9 @@ where
             A: de::MapAccess<'de>,
         {
             let mut out = std::collections::HashMap::new();
-            while let Some((k, v)) = map.next_entry::<String, i64>()? { out.insert(k, v); }
+            while let Some((k, v)) = map.next_entry::<String, i64>()? {
+                out.insert(k, v);
+            }
             Ok(out)
         }
     }
@@ -389,7 +428,6 @@ mod tests {
         let prev_rl_refill = env::var("RATE_LIMIT_REFILL").ok();
         let prev_rl_burst = env::var("RATE_LIMIT_BURST").ok();
         let prev_stripe_secret = env::var("STRIPE_SECRET_KEY").ok();
-        let prev_stripe_pub = env::var("STRIPE_PUBLISHABLE_KEY").ok();
         let prev_stripe_webhook = env::var("STRIPE_WEBHOOK_SECRET").ok();
 
         env::set_var("DATABASE_URL", "postgres://localhost/db");
@@ -402,7 +440,6 @@ mod tests {
         env::set_var("RATE_LIMIT_REFILL", "2");
         env::set_var("RATE_LIMIT_BURST", "10");
         env::set_var("STRIPE_SECRET_KEY", "sk_test");
-        env::set_var("STRIPE_PUBLISHABLE_KEY", "pk_test");
         env::set_var("STRIPE_WEBHOOK_SECRET", "whsec_test");
 
         let cfg = Config::from_env().expect("load config");
@@ -421,7 +458,6 @@ mod tests {
         assert_eq!(cfg.rate_limit_refill, 2);
         assert_eq!(cfg.rate_limit_burst, 10);
         assert_eq!(cfg.stripe_secret_key.as_deref(), Some("sk_test"));
-        assert_eq!(cfg.stripe_publishable_key.as_deref(), Some("pk_test"));
         assert_eq!(cfg.stripe_webhook_secret.as_deref(), Some("whsec_test"));
 
         // Restore environment variables
@@ -464,10 +500,6 @@ mod tests {
         match prev_stripe_secret {
             Some(v) => env::set_var("STRIPE_SECRET_KEY", v),
             None => env::remove_var("STRIPE_SECRET_KEY"),
-        };
-        match prev_stripe_pub {
-            Some(v) => env::set_var("STRIPE_PUBLISHABLE_KEY", v),
-            None => env::remove_var("STRIPE_PUBLISHABLE_KEY"),
         };
         match prev_stripe_webhook {
             Some(v) => env::set_var("STRIPE_WEBHOOK_SECRET", v),

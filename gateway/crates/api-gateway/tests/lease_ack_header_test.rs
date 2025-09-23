@@ -1,8 +1,8 @@
-use axum::{routing::post, Router};
+use axum::extract::Path;
+use axum::extract::State as AxumState;
 use axum::http::StatusCode;
 use axum::response::Response;
-use axum::extract::State as AxumState;
-use axum::extract::Path;
+use axum::{routing::post, Router};
 use http_body_util::BodyExt as _;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -11,13 +11,17 @@ use tokio::sync::Mutex;
 async fn serve_router(r: Router) -> (String, tokio::task::JoinHandle<()>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let jh = tokio::spawn(async move { axum::serve(listener, r).await.unwrap(); });
+    let jh = tokio::spawn(async move {
+        axum::serve(listener, r).await.unwrap();
+    });
     (format!("http://{}", addr), jh)
 }
 
 // Mock Gateway ACK endpoint collector
 #[derive(Clone, Default)]
-struct AckState { got: Arc<Mutex<Option<String>>> }
+struct AckState {
+    got: Arc<Mutex<Option<String>>>,
+}
 
 async fn ack_handler(AxumState(st): AxumState<AckState>, Path(id): Path<String>) -> StatusCode {
     let mut g = st.got.lock().await;
@@ -26,7 +30,10 @@ async fn ack_handler(AxumState(st): AxumState<AckState>, Path(id): Path<String>)
 }
 
 // Mock provider that verifies header and posts ACK to mock gateway
-async fn mock_provider_with_ack(ack_base: String, header_seen: Arc<Mutex<Option<String>>>) -> (String, tokio::task::JoinHandle<()>) {
+async fn mock_provider_with_ack(
+    ack_base: String,
+    header_seen: Arc<Mutex<Option<String>>>,
+) -> (String, tokio::task::JoinHandle<()>) {
     let app = Router::new().route(
         "/chat/completions",
         post(move |headers: axum::http::HeaderMap| {
@@ -43,7 +50,11 @@ async fn mock_provider_with_ack(ack_base: String, header_seen: Arc<Mutex<Option<
                 }
                 if let Some(id) = lease_id_hdr {
                     // Post ACK to mock gateway
-                    let url = format!("{}/internal/gateway/lease/{}/ack", ack_base.trim_end_matches('/'), id);
+                    let url = format!(
+                        "{}/internal/gateway/lease/{}/ack",
+                        ack_base.trim_end_matches('/'),
+                        id
+                    );
                     let _ = reqwest::Client::new()
                         .post(&url)
                         .header("content-type", "application/json")
@@ -67,9 +78,18 @@ async fn mock_provider_with_ack(ack_base: String, header_seen: Arc<Mutex<Option<
 
 // Mock scheduler (single primary)
 #[derive(Deserialize)]
-struct ScheduleReq { job_id: String, model: String, region: Option<String>, allow_hedge: Option<bool> }
+struct ScheduleReq {
+    job_id: String,
+    model: String,
+    region: Option<String>,
+    allow_hedge: Option<bool>,
+}
 #[derive(Serialize, Clone)]
-struct ProviderTarget { provider_id: String, base_url: String, region: String }
+struct ProviderTarget {
+    provider_id: String,
+    base_url: String,
+    region: String,
+}
 #[derive(Serialize, Clone)]
 struct ScheduleResp {
     decision_id: String,
@@ -80,7 +100,10 @@ struct ScheduleResp {
     backup: Option<ProviderTarget>,
 }
 
-async fn mock_scheduler_single(primary: ProviderTarget, lease_id: String) -> (String, tokio::task::JoinHandle<()>) {
+async fn mock_scheduler_single(
+    primary: ProviderTarget,
+    lease_id: String,
+) -> (String, tokio::task::JoinHandle<()>) {
     let r = Router::new().route(
         "/v1/schedule/chat",
         post(move |axum::Json(_req): axum::Json<ScheduleReq>| {
@@ -100,8 +123,8 @@ async fn mock_scheduler_single(primary: ProviderTarget, lease_id: String) -> (St
 
 #[tokio::test]
 async fn lease_header_propagation_and_agent_ack() {
-    use api_gateway::routes::chat;
     use api_gateway::auth::ApiAuth;
+    use api_gateway::routes::chat;
     use api_gateway::types::openai::{ChatCompletionRequest, Message};
     use axum::extract::State;
 
@@ -120,9 +143,14 @@ async fn lease_header_propagation_and_agent_ack() {
     // Scheduler returning primary and lease id
     let expected_lease_id = uuid::Uuid::now_v7().to_string();
     let (sched_base, _s_jh) = mock_scheduler_single(
-        ProviderTarget { provider_id: uuid::Uuid::new_v4().to_string(), base_url: prov_base.clone(), region: "test".into() },
+        ProviderTarget {
+            provider_id: uuid::Uuid::new_v4().to_string(),
+            base_url: prov_base.clone(),
+            region: "test".into(),
+        },
         expected_lease_id.clone(),
-    ).await;
+    )
+    .await;
 
     // Gateway state
     let cfg = api_gateway::config::Config {
@@ -147,7 +175,6 @@ async fn lease_header_propagation_and_agent_ack() {
         price_max_multiplier: 4.0,
         quote_ttl_seconds: 3600,
         stripe_secret_key: None,
-        stripe_publishable_key: None,
         stripe_webhook_secret: None,
         hedge_enabled: true,
         hedge_base_delay_ms: 100,
@@ -156,7 +183,6 @@ async fn lease_header_propagation_and_agent_ack() {
         hedge_max_fanout: 2,
         hedge_jitter_pct: 10,
         lease_assigned_ttl_ms: 3000,
-        lease_running_idle_ttl_ms: 20000,
         ws_idle_seconds: 45,
         ..Default::default()
     };
@@ -166,21 +192,44 @@ async fn lease_header_propagation_and_agent_ack() {
     let redis_client = ::redis::Client::open(cfg.redis_url.clone()).unwrap();
     let ws = api_gateway::ws::ProviderHub::new(redis_pool.clone(), redis_client);
     let epoch_storage = cfg.epoch_storage();
-    let state = api_gateway::routes::AppState { db, cfg, http, redis: redis_pool, ws, epoch_storage };
+    let state = api_gateway::routes::AppState {
+        db,
+        cfg,
+        http,
+        redis: redis_pool,
+        ws,
+        epoch_storage,
+    };
 
     // Call gateway streaming API
     let payload = ChatCompletionRequest {
         model: "testmodel".into(),
-        messages: vec![Message { role: "user".into(), content: "hi".into() }],
+        messages: vec![Message {
+            role: "user".into(),
+            content: "hi".into(),
+        }],
         stream: true,
         temperature: None,
         max_tokens: None,
         top_p: None,
         gpu_count: None,
     };
-    let principal = api_gateway::auth::ApiPrincipal { project_id: uuid::Uuid::new_v4(), api_key_id: uuid::Uuid::new_v4(), rl_refill: 1, rl_burst: 10, prefix: "test".into() };
+    let principal = api_gateway::auth::ApiPrincipal {
+        project_id: uuid::Uuid::new_v4(),
+        api_key_id: uuid::Uuid::new_v4(),
+        rl_refill: 1,
+        rl_burst: 10,
+        prefix: "test".into(),
+    };
     let headers = axum::http::HeaderMap::new();
-    let resp = chat::chat_completions(State(state), ApiAuth(principal), headers, axum::Json(payload)).await.unwrap();
+    let resp = chat::chat_completions(
+        State(state),
+        ApiAuth(principal),
+        headers,
+        axum::Json(payload),
+    )
+    .await
+    .unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
     let _ = resp.into_body().collect().await.unwrap().to_bytes();
 

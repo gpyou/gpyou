@@ -483,7 +483,7 @@ pub struct UploadVerifyReq {
     pub size_bytes: i64,
 }
 
-#[derive(Serialize)]
+#[derive(Debug, Serialize)]
 pub struct UploadVerifyResp {
     pub status: String,
     pub usage_bytes: i64,
