@@ -56,6 +56,9 @@ Notes
   - Packs: `/v1/admin/packs` backed by `model_packs(id, name, cid, url, bytes)`.
   - Provider heartbeat (Gateway): `POST /v1/providers/heartbeat` requires ProviderAuth via `X-Provider-Key` or `Authorization: Provider <key>` and returns `assigned[]` leases.
 - Simnet smoke (`scripts/simnet-test.sh`) now asserts Relay `/v1/providers` returns at least the `agent-a` and `agent-b` heartbeats with positive VRAM/concurrency; missing or offline entries will fail the check.
+- The same smoke script enforces the embeddings contract:
+  - By default it expects HTTP 400 with the canonical `Model <id> does not support Embeddings API` payload when the active chat model lacks embeddings support.
+  - Set `SIMNET_EMBEDDINGS_SUCCESS_MODEL=<embedding-model>` to require a second request that must return a populated embedding vector, and optionally use `SIMNET_EMBEDDINGS_FAIL_MODEL=<chat-model>` to control which model is probed for the unsupported path.
 - Frontend shared helpers:
   - `website/lib/env.ts` resolves bases from env → localStorage → defaults.
   - `website/lib/http.ts` provides `fetchJson` and `withProviderAuth`.

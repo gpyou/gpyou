@@ -274,24 +274,98 @@ vllm_chat_completion_stream() {
   echo "$resp"
 }
 
-vllm_embeddings() {
-  local model
-  model=$(vllm_model_id)
-  local resp
-  # Allow non-2xx to inspect JSON error for unsupported embeddings
-  resp=$(curl -sS -H "Content-Type: application/json" \
-    -d "{\"model\":\"$model\",\"input\":\"hi\"}" \
-    http://localhost:8000/v1/embeddings 2>&1)
-  # If embeddings not supported, treat as a skip/success
-  if echo "$resp" | jq -e '.error.message | test("does not support Embeddings API")' >/dev/null 2>&1; then
-    echo "[skip] embeddings unsupported for model: $model" >&2
-    return 0
+# Embeddings probe verifies both the unsupported and supported code paths.
+# - SIMNET_EMBEDDINGS_FAIL_MODEL overrides which model should reject embeddings
+#   (defaults to the first /v1/models entry exposed by vLLM).
+# - SIMNET_EMBEDDINGS_SUCCESS_MODEL forces an additional round-trip that must
+#   return an embedding vector.
+embeddings_request() {
+  local model="$1"
+  local payload tmp status rc
+  payload=$(jq -nc --arg model "$model" '{model:$model,input:"hi"}')
+  tmp=$(mktemp)
+  status=$(curl -sS -o "$tmp" -w '%{http_code}' \
+    -H "Content-Type: application/json" \
+    -d "$payload" \
+    http://localhost:8000/v1/embeddings)
+  rc=$?
+  embeddings_body=$(cat "$tmp")
+  rm -f "$tmp"
+  embeddings_status="$status"
+  return $rc
+}
+
+assert_embeddings_error() {
+  local model="$1"
+  local status="$2"
+  local body="$3"
+  local expected_msg="Model $model does not support Embeddings API"
+  if [ "$status" != "400" ]; then
+    echo "expected HTTP 400 for embeddings on $model, got $status" >&2
+    return 1
   fi
-  echo "$resp" | jq -e '.data[0].embedding | length > 0' >/dev/null || {
-    echo "$resp"
+  echo "$body" | jq -e --arg msg "$expected_msg" '
+    .error.message == $msg
+    and .error.type == "invalid_request_error"
+    and (.error.param | type == "null")
+    and (.error.code | type == "null")
+  ' >/dev/null || {
+    echo "$body"
     return 1
   }
-  echo "$resp"
+  echo "[skip] validated embeddings unsupported for model: $model (HTTP $status)" >&2
+}
+
+assert_embeddings_success() {
+  local model="$1"
+  local status="$2"
+  local body="$3"
+  if [ "$status" != "200" ]; then
+    echo "expected HTTP 200 for embeddings on $model, got $status" >&2
+    return 1
+  fi
+  echo "$body" | jq -e '
+    (.data | length) >= 1
+    and (.data[0].object == "embedding")
+    and (.data[0].embedding | type == "array" and length > 0)
+    and (.model | type == "string")
+  ' >/dev/null || {
+    echo "$body"
+    return 1
+  }
+  echo "[ok] embeddings vector returned for model: $model (HTTP $status)" >&2
+}
+
+vllm_embeddings() {
+  local fail_model fail_status fail_body
+  fail_model="${SIMNET_EMBEDDINGS_FAIL_MODEL:-$(vllm_model_id)}"
+  if ! embeddings_request "$fail_model"; then
+    echo "$embeddings_body"
+    return 1
+  fi
+  fail_status="$embeddings_status"
+  fail_body="$embeddings_body"
+  if ! assert_embeddings_error "$fail_model" "$fail_status" "$fail_body"; then
+    echo "$fail_body"
+    return 1
+  fi
+  printf '%s\n' "$fail_body"
+
+  local success_model="${SIMNET_EMBEDDINGS_SUCCESS_MODEL:-}"
+  if [ -n "$success_model" ]; then
+    local success_status success_body
+    if ! embeddings_request "$success_model"; then
+      echo "$embeddings_body"
+      return 1
+    fi
+    success_status="$embeddings_status"
+    success_body="$embeddings_body"
+    if ! assert_embeddings_success "$success_model" "$success_status" "$success_body"; then
+      echo "$success_body"
+      return 1
+    fi
+    printf '%s\n' "$success_body"
+  fi
 }
 
 check gateway gateway_health
