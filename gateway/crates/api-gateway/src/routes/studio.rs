@@ -711,27 +711,24 @@ pub async fn download_url(
                 let kind = detect_media_kind(ct);
                 match crate::storage::s3::get_object_bytes(&state.cfg, &bucket, &key).await {
                     Ok(bytes) => {
-                        let wm_bytes: Vec<u8> = match kind {
+                        let (wm_bytes, ctype) = match kind {
                             MediaKind::Image => crate::studio::watermark::watermark_image_bytes(
                                 &bytes, ct, q.job_id,
                             )
-                            .unwrap_or_else(|_| bytes.to_vec()),
+                            .map(|b| (b, ct.to_string()))
+                            .unwrap_or_else(|_| (bytes.to_vec(), ct.to_string())),
                             MediaKind::Video => crate::studio::watermark::watermark_video_bytes(
                                 &state.cfg, &bytes, ct, q.job_id,
                             )
-                            .unwrap_or_else(|_| bytes.to_vec()),
-                            MediaKind::Other => bytes.to_vec(),
-                        };
-                        let ctype = if matches!(kind, MediaKind::Video) {
-                            "video/mp4"
-                        } else {
-                            ct
+                            .map(|(b, output_ct)| (b, output_ct.to_string()))
+                            .unwrap_or_else(|_| (bytes.to_vec(), ct.to_string())),
+                            MediaKind::Other => (bytes.to_vec(), ct.to_string()),
                         };
                         if let Err(e) = crate::storage::s3::put_object_bytes(
                             &state.cfg,
                             &bucket,
                             &wm_key,
-                            ctype,
+                            &ctype,
                             bytes::Bytes::from(wm_bytes.clone()),
                         )
                         .await
@@ -752,7 +749,7 @@ pub async fn download_url(
                             .bind(&bucket)
                             .bind(&wm_key)
                             .bind(wm_bytes.len() as i64)
-                            .bind(ctype)
+                            .bind(&ctype)
                             .bind(expires_at)
                             .execute(&state.db)
                             .await;
