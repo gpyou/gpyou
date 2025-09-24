@@ -246,14 +246,33 @@ pub async fn cancel_lease(state: &AppState, lease_id: Uuid, reason: &str) -> any
     let Some(r) = row else {
         anyhow::bail!("lease not found")
     };
+    let status: String = r.get("status");
+    if !matches!(status.as_str(), "ASSIGNED" | "RUNNING") {
+        tx.rollback().await.ok();
+        return Ok(());
+    }
+
     let job_id: Uuid = r.get("job_id");
     let pid: Option<Uuid> = r.get::<Option<Uuid>, _>("provider_id");
     let relay: Option<String> = r.get::<Option<String>, _>("relay_id");
 
-    let _ = sqlx::query("UPDATE llm_leases SET status='CANCELED', ended_at=now() WHERE id=$1")
-        .bind(lease_id)
-        .execute(&mut *tx)
-        .await;
+    let affected = sqlx::query(
+        "UPDATE llm_leases SET status='CANCELED', ended_at=now() WHERE id=$1 AND status IN ('ASSIGNED','RUNNING')",
+    )
+    .bind(lease_id)
+    .execute(&mut *tx)
+    .await;
+    let affected = match affected {
+        Ok(res) => res.rows_affected(),
+        Err(e) => {
+            tx.rollback().await.ok();
+            return Err(e.into());
+        }
+    };
+    if affected == 0 {
+        tx.rollback().await.ok();
+        return Ok(());
+    }
     tx.commit().await.context("commit")?;
 
     if let Some(provider_id) = pid {
