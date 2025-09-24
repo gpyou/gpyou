@@ -23,7 +23,7 @@ DC_UP_ARGS := --env-file $(SIMNET_ENV) --profile $(SIMNET_PROFILE) -f docker-com
 
 .PHONY: simnet-up simnet-down simnet-logs simnet-ps simnet-reup \
         simnet-up-vllm simnet-up-gguf simnet-test simnet-test-down health \
-        simnet-seed run-epoch
+        simnet-seed run-epoch simnet-epoch-test
 
 # Keep simnet-down output clean; suppress command echos
 .SILENT: simnet-down
@@ -160,5 +160,8 @@ simnet-seed: simnet-up
 
 # ---- Run epoch aggregator once (previous week by default) ----
 run-epoch:
-	@echo "Running epoch-aggregator (artifacts in gateway/crates/epoch-aggregator/artifacts)"
-	$(DC) $(DC_UP_ARGS) exec weekly-runner sh -lc 'epoch-aggregator --out /artifacts $${EPOCH_WEEK:+--epoch-week $$EPOCH_WEEK} $${START:+--start $$START} $${END:+--end $$END} --with-proofs'
+        @echo "Running epoch-aggregator (artifacts in gateway/crates/epoch-aggregator/artifacts)"
+        $(DC) $(DC_UP_ARGS) exec weekly-runner sh -lc 'epoch-aggregator --out /artifacts $${EPOCH_WEEK:+--epoch-week $$EPOCH_WEEK} $${START:+--start $$START} $${END:+--end $$END} --with-proofs'
+
+simnet-epoch-test:
+        @bash scripts/simnet-epoch-test.sh
