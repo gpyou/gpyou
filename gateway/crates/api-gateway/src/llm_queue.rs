@@ -23,7 +23,7 @@ pub async fn run_llm_metrics(state: AppState, cancel: CancellationToken) {
                     }
                 }
                 // Approx age histogram for pending jobs (sample up to 200)
-                if let Ok(rows) = sqlx::query("SELECT EXTRACT(EPOCH FROM (now() - created_at)) AS age_s FROM llm_jobs WHERE status='PENDING' ORDER BY created_at ASC LIMIT 200")
+                if let Ok(rows) = sqlx::query("SELECT EXTRACT(EPOCH FROM (now() - created_at))::double precision AS age_s FROM llm_jobs WHERE status='PENDING' ORDER BY created_at ASC LIMIT 200")
                     .fetch_all(&db).await {
                     for r in rows {
                         let age_s: f64 = r.get::<f64,_>("age_s");
