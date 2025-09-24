@@ -595,7 +595,6 @@ pub async fn chat_completions(
             let res = rb.send().await;
             match res {
                 Ok(up) if up.status().is_success() => {
-                    let mut ack_winner_lid = None;
                     if let Some(lid) = lease_id_for_ack.take() {
                         let _ = sqlx::query(
                             "UPDATE llm_leases SET status='RUNNING', acked_at=now() WHERE id=$1",
@@ -603,21 +602,6 @@ pub async fn chat_completions(
                         .bind(lid)
                         .execute(&state2.db)
                         .await;
-                        if winner_committed_cl
-                            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-                            .is_ok()
-                        {
-                            {
-                                let mut wp = winner_pid.lock().await;
-                                *wp = Some(pid.clone());
-                            }
-                            ack_winner_lid = Some(lid);
-                        }
-                    }
-                    if let Some(lid) = ack_winner_lid {
-                        if let Err(e) = hedge::mark_winner_and_cancel_others(&state2, lid).await {
-                            warn!(error=?e, provider_id=%pid, lease_id=%lid, "failed to commit hedge winner on ack");
-                        }
                     }
                     let mut stream = up.bytes_stream();
                     while let Some(chunk) = stream.next().await {
@@ -880,7 +864,6 @@ pub async fn chat_completions(
             let res = rb.send().await;
             match res {
                 Ok(up) if up.status().is_success() => {
-                    let mut ack_winner_lid = None;
                     if let Some(lid) = lease_id_for_ack.take() {
                         let _ = sqlx::query(
                             "UPDATE llm_leases SET status='RUNNING', acked_at=now() WHERE id=$1",
@@ -888,21 +871,6 @@ pub async fn chat_completions(
                         .bind(lid)
                         .execute(&state2.db)
                         .await;
-                        if winner_committed_cl
-                            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-                            .is_ok()
-                        {
-                            {
-                                let mut wp = winner_pid.lock().await;
-                                *wp = Some(pid.clone());
-                            }
-                            ack_winner_lid = Some(lid);
-                        }
-                    }
-                    if let Some(lid) = ack_winner_lid {
-                        if let Err(e) = hedge::mark_winner_and_cancel_others(&state2, lid).await {
-                            warn!(error=?e, provider_id=%pid, lease_id=%lid, "failed to commit hedge winner on ack");
-                        }
                     }
                     let mut stream = up.bytes_stream();
                     while let Some(chunk) = stream.next().await {
