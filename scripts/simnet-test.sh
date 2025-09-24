@@ -69,6 +69,18 @@ gateway_models() {
   }
 }
 
+agent_models() {
+  local resp
+  resp=$(docker compose -p gpyou-simnet exec -T gateway curl -fsS http://agent-b:8000/v1/models 2>&1) || {
+    echo "$resp"
+    return 1
+  }
+  echo "$resp" | jq . || {
+    echo "$resp"
+    return 1
+  }
+}
+
 agent_chat_completion() {
   local model payload resp
   model=$(vllm_model_id)
@@ -197,6 +209,7 @@ check vllm curl -fsS http://localhost:8000/v1/models
 check vllm vllm_chat_completion
 check vllm vllm_chat_completion_stream
 check vllm vllm_embeddings
+check agent-b agent_models
 check agent-b agent_chat_completion
 
 # --- Basic load test against Gateway /v1/chat/completions ---
