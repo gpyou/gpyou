@@ -110,7 +110,7 @@ agent_models() {
 agent_chat_completion() {
   local model payload resp
   model=$(vllm_model_id)
-  payload=$(jq -nc --arg model "$model" --arg prompt 'Return the phrase "simnet hello." with no extra text.' '{model:$model,messages:[{role:"user",content:$prompt}],max_tokens:32,temperature:0}')
+  payload=$(jq -nc --arg model "$model" --arg prompt 'Return the phrase "simnet hello." with no extra text.' '{model:$model,messages:[{role:"user",content:$prompt}],max_tokens:256,temperature:0}')
   resp=$(docker compose -p gpyou-simnet exec -T -e PAYLOAD="$payload" gateway \
     sh -lc 'curl -fsS -H "Content-Type: application/json" -d "$PAYLOAD" http://agent-b:8000/v1/chat/completions' 2>&1) || {
       echo "$resp"
@@ -131,7 +131,7 @@ vllm_chat_completion() {
   local model prompt payload resp
   model=$(vllm_model_id)
   prompt='Return the phrase "simnet hello." with no extra text.'
-  payload=$(jq -nc --arg model "$model" --arg prompt "$prompt" '{model:$model,messages:[{role:"user",content:$prompt}],max_tokens:32,temperature:0}')
+  payload=$(jq -nc --arg model "$model" --arg prompt "$prompt" '{model:$model,messages:[{role:"user",content:$prompt}],max_tokens:256,temperature:0}')
   resp=$(curl -fsS -H "Content-Type: application/json" \
     -d "$payload" \
     http://localhost:8000/v1/chat/completions 2>&1) || {
@@ -239,7 +239,7 @@ vllm_chat_completion_stream() {
   local model prompt payload resp resp_clean analysis text finish
   model=$(vllm_model_id)
   prompt='Return the phrase "simnet hello." with no extra text.'
-  payload=$(jq -nc --arg model "$model" --arg prompt "$prompt" '{model:$model,messages:[{role:"user",content:$prompt}],max_tokens:32,temperature:0,stream:true}')
+  payload=$(jq -nc --arg model "$model" --arg prompt "$prompt" '{model:$model,messages:[{role:"user",content:$prompt}],max_tokens:256,temperature:0,stream:true}')
   resp=$(curl -fsS -N -H "Content-Type: application/json" \
     -d "$payload" \
     http://localhost:8000/v1/chat/completions 2>&1) || {
@@ -381,7 +381,7 @@ gateway_chat_completion() {
   model=$(vllm_model_id)
   key=$(gateway_api_key)
   prompt='Return the phrase "simnet hello." with no extra text.'
-  payload=$(jq -nc --arg model "$model" --arg prompt "$prompt" '{model:$model,messages:[{role:"user",content:$prompt}],max_tokens:32,temperature:0,stream:false}')
+  payload=$(jq -nc --arg model "$model" --arg prompt "$prompt" '{model:$model,messages:[{role:"user",content:$prompt}],max_tokens:256,temperature:0,stream:false}')
   resp=$(curl -fsS -H "Authorization: Bearer $key" -H "Content-Type: application/json" \
     -d "$payload" \
     http://localhost:8787/v1/chat/completions 2>&1) || {
@@ -400,7 +400,7 @@ gateway_chat_completion_stream() {
   model=$(vllm_model_id)
   key=$(gateway_api_key)
   prompt='Return the phrase "simnet hello." with no extra text.'
-  payload=$(jq -nc --arg model "$model" --arg prompt "$prompt" '{model:$model,messages:[{role:"user",content:$prompt}],max_tokens:32,temperature:0,stream:true}')
+  payload=$(jq -nc --arg model "$model" --arg prompt "$prompt" '{model:$model,messages:[{role:"user",content:$prompt}],max_tokens:256,temperature:0,stream:true}')
   resp=$(curl -fsS -N -H "Authorization: Bearer $key" -H "Content-Type: application/json" \
     -d "$payload" \
     http://localhost:8787/v1/chat/completions 2>&1) || {
