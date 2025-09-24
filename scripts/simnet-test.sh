@@ -146,42 +146,92 @@ vllm_chat_completion() {
 }
 
 # Helper that parses SSE chat deltas into a JSON blob containing the
-# aggregated assistant text and the first non-empty finish_reason.
+# aggregated assistant text and the first non-empty finish_reason while
+# asserting the stream produced tokens and ended with a terminal [DONE] frame.
 parse_chat_stream() {
   python3 - <<'PY'
 import json
 import sys
 
-chunks = []
-finish = ""
+raw_stream = sys.stdin.read()
 
-for raw in sys.stdin.read().splitlines():
-    raw = raw.strip()
-    if not raw.startswith("data:"):
+
+def fail(reason: str) -> None:
+    print(reason, file=sys.stderr)
+    print("--- offending stream ---", file=sys.stderr)
+    print(raw_stream, file=sys.stderr)
+    print("--- end stream ---", file=sys.stderr)
+    raise SystemExit(1)
+
+
+events = []
+current = []
+for raw_line in raw_stream.splitlines():
+    line = raw_line.rstrip("\r")
+    if not line.strip():
+        if current:
+            events.append(current)
+            current = []
         continue
-    payload = raw[5:].strip()
-    if payload == "[DONE]":
+    if not line.startswith("data:"):
         continue
+    current.append(line[5:].lstrip())
+
+if current:
+    events.append(current)
+
+if not events:
+    fail("stream contained no data frames")
+
+text_parts = []
+finish = ""
+seen_nonempty_chunk = False
+seen_done = False
+
+for idx, event_lines in enumerate(events):
+    payload = "\n".join(event_lines)
+    payload_stripped = payload.strip()
+    if payload_stripped == "[DONE]":
+        if idx != len(events) - 1:
+            fail("terminal [DONE] frame must be last in stream")
+        seen_done = True
+        continue
+
+    if not payload_stripped:
+        continue
+
     try:
         data = json.loads(payload)
     except json.JSONDecodeError as exc:
-        print(f"invalid json: {exc}", file=sys.stderr)
-        sys.exit(1)
-    choices = data.get("choices") or []
-    if not choices:
+        fail(f"invalid json: {exc}")
+
+    choices = data.get("choices")
+    if not isinstance(choices, list):
         continue
-    choice = choices[0] or {}
-    delta = choice.get("delta") or {}
-    chunks.append(delta.get("content", ""))
-    finish_reason = choice.get("finish_reason")
-    if finish_reason and not finish:
-        finish = finish_reason
 
-if not chunks:
-    print("no chunks", file=sys.stderr)
-    sys.exit(1)
+    for choice in choices:
+        if not isinstance(choice, dict):
+            continue
 
-print(json.dumps({"text": "".join(chunks), "finish": finish}))
+        delta = choice.get("delta")
+        if isinstance(delta, dict):
+            content = delta.get("content")
+            if isinstance(content, str):
+                text_parts.append(content)
+                if content.strip():
+                    seen_nonempty_chunk = True
+
+        finish_reason = choice.get("finish_reason")
+        if isinstance(finish_reason, str) and not finish:
+            finish = finish_reason
+
+if not seen_done:
+    fail("stream missing terminal [DONE] frame")
+
+if not seen_nonempty_chunk:
+    fail("stream emitted no non-empty delta.content chunks")
+
+print(json.dumps({"text": "".join(text_parts), "finish": finish}))
 PY
 }
 
