@@ -114,12 +114,15 @@ async fn main() -> Result<()> {
                 core::StorageCfg::IPFS { ref api, ref gateway, ref prefix } => core::storage::Publisher::new(core::storage::StorageKind::IPFS { api: api.clone(), gateway: gateway.clone(), prefix: prefix.clone() }),
                 _ => core::storage::Publisher::new(core::storage::StorageKind::Local),
             };
-            let remote = publisher.publish_dir(&base, &format!("epochs/{}", epoch)).await?;
+            let remote_prefix = format!("epochs/{}", epoch);
+            let remote = publisher.remote_base(&base, &remote_prefix)?;
             let man_path = base.join("manifest.json");
             let mut manifest: core::Manifest = serde_json::from_slice(&std::fs::read(&man_path)?)?;
             manifest.proofs_base_uri = format!("{}/proofs", remote.trim_end_matches('/'));
             core::storage::write_json_pretty(&man_path, &manifest)?;
-            println!("published to {}", remote);
+            let published = publisher.publish_dir(&base, &remote_prefix).await?;
+            if published != remote { anyhow::bail!("publish_dir remote base mismatch") }
+            println!("published to {}", published);
         }
         Cmd::Submit { epoch, submitter_key } => {
             let base = artifacts_dir(&epoch);
@@ -186,11 +189,14 @@ async fn main() -> Result<()> {
                 core::StorageCfg::IPFS { ref api, ref gateway, ref prefix } => core::storage::Publisher::new(core::storage::StorageKind::IPFS { api: api.clone(), gateway: gateway.clone(), prefix: prefix.clone() }),
                 _ => core::storage::Publisher::new(core::storage::StorageKind::Local),
             };
-            let remote = publisher.publish_dir(&base, &format!("epochs/{}", epoch)).await?;
+            let remote_prefix = format!("epochs/{}", epoch);
+            let remote = publisher.remote_base(&base, &remote_prefix)?;
             let man_path = base.join("manifest.json");
             let mut manifest: core::Manifest = serde_json::from_slice(&std::fs::read(&man_path)?)?;
             manifest.proofs_base_uri = format!("{}/proofs", remote.trim_end_matches('/'));
             core::storage::write_json_pretty(&man_path, &manifest)?;
+            let published = publisher.publish_dir(&base, &remote_prefix).await?;
+            if published != remote { anyhow::bail!("publish_dir remote base mismatch") }
 
             if submit {
                 let pk = submitter_key.expect("checked above");

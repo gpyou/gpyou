@@ -96,7 +96,7 @@ impl Publisher {
         }
     }
 
-    pub async fn publish_dir(&self, local_dir: &Path, remote_prefix: &str) -> Result<String> {
+    pub fn remote_base(&self, local_dir: &Path, remote_prefix: &str) -> Result<String> {
         match &self.kind {
             StorageKind::Local => Ok(format!("{}", local_dir.display())),
             StorageKind::S3 {
@@ -105,8 +105,42 @@ impl Publisher {
                 base_url,
                 prefix,
             } => {
-                let bucket_name = std::env::var("EPOCH_BUCKET").unwrap_or_else(|_| bucket.clone());
-                let region_name = std::env::var("AWS_REGION").unwrap_or_else(|_| region.clone());
+                let (bucket_name, region_name) = resolve_s3_bucket_and_region(bucket, region);
+                Ok(canonical_s3_base(
+                    &bucket_name,
+                    &region_name,
+                    base_url,
+                    prefix.as_ref(),
+                    remote_prefix,
+                ))
+            }
+            StorageKind::IPFS { gateway, prefix, .. } => {
+                let gateway = gateway.trim_end_matches('/');
+                let prefix = prefix
+                    .as_deref()
+                    .map(|p| p.trim_matches('/'))
+                    .filter(|p| !p.is_empty());
+                let remote = remote_prefix.trim_matches('/');
+                let base = if let Some(p) = prefix {
+                    format!("{}/{}/{}", gateway, p, remote)
+                } else {
+                    format!("{}/{}", gateway, remote)
+                };
+                Ok(base)
+            }
+        }
+    }
+
+    pub async fn publish_dir(&self, local_dir: &Path, remote_prefix: &str) -> Result<String> {
+        match &self.kind {
+            StorageKind::Local => self.remote_base(local_dir, remote_prefix),
+            StorageKind::S3 {
+                bucket,
+                region,
+                base_url,
+                prefix,
+            } => {
+                let (bucket_name, region_name) = resolve_s3_bucket_and_region(bucket, region);
                 let base = canonical_s3_base(
                     &bucket_name,
                     &region_name,
@@ -137,16 +171,7 @@ impl Publisher {
 
                 Ok(base)
             }
-            StorageKind::IPFS {
-                api: _,
-                gateway,
-                prefix,
-            } => Ok(format!(
-                "{}/{}/{}",
-                gateway.trim_end_matches('/'),
-                prefix.clone().unwrap_or_default().trim_matches('/'),
-                remote_prefix.trim_matches('/')
-            )),
+            StorageKind::IPFS { .. } => self.remote_base(local_dir, remote_prefix),
         }
     }
 }
@@ -182,6 +207,12 @@ fn canonical_s3_base(
         };
         format!("https://{}.s3.{}.amazonaws.com/{}", bucket, region, path)
     }
+}
+
+fn resolve_s3_bucket_and_region(bucket: &str, region: &str) -> (String, String) {
+    let bucket_name = std::env::var("EPOCH_BUCKET").unwrap_or_else(|_| bucket.to_owned());
+    let region_name = std::env::var("AWS_REGION").unwrap_or_else(|_| region.to_owned());
+    (bucket_name, region_name)
 }
 
 async fn upload_directory_to_s3(
