@@ -98,7 +98,9 @@ export default function AdminIncidentsPage() {
           <div className="mt-3 overflow-x-auto rounded-lg border border-neutral-800">
             <table className="w-full min-w-[720px] table-fixed border-collapse text-sm">
               <thead className="bg-neutral-900/60 text-left text-neutral-300">
-                <tr>{["When","Severity","Message","",""].map(h => <th key={h} className="px-3 py-2 font-medium">{h}</th>)}</tr>
+                <tr>{["When","Severity","Message","",""].map((h, index) => (
+                  <th key={`${index}-${h || "empty"}`} className="px-3 py-2 font-medium">{h}</th>
+                ))}</tr>
               </thead>
               <tbody>
                 {items.map(i => (
