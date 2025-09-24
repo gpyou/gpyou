@@ -105,16 +105,18 @@ agent_models() {
   }
 }
 
+# Chat completion probes ask for a deterministic phrase, allow a full-sentence
+# reply, and ensure the response is neither truncated nor empty.
 agent_chat_completion() {
   local model payload resp
   model=$(vllm_model_id)
-  payload=$(printf '{"model":"%s","messages":[{"role":"user","content":"ping"}],"max_tokens":5}' "$model")
+  payload=$(jq -nc --arg model "$model" --arg prompt 'Return the phrase "simnet hello." with no extra text.' '{model:$model,messages:[{role:"user",content:$prompt}],max_tokens:32,temperature:0}')
   resp=$(docker compose -p gpyou-simnet exec -T -e PAYLOAD="$payload" gateway \
     sh -lc 'curl -fsS -H "Content-Type: application/json" -d "$PAYLOAD" http://agent-b:8000/v1/chat/completions' 2>&1) || {
       echo "$resp"
       return 1
     }
-  echo "$resp" | jq -e '.choices[0].message.content | length > 0' >/dev/null || {
+  echo "$resp" | jq -e '(.choices[0].finish_reason != "length") and (.choices[0].message.content | test("\\S")) and (.choices[0].message.content | test("simnet"))' >/dev/null || {
     echo "$resp"
     return 1
   }
@@ -126,36 +128,99 @@ vllm_model_id() {
 }
 
 vllm_chat_completion() {
-  local model
+  local model prompt payload resp
   model=$(vllm_model_id)
-  local resp
+  prompt='Return the phrase "simnet hello." with no extra text.'
+  payload=$(jq -nc --arg model "$model" --arg prompt "$prompt" '{model:$model,messages:[{role:"user",content:$prompt}],max_tokens:32,temperature:0}')
   resp=$(curl -fsS -H "Content-Type: application/json" \
-    -d "{\"model\":\"$model\",\"messages\":[{\"role\":\"user\",\"content\":\"ping\"}],\"max_tokens\":5}" \
+    -d "$payload" \
     http://localhost:8000/v1/chat/completions 2>&1) || {
       echo "$resp"
       return 1
     }
-  echo "$resp" | jq -e '(.choices[0].message.content | length > 0) and (.usage.total_tokens > 0)' >/dev/null || {
+  echo "$resp" | jq -e '(.choices[0].finish_reason != "length") and (.choices[0].message.content | test("\\S")) and (.choices[0].message.content | test("simnet")) and (.usage.total_tokens > 0)' >/dev/null || {
     echo "$resp"
     return 1
   }
   echo "$resp"
 }
 
+# Helper that parses SSE chat deltas into a JSON blob containing the
+# aggregated assistant text and the first non-empty finish_reason.
+parse_chat_stream() {
+  python3 - <<'PY'
+import json
+import sys
+
+chunks = []
+finish = ""
+
+for raw in sys.stdin.read().splitlines():
+    raw = raw.strip()
+    if not raw.startswith("data:"):
+        continue
+    payload = raw[5:].strip()
+    if payload == "[DONE]":
+        continue
+    try:
+        data = json.loads(payload)
+    except json.JSONDecodeError as exc:
+        print(f"invalid json: {exc}", file=sys.stderr)
+        sys.exit(1)
+    choices = data.get("choices") or []
+    if not choices:
+        continue
+    choice = choices[0] or {}
+    delta = choice.get("delta") or {}
+    chunks.append(delta.get("content", ""))
+    finish_reason = choice.get("finish_reason")
+    if finish_reason and not finish:
+        finish = finish_reason
+
+if not chunks:
+    print("no chunks", file=sys.stderr)
+    sys.exit(1)
+
+print(json.dumps({"text": "".join(chunks), "finish": finish}))
+PY
+}
+
 vllm_chat_completion_stream() {
-  local model
+  local model prompt payload resp resp_clean analysis text finish
   model=$(vllm_model_id)
-  local resp
+  prompt='Return the phrase "simnet hello." with no extra text.'
+  payload=$(jq -nc --arg model "$model" --arg prompt "$prompt" '{model:$model,messages:[{role:"user",content:$prompt}],max_tokens:32,temperature:0,stream:true}')
   resp=$(curl -fsS -N -H "Content-Type: application/json" \
-    -d "{\"model\":\"$model\",\"messages\":[{\"role\":\"user\",\"content\":\"stream\"}],\"stream\":true,\"max_tokens\":5}" \
+    -d "$payload" \
     http://localhost:8000/v1/chat/completions 2>&1) || {
       echo "$resp"
       return 1
     }
-  echo "$resp" | grep -Fq "[DONE]" || {
+  resp_clean=$(printf '%s' "$resp" | tr -d '\r')
+  echo "$resp_clean" | grep -Fq "data: [DONE]" || {
     echo "$resp"
     return 1
   }
+  # Parse the server-sent events to reconstruct the message and confirm the
+  # final chunk stopped naturally (not via length truncation).
+  if ! analysis=$(printf '%s' "$resp_clean" | parse_chat_stream); then
+    echo "$resp"
+    return 1
+  fi
+  text=$(printf '%s' "$analysis" | jq -r '.text')
+  finish=$(printf '%s' "$analysis" | jq -r '.finish')
+  if ! printf '%s' "$text" | grep -Eq '\S'; then
+    echo "$resp"
+    return 1
+  fi
+  if ! printf '%s' "$text" | grep -Fqi 'simnet'; then
+    echo "$resp"
+    return 1
+  fi
+  if [ "$finish" = "length" ]; then
+    echo "$resp"
+    return 1
+  fi
   echo "$resp"
 }
 
@@ -188,16 +253,18 @@ gateway_api_key() {
 }
 
 gateway_chat_completion() {
-  local model key resp
+  local model key prompt payload resp
   model=$(vllm_model_id)
   key=$(gateway_api_key)
+  prompt='Return the phrase "simnet hello." with no extra text.'
+  payload=$(jq -nc --arg model "$model" --arg prompt "$prompt" '{model:$model,messages:[{role:"user",content:$prompt}],max_tokens:32,temperature:0,stream:false}')
   resp=$(curl -fsS -H "Authorization: Bearer $key" -H "Content-Type: application/json" \
-    -d "{\"model\":\"$model\",\"messages\":[{\"role\":\"user\",\"content\":\"ping\"}],\"max_tokens\":5,\"stream\":false}" \
+    -d "$payload" \
     http://localhost:8787/v1/chat/completions 2>&1) || {
       echo "$resp"
       return 1
     }
-  echo "$resp" | jq -e '(.choices[0].message.content | length > 0) and (.usage.total_tokens > 0)' >/dev/null || {
+  echo "$resp" | jq -e '(.choices[0].finish_reason != "length") and (.choices[0].message.content | test("\\S")) and (.choices[0].message.content | test("simnet")) and (.usage.total_tokens > 0)' >/dev/null || {
     echo "$resp"
     return 1
   }
@@ -205,24 +272,42 @@ gateway_chat_completion() {
 }
 
 gateway_chat_completion_stream() {
-  local model key resp resp_clean
+  local model key prompt payload resp resp_clean analysis text finish
   model=$(vllm_model_id)
   key=$(gateway_api_key)
+  prompt='Return the phrase "simnet hello." with no extra text.'
+  payload=$(jq -nc --arg model "$model" --arg prompt "$prompt" '{model:$model,messages:[{role:"user",content:$prompt}],max_tokens:32,temperature:0,stream:true}')
   resp=$(curl -fsS -N -H "Authorization: Bearer $key" -H "Content-Type: application/json" \
-    -d "{\"model\":\"$model\",\"messages\":[{\"role\":\"user\",\"content\":\"ping\"}],\"max_tokens\":5,\"stream\":true}" \
+    -d "$payload" \
     http://localhost:8787/v1/chat/completions 2>&1) || {
       echo "$resp"
       return 1
     }
   resp_clean=$(printf '%s' "$resp" | tr -d '\r')
-  echo "$resp_clean" | grep -Eq 'data: ?\{.+\}' >/dev/null || {
+  echo "$resp_clean" | grep -Fq "data: [DONE]" || {
     echo "$resp"
     return 1
   }
-  echo "$resp_clean" | awk 'NF {last=$0} END {exit last=="data: [DONE]" ? 0 : 1}' >/dev/null || {
+  # Parse the stream to rebuild the assistant message and ensure it ends
+  # cleanly (i.e. no length-based truncation).
+  if ! analysis=$(printf '%s' "$resp_clean" | parse_chat_stream); then
     echo "$resp"
     return 1
-  }
+  fi
+  text=$(printf '%s' "$analysis" | jq -r '.text')
+  finish=$(printf '%s' "$analysis" | jq -r '.finish')
+  if ! printf '%s' "$text" | grep -Eq '\S'; then
+    echo "$resp"
+    return 1
+  fi
+  if ! printf '%s' "$text" | grep -Fqi 'simnet'; then
+    echo "$resp"
+    return 1
+  fi
+  if [ "$finish" = "length" ]; then
+    echo "$resp"
+    return 1
+  fi
   echo "$resp"
 }
 
