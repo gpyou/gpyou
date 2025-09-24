@@ -24,7 +24,8 @@ export async function GET(request: Request) {
     );
   }
 
-  const cookieHeader = cookies().toString();
+  const cookieStore = await cookies();
+  const cookieHeader = cookieStore.toString();
 
   try {
     const upstream = await fetch(target, {
