@@ -106,20 +106,26 @@ make simnet-test-down  # run tests then simnet-down
 ```
 
 ### Load test
-The simnet test script includes a basic concurrent load test that bangs Gateway's OpenAI-compatible `POST /v1/chat/completions` and reports success rate and latency percentiles.
+The simnet test script now runs two Gateway load scenarios and reports per-scenario success rate and latency percentiles.
 
-- Default: 50 RPS burst for 4 seconds (200 requests total)
-- Reports: success %, p50 and p95 latencies (ms)
-- Fails if success % < 99% (configurable)
+1. **Short non-streaming burst** — 50 RPS for 4 seconds (200 requests total) by default.
+2. **Streamed prompt burst** — 15 RPS for 6 seconds (90 requests total) using a longer prompt with `stream=true`.
+
+Both scenarios fail independently if their success rate drops below their configurable thresholds. The target Relay/Gateway URL can be overridden to isolate a specific provider during triage.
 
 Tune with environment variables:
 
 ```
+LT_URL="https://relay-dev.example.com/v1/chat/completions" make simnet-test
 LT_RPS=75 LT_DURATION_S=6 LT_MIN_SUCCESS_RATE=0.995 make simnet-test
+LT_STREAM_RPS=10 LT_STREAM_MIN_SUCCESS_RATE=0.97 make simnet-test
 ```
 
 Additional knobs:
 - `LT_REQ_TIMEOUT_S` — per-request timeout in seconds (default 30)
+- `LT_CHAT_URL` — override only the non-streaming scenario URL
+- `LT_STREAM_URL` — override only the streaming scenario URL
+- `LT_STREAM_DURATION_S`, `LT_STREAM_REQ_TIMEOUT_S` — streaming scenario duration/timeout overrides
 
 ## Notes
 - Migrations are applied by the `db-migrate` one-off service using `psql` against `gateway/migrations/*.sql` in lexical order.

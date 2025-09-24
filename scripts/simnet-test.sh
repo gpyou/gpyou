@@ -458,15 +458,15 @@ load_test_gateway_chat() {
 
   model=$(vllm_model_id)
   key=$(gateway_api_key)
-  url="http://localhost:8787/v1/chat/completions"
+  url="${LT_CHAT_URL:-${LT_URL:-http://localhost:8787/v1/chat/completions}}"
   total=$((rps * duration_s))
   tmpfile=$(mktemp)
 
   echo "\n[load] Gateway /v1/chat/completions — ${rps} rps x ${duration_s}s → ${total} req"
-  echo "[load] Model: ${model} | Timeout per req: ${max_time_s}s | Target success ≥ $(awk -v x=$target_success 'BEGIN{printf "%.2f%%", x*100}')"
+  echo "[load] Model: ${model} | Target URL: ${url} | Timeout per req: ${max_time_s}s | Target success ≥ $(awk -v x=$target_success 'BEGIN{printf "%.2f%%", x*100}')"
 
   export LT_MODEL="$model"
-  export LT_URL="$url"
+  export LT_TARGET_URL="$url"
   export LT_KEY="$key"
   export LT_MAX_TIME="$max_time_s"
 
@@ -479,7 +479,7 @@ load_test_gateway_chat() {
     code=$(curl -sS -o /dev/null -w "%{http_code}" \
       -H "Authorization: Bearer $LT_KEY" -H "Content-Type: application/json" \
       --max-time "$LT_MAX_TIME" \
-      -d "$payload" "$LT_URL") || code=000
+      -d "$payload" "$LT_TARGET_URL") || code=000
     end=$(date +%s%3N)
     echo "$((end-start)) $code"
   }
@@ -509,10 +509,79 @@ load_test_gateway_chat() {
   awk -v okp="$ok_pct" -v tgt="$target_success" 'BEGIN{exit (okp+0>=tgt+0)?0:1}' || {
     echo "[load] Failure: success rate $(awk -v x=$ok_pct 'BEGIN{printf "%.2f%%", x*100}') < target $(awk -v x=$target_success 'BEGIN{printf "%.2f%%", x*100}')" >&2
     rm -f "$tmpfile"
+    unset -f one_req
     return 1
   }
 
+  unset -f one_req
   rm -f "$tmpfile"
 }
 
 load_test_gateway_chat
+
+load_test_gateway_chat_stream() {
+  local rps="${LT_STREAM_RPS:-15}"
+  local duration_s="${LT_STREAM_DURATION_S:-6}"
+  local max_time_s="${LT_STREAM_REQ_TIMEOUT_S:-45}"
+  local target_success="${LT_STREAM_MIN_SUCCESS_RATE:-0.98}"
+  local model key url total tmpfile prompt
+
+  model=$(vllm_model_id)
+  key=$(gateway_api_key)
+  url="${LT_STREAM_URL:-${LT_URL:-http://localhost:8787/v1/chat/completions}}"
+  prompt="Provide a detailed two-sentence greeting that mentions the Simnet load test and today's weather in a whimsical way."
+  total=$((rps * duration_s))
+  tmpfile=$(mktemp)
+
+  echo "\n[load][stream] Gateway /v1/chat/completions (stream=true) — ${rps} rps x ${duration_s}s → ${total} req"
+  echo "[load][stream] Model: ${model} | Target URL: ${url} | Timeout per req: ${max_time_s}s | Target success ≥ $(awk -v x=$target_success 'BEGIN{printf "%.2f%%", x*100}')"
+
+  export LT_STREAM_MODEL="$model"
+  export LT_STREAM_URL_EFFECTIVE="$url"
+  export LT_STREAM_KEY="$key"
+  export LT_STREAM_MAX_TIME="$max_time_s"
+  export LT_STREAM_PROMPT="$prompt"
+
+  one_stream_req() {
+    local payload
+    payload=$(jq -nc --arg model "$LT_STREAM_MODEL" --arg prompt "$LT_STREAM_PROMPT" '{model:$model, messages:[{role:"user", content:$prompt}], max_tokens:128, temperature:0, stream:true}')
+    local start end code
+    start=$(date +%s%3N)
+    code=$(curl -sS -o /dev/null -w "%{http_code}" \
+      -H "Authorization: Bearer $LT_STREAM_KEY" -H "Content-Type: application/json" \
+      --max-time "$LT_STREAM_MAX_TIME" \
+      -d "$payload" "$LT_STREAM_URL_EFFECTIVE") || code=000
+    end=$(date +%s%3N)
+    echo "$((end-start)) $code"
+  }
+
+  export -f one_stream_req
+
+  seq "$total" | xargs -n1 -P "$rps" bash -lc 'one_stream_req' >"$tmpfile"
+
+  local ok total_count p50 p95 ok_pct
+  total_count=$(wc -l <"$tmpfile" | tr -d ' ')
+  ok=$(awk '$2==200{c++} END{print c+0}' "$tmpfile")
+  ok_pct=$(awk -v ok="$ok" -v tot="$total_count" 'BEGIN{if(tot==0){print 0}else{printf "%.4f", ok/tot}}')
+
+  if [ "$ok" -gt 0 ]; then
+    p50=$(awk '$2==200{print $1}' "$tmpfile" | sort -n | awk ' {a[NR]=$1} END{if(NR==0){print 0}else{idx=int(0.50*(NR-1))+1; print a[idx]}}')
+    p95=$(awk '$2==200{print $1}' "$tmpfile" | sort -n | awk ' {a[NR]=$1} END{if(NR==0){print 0}else{idx=int(0.95*(NR-1))+1; print a[idx]}}')
+  else
+    p50=0; p95=0
+  fi
+
+  echo "[load][stream] Results: success=$ok/$total_count ($(awk -v x=$ok_pct 'BEGIN{printf "%.2f%%", x*100}')), p50=${p50}ms, p95=${p95}ms"
+
+  awk -v okp="$ok_pct" -v tgt="$target_success" 'BEGIN{exit (okp+0>=tgt+0)?0:1}' || {
+    echo "[load][stream] Failure: success rate $(awk -v x=$ok_pct 'BEGIN{printf "%.2f%%", x*100}') < target $(awk -v x=$target_success 'BEGIN{printf "%.2f%%", x*100}')" >&2
+    rm -f "$tmpfile"
+    unset -f one_stream_req
+    return 1
+  }
+
+  unset -f one_stream_req
+  rm -f "$tmpfile"
+}
+
+load_test_gateway_chat_stream
