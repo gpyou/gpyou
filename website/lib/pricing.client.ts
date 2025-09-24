@@ -28,11 +28,11 @@ export function usePricingClient() {
 
   const helpers = useMemo(() => {
     const creditsPer1k = (model: string, region = "global") => {
-      const m = spec?.models.find((x) => x.modelId === model && x.region === region)
-        ?? spec?.models.find((x) => x.modelId === model);
+      const m = spec?.models?.find((x) => x.modelId === model && x.region === region)
+        ?? spec?.models?.find((x) => x.modelId === model);
       return m?.per1kTokensCredits ?? 0;
     };
-    const wuCredits = (): number => spec?.studioWU[0]?.wuCredits ?? 0;
+    const wuCredits = (): number => spec?.studioWU?.[0]?.wuCredits ?? 0;
     // Back-compat function used by some pages (USD is not available here; return 0 gracefully)
     const usdPerWu = (): number => 0;
     return { creditsPer1k, wuCredits, usdPerWu };
