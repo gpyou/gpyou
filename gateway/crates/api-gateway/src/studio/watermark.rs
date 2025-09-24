@@ -123,7 +123,7 @@ pub fn watermark_video_bytes(
     input: &[u8],
     content_type: &str,
     job_id: Uuid,
-) -> Result<Vec<u8>> {
+) -> Result<(Vec<u8>, &'static str)> {
     let ffmpeg = cfg
         .ffmpeg_path
         .clone()
@@ -153,9 +153,9 @@ pub fn watermark_video_bytes(
         "-an",
     ];
 
-    let (out_file_name, codec_args) = match normalized_content_type.as_str() {
-        "video/webm" => ("out.webm", WEBM_CODEC_ARGS),
-        _ => ("out.mp4", MP4_CODEC_ARGS),
+    let (out_file_name, codec_args, output_content_type) = match normalized_content_type.as_str() {
+        "video/webm" => ("out.webm", WEBM_CODEC_ARGS, "video/webm"),
+        _ => ("out.mp4", MP4_CODEC_ARGS, "video/mp4"),
     };
 
     let out_path = dir.path().join(out_file_name);
@@ -191,7 +191,7 @@ pub fn watermark_video_bytes(
     match status {
         Ok(st) if st.success() => {
             let data = std::fs::read(out_path)?;
-            Ok(data)
+            Ok((data, output_content_type))
         }
         Ok(st) => Err(anyhow::anyhow!(format!("ffmpeg_failed: status={}", st))),
         Err(e) => Err(anyhow::anyhow!(format!("ffmpeg_spawn_failed: {e}"))),
