@@ -38,9 +38,28 @@ export async function GET(request: Request) {
     });
 
     const headers = new Headers();
+
+    const setCookieValues = (
+      upstream.headers as Headers & {
+        getSetCookie?: () => string[];
+      }
+    ).getSetCookie?.();
+    if (setCookieValues && setCookieValues.length > 0) {
+      setCookieValues.forEach((cookie) => {
+        headers.append("set-cookie", cookie);
+      });
+    }
+
     upstream.headers.forEach((value, key) => {
-      if (key.toLowerCase() === "content-length") return;
-      headers.set(key, value);
+      const lowerKey = key.toLowerCase();
+      if (lowerKey === "content-length") return;
+      if (lowerKey === "set-cookie") {
+        if (!setCookieValues) {
+          headers.append(key, value);
+        }
+        return;
+      }
+      headers.append(key, value);
     });
 
     return new NextResponse(upstream.body, {
