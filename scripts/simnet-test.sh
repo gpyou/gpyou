@@ -69,6 +69,30 @@ gateway_models() {
   }
 }
 
+relay_providers_ok() {
+  local resp
+  resp=$(curl -fsS http://127.0.0.1:9090/v1/providers 2>&1) || {
+    echo "$resp"
+    return 1
+  }
+  if ! echo "$resp" | jq -e '
+    def provider_ok($id):
+      [ .providers[]
+        | select(.provider_id == $id)
+        | select((.status // "") != "offline")
+        | select((.available_vram_gb // 0) > 0)
+        | select((.max_concurrency // 0) > 0)
+      ] | length > 0;
+    (.providers | length) >= 2
+    and provider_ok("agent-a")
+    and provider_ok("agent-b")
+  ' >/dev/null; then
+    echo "$resp" | jq . || echo "$resp"
+    return 1
+  fi
+  echo "$resp" | jq .
+}
+
 agent_models() {
   local resp
   resp=$(docker compose -p gpyou-simnet exec -T gateway curl -fsS http://agent-b:8000/v1/models 2>&1) || {
@@ -205,6 +229,7 @@ gateway_chat_completion_stream() {
 check gateway gateway_chat_completion
 check gateway gateway_chat_completion_stream
 check relay curl -fsS http://127.0.0.1:9090/readyz
+check relay relay_providers_ok
 check vllm curl -fsS http://localhost:8000/v1/models
 check vllm vllm_chat_completion
 check vllm vllm_chat_completion_stream

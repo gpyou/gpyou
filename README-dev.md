@@ -55,6 +55,7 @@ Notes
   - Incidents: `/v1/admin/incidents` backed by a simple table `incidents(id, when, severity, message, resolved)`.
   - Packs: `/v1/admin/packs` backed by `model_packs(id, name, cid, url, bytes)`.
   - Provider heartbeat (Gateway): `POST /v1/providers/heartbeat` requires ProviderAuth via `X-Provider-Key` or `Authorization: Provider <key>` and returns `assigned[]` leases.
+- Simnet smoke (`scripts/simnet-test.sh`) now asserts Relay `/v1/providers` returns at least the `agent-a` and `agent-b` heartbeats with positive VRAM/concurrency; missing or offline entries will fail the check.
 - Frontend shared helpers:
   - `website/lib/env.ts` resolves bases from env → localStorage → defaults.
   - `website/lib/http.ts` provides `fetchJson` and `withProviderAuth`.
