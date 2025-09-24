@@ -983,9 +983,7 @@ async fn publish_epoch(
         .publish_remote_prefix
         .clone()
         .unwrap_or_else(|| format!("epochs/{}", build.epoch));
-    let remote_base = publisher
-        .publish_dir(&local.epoch_dir, &remote_prefix)
-        .await?;
+    let remote_base = publisher.remote_base(&local.epoch_dir, &remote_prefix)?;
     let remote_trimmed = remote_base.trim_end_matches('/');
     let manifest_uri = format!("{}/manifest.json", remote_trimmed);
     let proofs_uri = format!("{}/proofs", remote_trimmed);
@@ -1018,6 +1016,13 @@ async fn publish_epoch(
         }
     }
     write_json_pretty(&local.summary_path, &summary_json)?;
+
+    let published_remote = publisher
+        .publish_dir(&local.epoch_dir, &remote_prefix)
+        .await?;
+    if published_remote != remote_base {
+        anyhow::bail!("publish_dir remote base mismatch");
+    }
 
     println!("published artifacts to {}", remote_base);
     println!("manifest uri: {}", manifest_uri);
