@@ -128,7 +128,7 @@ vllm_chat_completion_stream() {
       echo "$resp"
       return 1
     }
-  echo "$resp" | tail -n1 | grep -q "\[DONE\]" || {
+  echo "$resp" | grep -Fq "[DONE]" || {
     echo "$resp"
     return 1
   }
