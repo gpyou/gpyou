@@ -956,6 +956,39 @@ fn write_local_artifacts(args: &Args, build: &BuildArtifacts) -> Result<LocalArt
         leaves_csv_path,
     })
 }
+
+fn update_publish_artifacts(local: &LocalArtifacts, proofs_uri: &str) -> Result<()> {
+    let mut manifest: Manifest = serde_json::from_slice(&std::fs::read(&local.manifest_path)?)
+        .context("read manifest.json")?;
+    manifest.proofs_base_uri = proofs_uri.to_string();
+    write_json_pretty(&local.manifest_path, &manifest)?;
+
+    let summary_bytes = std::fs::read(&local.summary_path)?;
+    let mut summary_json: serde_json::Value =
+        serde_json::from_slice(&summary_bytes).context("read summary.json")?;
+    if let Some(obj) = summary_json.as_object_mut() {
+        let sha_entry = obj
+            .entry("sha256".to_string())
+            .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()));
+        if let Some(map) = sha_entry.as_object_mut() {
+            map.insert(
+                "manifest.json".into(),
+                serde_json::Value::String(sha256_file_hex(&local.manifest_path)?),
+            );
+            map.insert(
+                "root.txt".into(),
+                serde_json::Value::String(sha256_file_hex(&local.root_txt_path)?),
+            );
+            map.insert(
+                "leaves.csv".into(),
+                serde_json::Value::String(sha256_file_hex(&local.leaves_csv_path)?),
+            );
+        }
+    }
+    write_json_pretty(&local.summary_path, &summary_json)?;
+
+    Ok(())
+}
 async fn publish_epoch(
     args: &Args,
     build: &BuildArtifacts,
@@ -988,34 +1021,7 @@ async fn publish_epoch(
     let manifest_uri = format!("{}/manifest.json", remote_trimmed);
     let proofs_uri = format!("{}/proofs", remote_trimmed);
 
-    let mut manifest: Manifest = serde_json::from_slice(&std::fs::read(&local.manifest_path)?)
-        .context("read manifest.json")?;
-    manifest.proofs_base_uri = proofs_uri;
-    write_json_pretty(&local.manifest_path, &manifest)?;
-
-    let summary_bytes = std::fs::read(&local.summary_path)?;
-    let mut summary_json: serde_json::Value =
-        serde_json::from_slice(&summary_bytes).context("read summary.json")?;
-    if let Some(obj) = summary_json.as_object_mut() {
-        let sha_entry = obj
-            .entry("sha256".to_string())
-            .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()));
-        if let Some(map) = sha_entry.as_object_mut() {
-            map.insert(
-                "manifest.json".into(),
-                serde_json::Value::String(sha256_file_hex(&local.manifest_path)?),
-            );
-            map.insert(
-                "root.txt".into(),
-                serde_json::Value::String(sha256_file_hex(&local.root_txt_path)?),
-            );
-            map.insert(
-                "leaves.csv".into(),
-                serde_json::Value::String(sha256_file_hex(&local.leaves_csv_path)?),
-            );
-        }
-    }
-    write_json_pretty(&local.summary_path, &summary_json)?;
+    update_publish_artifacts(local, &proofs_uri)?;
 
     let published_remote = publisher
         .publish_dir(&local.epoch_dir, &remote_prefix)
@@ -1099,7 +1105,95 @@ where
 mod tests {
     use super::*;
     use ethers_core::types::{Address, H256};
+    use std::collections::BTreeMap;
+    use tempfile::tempdir;
     use uuid::Uuid;
+
+    #[test]
+    fn updates_manifest_and_summary_before_publish_dir() -> anyhow::Result<()> {
+        let tmp = tempdir()?;
+        let base = tmp.path();
+
+        let manifest_path = base.join("manifest.json");
+        let summary_path = base.join("summary.json");
+        let root_txt_path = base.join("root.txt");
+        let leaves_csv_path = base.join("leaves.csv");
+
+        std::fs::write(&root_txt_path, b"root-bytes")?;
+        std::fs::write(&leaves_csv_path, b"leaves-bytes")?;
+
+        let manifest = Manifest {
+            epoch_id: "1".into(),
+            merkle_root: "0xabc".into(),
+            algo: "algo".into(),
+            leaf: "leaf".into(),
+            from: "2024-01-01T00:00:00Z".into(),
+            to: "2024-01-02T00:00:00Z".into(),
+            generated_at: "2024-01-02T00:00:00Z".into(),
+            generator_version: "0.1.0".into(),
+            counts: ManifestCounts { accounts: 1, receipts: 1, quarantined: 0 },
+            totals_wei: ManifestTotals { gross: "1".into(), quarantined: "0".into(), net: "1".into() },
+            proofs_base_uri: String::new(),
+        };
+        write_json_pretty(&manifest_path, &manifest)?;
+
+        let mut sha_map = BTreeMap::new();
+        sha_map.insert("manifest.json".into(), "stale".into());
+        sha_map.insert("root.txt".into(), "stale".into());
+        sha_map.insert("leaves.csv".into(), "stale".into());
+        sha_map.insert("other.json".into(), "keep".into());
+        let summary = SummaryArtifact {
+            epoch_id: "1".into(),
+            merkle_root: "0xabc".into(),
+            submitter: String::new(),
+            sha256: sha_map,
+            signature: String::new(),
+        };
+        write_json_pretty(&summary_path, &summary)?;
+
+        let local = LocalArtifacts {
+            epoch_dir: base.to_path_buf(),
+            acceptance_dir: base.join("acceptance"),
+            legacy_dir: base.join("legacy"),
+            manifest_path: manifest_path.clone(),
+            summary_path: summary_path.clone(),
+            root_txt_path: root_txt_path.clone(),
+            leaves_csv_path: leaves_csv_path.clone(),
+        };
+
+        let proofs_uri = "https://cdn.example.com/epochs/1/proofs";
+        update_publish_artifacts(&local, proofs_uri)?;
+
+        let manifest_after: Manifest = serde_json::from_slice(&std::fs::read(&manifest_path)?)?;
+        assert_eq!(manifest_after.proofs_base_uri, proofs_uri);
+
+        let summary_after: serde_json::Value = serde_json::from_slice(&std::fs::read(&summary_path)?)?;
+        let sha_map = summary_after
+            .get("sha256")
+            .and_then(|v| v.as_object())
+            .expect("sha map");
+        let expected_manifest_sha = sha256_file_hex(&manifest_path)?;
+        let expected_root_sha = sha256_file_hex(&root_txt_path)?;
+        let expected_leaves_sha = sha256_file_hex(&leaves_csv_path)?;
+        assert_eq!(
+            sha_map.get("manifest.json").and_then(|v| v.as_str()),
+            Some(expected_manifest_sha.as_str())
+        );
+        assert_eq!(
+            sha_map.get("root.txt").and_then(|v| v.as_str()),
+            Some(expected_root_sha.as_str())
+        );
+        assert_eq!(
+            sha_map.get("leaves.csv").and_then(|v| v.as_str()),
+            Some(expected_leaves_sha.as_str())
+        );
+        assert_eq!(
+            sha_map.get("other.json").and_then(|v| v.as_str()),
+            Some("keep")
+        );
+
+        Ok(())
+    }
 
     fn sample_receipt() -> db::ReceiptRow {
         db::ReceiptRow {
