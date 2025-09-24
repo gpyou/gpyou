@@ -76,6 +76,7 @@ Simnet Bring-Up (One-File)
 
 - make simnet-up — starts Postgres, Redis, Relay, Gateway, two agents, and an LLM backend (vLLM if GPU available; llama.cpp CPU fallback)
 - make simnet-seed — seeds an admin session, grants credits (simulated), assigns provider payout wallets, and fires a few chat requests to generate receipts
+- make simnet-epoch-test — while the simnet stack is running, seeds receipts if needed, runs the weekly aggregator, and validates the emitted artifacts/proofs under gateway/crates/epoch-aggregator/artifacts/<epoch>
 - make run-epoch — runs the weekly aggregator once and writes artifacts under gateway/crates/epoch-aggregator/artifacts/<epoch>
 
 End-to-end walkthrough (≈10 minutes)
@@ -102,8 +103,8 @@ End-to-end walkthrough (≈10 minutes)
 
 5) View invoices/rebates → Use the website dashboard in simnet; rebates finalize when running the weekly pipeline.
 
-6) Run epoch aggregation
+6) Run epoch aggregation (with artifact validation)
 
-   make run-epoch
+   make simnet-epoch-test
 
-Artifacts land under gateway/crates/epoch-aggregator/artifacts/<epoch>. The acceptance epoch JSON includes an exclusions[] section noting any providers excluded (e.g., readiness < 95% or unregistered). Proofs live under proofs/<provider>.json.
+This target assumes `make simnet-up` is already running. It ensures sample receipts exist, runs the aggregator via the `weekly-runner` service, and validates that manifests, summaries, and proofs were produced under gateway/crates/epoch-aggregator/artifacts/<epoch>. Use `make run-epoch` if you simply want to execute the aggregator without the extra checks.
