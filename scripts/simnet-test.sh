@@ -146,7 +146,7 @@ vllm_embeddings() {
 check gateway gateway_health
 check gateway gateway_models
  
-# Gateway: non-stream chat completion via OpenAI-compatible endpoint
+# Gateway: chat completion via OpenAI-compatible endpoint (non-stream + stream)
 gateway_api_key() {
   docker compose -p gpyou-simnet exec -T gateway printenv DEV_OVERRIDE_API_KEY 2>/dev/null || echo sk_dev_ChangeMe
 }
@@ -168,7 +168,30 @@ gateway_chat_completion() {
   echo "$resp"
 }
 
+gateway_chat_completion_stream() {
+  local model key resp resp_clean
+  model=$(vllm_model_id)
+  key=$(gateway_api_key)
+  resp=$(curl -fsS -N -H "Authorization: Bearer $key" -H "Content-Type: application/json" \
+    -d "{\"model\":\"$model\",\"messages\":[{\"role\":\"user\",\"content\":\"ping\"}],\"max_tokens\":5,\"stream\":true}" \
+    http://localhost:8787/v1/chat/completions 2>&1) || {
+      echo "$resp"
+      return 1
+    }
+  resp_clean=$(printf '%s' "$resp" | tr -d '\r')
+  echo "$resp_clean" | grep -Eq 'data: ?\{.+\}' >/dev/null || {
+    echo "$resp"
+    return 1
+  }
+  echo "$resp_clean" | awk 'NF {last=$0} END {exit last=="data: [DONE]" ? 0 : 1}' >/dev/null || {
+    echo "$resp"
+    return 1
+  }
+  echo "$resp"
+}
+
 check gateway gateway_chat_completion
+check gateway gateway_chat_completion_stream
 check relay curl -fsS http://127.0.0.1:9090/readyz
 check vllm curl -fsS http://localhost:8000/v1/models
 check vllm vllm_chat_completion
