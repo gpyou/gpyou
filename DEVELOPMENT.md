@@ -93,7 +93,10 @@ make simnet-down
 
 The test script requires `jq` and `curl` to be installed. On a failure it
 prints the last 50 lines of logs for the failing service (and `vllm`) using
-`docker compose logs` so you can inspect what went wrong.
+`docker compose logs` so you can inspect what went wrong. As part of the
+smoke it now exercises Gateway's chat completions in both non-streaming and
+streaming modes to ensure SSE responses terminate with the `[DONE]`
+sentinel.
 
 Convenience targets are available:
 
