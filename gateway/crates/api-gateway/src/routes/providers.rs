@@ -9,6 +9,8 @@ use serde::{Deserialize, Serialize};
 use sqlx::Row;
 use tracing::{error, info};
 use uuid::Uuid;
+use std::path::{Path as FsPath, PathBuf};
+use tokio::process::Command as TokioCommand;
 
 use super::AppState;
 use crate::errors::ApiError;
@@ -247,6 +249,160 @@ pub async fn ws_upgrade(
     ws.on_upgrade(move |socket: WebSocket| async move {
         run_provider_ws(state.ws.clone(), state.clone(), p.provider_id, socket).await;
     })
+}
+
+// ===== Provider settings: LOCAL_LLM_DIR
+#[derive(Serialize)]
+pub struct ProviderSettingsResp { pub local_llm_dir: Option<String> }
+
+#[derive(Deserialize)]
+pub struct ProviderSettingsSet { pub local_llm_dir: String }
+
+pub async fn get_settings(
+    State(state): State<AppState>,
+    ProviderAuth(p): ProviderAuth,
+) -> Result<Json<ProviderSettingsResp>, ApiError> {
+    let row = sqlx::query("SELECT local_llm_dir FROM providers WHERE id=$1")
+        .bind(p.provider_id)
+        .fetch_one(&state.db)
+        .await
+        .map_err(|e| ApiError::Anyhow(e.into()))?;
+    let local_llm_dir: Option<String> = row.try_get("local_llm_dir").ok();
+    Ok(Json(ProviderSettingsResp { local_llm_dir }))
+}
+
+pub async fn set_settings(
+    State(state): State<AppState>,
+    ProviderAuth(p): ProviderAuth,
+    Json(req): Json<ProviderSettingsSet>,
+) -> Result<Json<ProviderSettingsResp>, ApiError> {
+    let dir = req.local_llm_dir.trim();
+    if dir.is_empty() { return Err(ApiError::BadRequest("local_llm_dir is required".into())); }
+    // Basic safety: require absolute path
+    if !FsPath::new(dir).is_absolute() { return Err(ApiError::BadRequest("local_llm_dir must be absolute".into())); }
+    sqlx::query("UPDATE providers SET local_llm_dir=$2, updated_at=now() WHERE id=$1")
+        .bind(p.provider_id)
+        .bind(dir)
+        .execute(&state.db)
+        .await
+        .map_err(|e| ApiError::Anyhow(e.into()))?;
+    Ok(Json(ProviderSettingsResp { local_llm_dir: Some(dir.to_string()) }))
+}
+
+// ===== Storage info (free/total) for a base path
+#[derive(Serialize)]
+pub struct StorageInfo { pub base: String, pub mount: String, pub total_bytes: u64, pub free_bytes: u64 }
+
+pub async fn storage_info(
+    State(_state): State<AppState>,
+    ProviderAuth(_p): ProviderAuth,
+    axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>,
+) -> Result<Json<StorageInfo>, ApiError> {
+    let Some(base) = q.get("base").map(|s| s.to_string()) else { return Err(ApiError::BadRequest("missing base".into())); };
+    let (mount, total, free) = disk_for_path(&base).ok_or_else(|| ApiError::Anyhow(anyhow::anyhow!("failed to determine disk for path")))?;
+    Ok(Json(StorageInfo { base, mount, total_bytes: total, free_bytes: free }))
+}
+
+fn disk_for_path(path: &str) -> Option<(String, u64, u64)> {
+    use sysinfo::Disks;
+    let p = FsPath::new(path);
+    let abs = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let disks = Disks::new_with_refreshed_list();
+    let mut best: Option<(PathBuf, u64, u64)> = None; // (mount_point, total, available)
+    for d in disks.list() {
+        let mp = d.mount_point();
+        if abs.starts_with(mp) {
+            let total = d.total_space();
+            let avail = d.available_space();
+            match &best {
+                Some((b_mp, _, _)) if mp.as_os_str().len() <= b_mp.as_os_str().len() => {}
+                _ => best = Some((mp.to_path_buf(), total, avail)),
+            }
+        }
+    }
+    best.map(|(mp, total, avail)| (mp.to_string_lossy().to_string(), total, avail))
+}
+
+// ===== Model install via Hugging Face CLI
+#[derive(Deserialize)]
+pub struct ModelInstallReq {
+    pub repo_id: String,
+    pub task: Option<String>,          // "generate" | "embed"
+    pub revision: Option<String>,
+    pub format: Option<String>,        // "hf" | "gguf"
+    pub target_dir: String,
+}
+
+#[derive(Serialize)]
+pub struct ModelInstallResp { pub ok: bool, pub repo_id: String, pub target_dir: String, pub bytes: u64 }
+
+pub async fn models_install(
+    State(state): State<AppState>,
+    ProviderAuth(p): ProviderAuth,
+    Json(req): Json<ModelInstallReq>,
+) -> Result<Json<ModelInstallResp>, ApiError> {
+    // Load provider's configured base dir
+    let row = sqlx::query("SELECT local_llm_dir FROM providers WHERE id=$1")
+        .bind(p.provider_id)
+        .fetch_one(&state.db)
+        .await
+        .map_err(|e| ApiError::Anyhow(e.into()))?;
+    let base_dir: Option<String> = row.try_get("local_llm_dir").ok();
+    let base_dir = base_dir.ok_or_else(|| ApiError::BadRequest("LOCAL_LLM_DIR not set; configure provider settings".into()))?;
+
+    // Validate target_dir is under base_dir (canonicalized)
+    let target = FsPath::new(&req.target_dir);
+    if !target.is_absolute() { return Err(ApiError::BadRequest("target_dir must be absolute".into())); }
+    let canon_base = std::fs::canonicalize(&base_dir).unwrap_or_else(|_| FsPath::new(&base_dir).to_path_buf());
+    // Ensure parent exists (create if needed)
+    if let Some(parent) = target.parent() { tokio::fs::create_dir_all(parent).await.map_err(|e| ApiError::Anyhow(e.into()))?; }
+    let canon_target = std::fs::canonicalize(&req.target_dir).unwrap_or_else(|_| target.to_path_buf());
+    if !canon_target.starts_with(&canon_base) {
+        return Err(ApiError::BadRequest("target_dir must be under LOCAL_LLM_DIR".into()));
+    }
+
+    // Disk check: require at least 1 GiB free
+    let (_mount, _total, free) = disk_for_path(&canon_target.to_string_lossy()).ok_or_else(|| ApiError::Anyhow(anyhow::anyhow!("disk not found for target")))?;
+    let min_free: u64 = 1_000_000_000; // 1 GB
+    if free < min_free {
+        return Err(ApiError::BadRequest("insufficient free disk space (need >= 1GB)".into()));
+    }
+
+    // Run huggingface-cli download
+    let mut cmd = TokioCommand::new("huggingface-cli");
+    cmd.arg("download").arg(&req.repo_id)
+        .arg("--local-dir").arg(&canon_target)
+        .arg("--local-dir-use-symlinks").arg("False");
+    if let Some(rev) = &req.revision { if !rev.trim().is_empty() { cmd.arg("--revision").arg(rev); } }
+
+    let output = cmd.output().await.map_err(|e| ApiError::Anyhow(e.into()))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(ApiError::Anyhow(anyhow::anyhow!(format!("huggingface-cli failed: {}", stderr))));
+    }
+
+    // Compute directory size
+    let bytes = dir_size(&canon_target).await.unwrap_or(0);
+
+    // TODO: For task=embed, orchestrate local embeddings server (vLLM/TEI) and advertise in heartbeat
+
+    Ok(Json(ModelInstallResp { ok: true, repo_id: req.repo_id, target_dir: canon_target.to_string_lossy().to_string(), bytes }))
+}
+
+async fn dir_size(path: &FsPath) -> Option<u64> {
+    let mut total: u64 = 0;
+    let mut dirs = vec![path.to_path_buf()];
+    while let Some(d) = dirs.pop() {
+        let mut rd = match tokio::fs::read_dir(&d).await { Ok(r) => r, Err(_) => continue };
+        while let Ok(Some(ent)) = rd.next_entry().await {
+            let p = ent.path();
+            match ent.file_type().await { Ok(ft) => {
+                if ft.is_dir() { dirs.push(p); }
+                else if ft.is_file() { if let Ok(meta) = ent.metadata().await { total = total.saturating_add(meta.len()); } }
+            }, Err(_) => continue }
+        }
+    }
+    Some(total)
 }
 
 /// Optional progress pings (store last_progress & keepalive)

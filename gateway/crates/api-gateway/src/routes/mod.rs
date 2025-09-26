@@ -215,6 +215,10 @@ pub fn routes() -> Router<AppState> {
         )
         // Providers (heartbeat + lease lifecycle)
         .route("/v1/providers/heartbeat", post(providers::heartbeat))
+        // Providers: settings and model install
+        .route("/v1/providers/settings", get(providers::get_settings).post(providers::set_settings))
+        .route("/v1/providers/storage", get(providers::storage_info))
+        .route("/v1/providers/models/install", post(providers::models_install))
         .route("/v1/providers/ws", get(providers::ws_upgrade))
         // Provider payouts (proofs)
         .route("/v1/providers/payouts/epochs", get(provider_payouts::list_epochs))

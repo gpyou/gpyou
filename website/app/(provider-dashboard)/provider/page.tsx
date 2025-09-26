@@ -69,6 +69,7 @@ export default function ProviderHomePage() {
             <Tile href="/provider/nodes" icon={<Cpu className="h-5 w-5" /> } title="Nodes" desc="Health, warm caches, jobs" />
             <Tile href="/provider/earnings" icon={<Coins className="h-5 w-5" /> } title="Earnings" desc="Per-epoch totals & multipliers" />
             <Tile href="/provider/claims" icon={<Gauge className="h-5 w-5" /> } title="Claims" desc="Weekly claims & proof links" />
+            <Tile href="/provider/models" icon={<Settings className="h-5 w-5" /> } title="Models" desc="Install & manage local models" />
             <Tile href="/provider/settings" icon={<Settings className="h-5 w-5" /> } title="Settings" desc="Wallets & notifications" />
           </div>
 

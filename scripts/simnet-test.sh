@@ -149,90 +149,7 @@ vllm_chat_completion() {
 # aggregated assistant text and the first non-empty finish_reason while
 # asserting the stream produced tokens and ended with a terminal [DONE] frame.
 parse_chat_stream() {
-  python3 - <<'PY'
-import json
-import sys
-
-raw_stream = sys.stdin.read()
-
-
-def fail(reason: str) -> None:
-    print(reason, file=sys.stderr)
-    print("--- offending stream ---", file=sys.stderr)
-    print(raw_stream, file=sys.stderr)
-    print("--- end stream ---", file=sys.stderr)
-    raise SystemExit(1)
-
-
-events = []
-current = []
-for raw_line in raw_stream.splitlines():
-    line = raw_line.rstrip("\r")
-    if not line.strip():
-        if current:
-            events.append(current)
-            current = []
-        continue
-    if not line.startswith("data:"):
-        continue
-    current.append(line[5:].lstrip())
-
-if current:
-    events.append(current)
-
-if not events:
-    fail("stream contained no data frames")
-
-text_parts = []
-finish = ""
-seen_nonempty_chunk = False
-seen_done = False
-
-for idx, event_lines in enumerate(events):
-    payload = "\n".join(event_lines)
-    payload_stripped = payload.strip()
-    if payload_stripped == "[DONE]":
-        if idx != len(events) - 1:
-            fail("terminal [DONE] frame must be last in stream")
-        seen_done = True
-        continue
-
-    if not payload_stripped:
-        continue
-
-    try:
-        data = json.loads(payload)
-    except json.JSONDecodeError as exc:
-        fail(f"invalid json: {exc}")
-
-    choices = data.get("choices")
-    if not isinstance(choices, list):
-        continue
-
-    for choice in choices:
-        if not isinstance(choice, dict):
-            continue
-
-        delta = choice.get("delta")
-        if isinstance(delta, dict):
-            content = delta.get("content")
-            if isinstance(content, str):
-                text_parts.append(content)
-                if content.strip():
-                    seen_nonempty_chunk = True
-
-        finish_reason = choice.get("finish_reason")
-        if isinstance(finish_reason, str) and not finish:
-            finish = finish_reason
-
-if not seen_done:
-    fail("stream missing terminal [DONE] frame")
-
-if not seen_nonempty_chunk:
-    fail("stream emitted no non-empty delta.content chunks")
-
-print(json.dumps({"text": "".join(text_parts), "finish": finish}))
-PY
+  python3 "$here/parse_chat_stream.py"
 }
 
 vllm_chat_completion_stream() {
@@ -442,7 +359,11 @@ check relay relay_providers_ok
 check vllm curl -fsS http://localhost:8000/v1/models
 check vllm vllm_chat_completion
 check vllm vllm_chat_completion_stream
-check vllm vllm_embeddings
+if [ "${SIMNET_SKIP_EMBEDDINGS:-0}" = "1" ]; then
+  echo "[vllm] skipping embeddings check (SIMNET_SKIP_EMBEDDINGS=1)"
+else
+  check vllm vllm_embeddings
+fi
 check agent-b agent_models
 check agent-b agent_chat_completion
 
