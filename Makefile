@@ -62,7 +62,7 @@ simnet-up:
 	    $(DC) $(DC_UP_ARGS) up --build -d; \
           else \
             echo "No NVIDIA GPU/runtime detected. Falling back to CPU GGUF profile (llama.cpp)."; \
-            $(MAKE) simnet-up USE_GGUF_CPU=1; \
+            $(MAKE) simnet-up USE_GGUF=0 USE_GGUF_CPU=1; \
             exit $$?; \
           fi; \
         else \
