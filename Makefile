@@ -42,7 +42,7 @@ simnet-up:
 	      exit 1; \
 	      ;; \
 	  esac; \
-	fi; \
+	fi
 	@# If the selected profile is the GPU vllm profile, ensure an NVIDIA
 	@# GPU/runtime is present. Avoid starting the simnet stack and then
 	@# waiting for long healthcheck timeouts on systems without GPUs.
