@@ -196,6 +196,46 @@ vllm_chat_completion_stream() {
 #   (defaults to the first /v1/models entry exposed by vLLM).
 # - SIMNET_EMBEDDINGS_SUCCESS_MODEL forces an additional round-trip that must
 #   return an embedding vector.
+# - The active docker-compose profile swaps between vLLM (GPU) and llama.cpp
+#   (GPU/CPU). llama.cpp exposes embeddings, so the HTTP 400 expectation must
+#   be bypassed when that backend is live.
+
+llm_backend_hint() {
+  local base="${LLM_BASE_URL:-}"
+  if printf '%s' "$base" | grep -qi 'llama-cpp'; then
+    echo llama-cpp
+    return
+  fi
+
+  local services
+  if services=$(docker compose -p gpyou-simnet ps --services 2>/dev/null); then
+    if printf '%s' "$services" | grep -Eq '^llama-cpp(-cpu)?$'; then
+      echo llama-cpp
+      return
+    fi
+  fi
+
+  echo vllm
+}
+
+embeddings_backend_supports() {
+  local status="$1"
+
+  if [ "$status" = "200" ]; then
+    return 0
+  fi
+
+  if [ -n "${SIMNET_EMBEDDINGS_SUCCESS_MODEL:-}" ]; then
+    return 0
+  fi
+
+  if [ "$(llm_backend_hint)" = "llama-cpp" ]; then
+    return 0
+  fi
+
+  return 1
+}
+
 embeddings_request() {
   local model="$1"
   local payload tmp status rc
@@ -262,9 +302,17 @@ vllm_embeddings() {
   fi
   fail_status="$embeddings_status"
   fail_body="$embeddings_body"
-  if ! assert_embeddings_error "$fail_model" "$fail_status" "$fail_body"; then
-    echo "$fail_body"
-    return 1
+
+  if embeddings_backend_supports "$fail_status"; then
+    if ! assert_embeddings_success "$fail_model" "$fail_status" "$fail_body"; then
+      echo "$fail_body"
+      return 1
+    fi
+  else
+    if ! assert_embeddings_error "$fail_model" "$fail_status" "$fail_body"; then
+      echo "$fail_body"
+      return 1
+    fi
   fi
   printf '%s\n' "$fail_body"
 
