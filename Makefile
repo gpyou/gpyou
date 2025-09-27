@@ -35,15 +35,17 @@ simnet-up:
 	@if [ "$(SIMNET_PROFILE)" = "gpu" ]; then \
 	  if command -v nvidia-smi >/dev/null 2>&1 && nvidia-smi >/dev/null 2>&1; then \
 	    echo "NVIDIA GPU detected — starting GPU vllm profile"; \
+	    $(DC) $(DC_UP_ARGS) up --build -d; \
 	  elif docker info 2>/dev/null | tr '\\n' ' ' | grep -qi nvidia; then \
 	    echo "NVIDIA runtime token found in 'docker info' — starting GPU vllm profile"; \
+	    $(DC) $(DC_UP_ARGS) up --build -d; \
 	  else \
 	    echo "No NVIDIA GPU/runtime detected. Falling back to CPU GGUF profile (llama.cpp)."; \
 	    $(MAKE) simnet-up USE_GGUF_CPU=1; \
-	    exit $$?; \
 	  fi; \
+	else \
+	  $(DC) $(DC_UP_ARGS) up --build -d; \
 	fi
-	$(DC) $(DC_UP_ARGS) up --build -d
 
 simnet-down:
 	@set -e; \
