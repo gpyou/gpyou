@@ -6,40 +6,8 @@ root="$(cd "$here/.." && pwd)"
 
 cd "$root"
 
-# Wait for core services
-"$here/wait-for.sh" 127.0.0.1:8787 60
-"$here/wait-for.sh" 127.0.0.1:9090 60
-"$here/wait-for.sh" 127.0.0.1:8000 60
-
-# Extra: wait for LLM HTTP readiness (the TCP port can be open before models load)
-wait_http_ok() {
-  local url="$1"; shift
-  local timeout="${1:-120}"
-  local service="${2:-}"
-  local prefix=""
-
-  if [ -n "$service" ]; then
-    prefix="[$service] "
-  fi
-
-  echo "${prefix}Waiting for HTTP 200: $url (timeout ${timeout}s)..."
-  local start ts now elapsed
-  start=$(date +%s)
-  while true; do
-    if curl -fsS -o /dev/null "$url"; then
-      echo "${prefix}Ready: $url"
-      return 0
-    fi
-    ts=$(date +%s)
-    elapsed=$((ts - start))
-    if [ "$elapsed" -ge "$timeout" ]; then
-      echo "${prefix}Timeout waiting for $url" >&2
-      return 1
-    fi
-    sleep 2
-  done
-}
-
+# Detect the active LLM backend for timeout hints. The llama.cpp CPU profile can
+# take several minutes to load large GGUF models, so adjust waits accordingly.
 llm_backend_variant() {
   local base="${LLM_BASE_URL:-}"
   if printf '%s' "$base" | grep -qi 'llama-cpp-cpu'; then
@@ -76,6 +44,49 @@ llm_backend_hint() {
       echo vllm
       ;;
   esac
+}
+
+# Wait for core services
+llm_backend="$(llm_backend_variant)"
+case "$llm_backend" in
+  llama-cpp-cpu)
+    llm_wait_timeout=600
+    ;;
+  *)
+    llm_wait_timeout=60
+    ;;
+esac
+"$here/wait-for.sh" 127.0.0.1:8787 60
+"$here/wait-for.sh" 127.0.0.1:9090 60
+"$here/wait-for.sh" 127.0.0.1:8000 "$llm_wait_timeout"
+
+# Extra: wait for LLM HTTP readiness (the TCP port can be open before models load)
+wait_http_ok() {
+  local url="$1"; shift
+  local timeout="${1:-120}"
+  local service="${2:-}"
+  local prefix=""
+
+  if [ -n "$service" ]; then
+    prefix="[$service] "
+  fi
+
+  echo "${prefix}Waiting for HTTP 200: $url (timeout ${timeout}s)..."
+  local start ts now elapsed
+  start=$(date +%s)
+  while true; do
+    if curl -fsS -o /dev/null "$url"; then
+      echo "${prefix}Ready: $url"
+      return 0
+    fi
+    ts=$(date +%s)
+    elapsed=$((ts - start))
+    if [ "$elapsed" -ge "$timeout" ]; then
+      echo "${prefix}Timeout waiting for $url" >&2
+      return 1
+    fi
+    sleep 2
+  done
 }
 
 wait_for_llm_http() {
