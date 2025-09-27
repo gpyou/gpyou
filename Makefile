@@ -29,6 +29,20 @@ DC_UP_ARGS := --env-file $(SIMNET_ENV) --profile $(SIMNET_PROFILE) -f docker-com
 .SILENT: simnet-down
 
 simnet-up:
+	@if [ "$(SIMNET_PROFILE)" = "gguf" ] || [ "$(SIMNET_PROFILE)" = "gguf-cpu" ]; then \
+	  if [ -z "$(LLAMA_MODEL_PATH)" ]; then \
+	    echo "LLAMA_MODEL_PATH is not set. Update $(SIMNET_ENV) (see .env.simnet.example)."; \
+	    exit 1; \
+	  fi; \
+	  case "$(LLAMA_MODEL_PATH)" in \
+	    /models/*) ;; \
+	    *) \
+	      echo "LLAMA_MODEL_PATH must point to the in-container /models/ path (current: $(LLAMA_MODEL_PATH))."; \
+	      echo "Update $(SIMNET_ENV) to match the mounted GGUF directory (see .env.simnet.example)."; \
+	      exit 1; \
+	      ;; \
+	  esac; \
+	fi; \
 	@# If the selected profile is the GPU vllm profile, ensure an NVIDIA
 	@# GPU/runtime is present. Avoid starting the simnet stack and then
 	@# waiting for long healthcheck timeouts on systems without GPUs.

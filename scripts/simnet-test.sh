@@ -6,6 +6,23 @@ root="$(cd "$here/.." && pwd)"
 
 cd "$root"
 
+SIMNET_PROJECT="${SIMNET_PROJECT:-gpyou-simnet}"
+SIMNET_ENV_FILE="${SIMNET_ENV:-$root/.env.simnet}"
+SIMNET_COMPOSE_FILE="${SIMNET_COMPOSE_FILE:-$root/docker-compose.simnet.yml}"
+SIMNET_ENV_BASENAME="$(basename "$SIMNET_ENV_FILE")"
+
+compose_args=()
+if [ -f "$SIMNET_ENV_FILE" ]; then
+  compose_args+=(--env-file "$SIMNET_ENV_FILE")
+  # shellcheck disable=SC1090
+  . "$SIMNET_ENV_FILE"
+fi
+compose_args+=(-f "$SIMNET_COMPOSE_FILE" -p "$SIMNET_PROJECT")
+
+dc() {
+  docker compose "${compose_args[@]}" "$@"
+}
+
 # Detect the active LLM backend for timeout hints. The llama.cpp CPU profile can
 # take several minutes to load large GGUF models, so adjust waits accordingly.
 llm_backend_variant() {
@@ -21,7 +38,7 @@ llm_backend_variant() {
   fi
 
   local services
-  if services=$(docker compose -p gpyou-simnet ps --services 2>/dev/null); then
+  if services=$(dc ps --services 2>/dev/null); then
     if printf '%s' "$services" | grep -Eq '^llama-cpp-cpu$'; then
       echo llama-cpp-cpu
       return
@@ -46,8 +63,30 @@ llm_backend_hint() {
   esac
 }
 
+validate_llama_model_path() {
+  local backend="$1"
+  case "$backend" in
+    llama-cpp|llama-cpp-cpu)
+      local path="${LLAMA_MODEL_PATH:-}"
+      if [ -z "$path" ]; then
+        echo "[error] LLAMA_MODEL_PATH is not set. Update $SIMNET_ENV_BASENAME (see .env.simnet.example)." >&2
+        exit 1
+      fi
+      case "$path" in
+        /models/*) ;;
+        *)
+          echo "[error] LLAMA_MODEL_PATH must point to the in-container /models/ path (current: $path)." >&2
+          echo "[error] Update $SIMNET_ENV_BASENAME to match the mounted GGUF directory (see .env.simnet.example)." >&2
+          exit 1
+          ;;
+      esac
+      ;;
+  esac
+}
+
 # Wait for core services
 llm_backend="$(llm_backend_variant)"
+validate_llama_model_path "$llm_backend"
 case "$llm_backend" in
   llama-cpp-cpu)
     llm_wait_timeout=600
@@ -121,8 +160,8 @@ check() {
   echo "$output"
   if [[ $status -ne 0 ]]; then
     echo "[$svc] check failed, tailing logs"
-    docker compose -p gpyou-simnet logs "$svc" --tail 50 || true
-    docker compose -p gpyou-simnet logs vllm --tail 50 || true
+    dc logs "$svc" --tail 50 || true
+    dc logs vllm --tail 50 || true
     return $status
   fi
 }
@@ -169,7 +208,7 @@ relay_providers_ok() {
 
 agent_models() {
   local resp
-  resp=$(docker compose -p gpyou-simnet exec -T gateway curl -fsS http://agent-b:8000/v1/models 2>&1) || {
+  resp=$(dc exec -T gateway curl -fsS http://agent-b:8000/v1/models 2>&1) || {
     echo "$resp"
     return 1
   }
@@ -185,7 +224,7 @@ agent_chat_completion() {
   local model payload resp
   model=$(vllm_model_id)
   payload=$(jq -nc --arg model "$model" --arg prompt 'Return the phrase "simnet hello." with no extra text.' '{model:$model,messages:[{role:"user",content:$prompt}],max_tokens:256,temperature:0}')
-  resp=$(docker compose -p gpyou-simnet exec -T -e PAYLOAD="$payload" gateway \
+  resp=$(dc exec -T -e PAYLOAD="$payload" gateway \
     sh -lc 'curl -fsS -H "Content-Type: application/json" -d "$PAYLOAD" http://agent-b:8000/v1/chat/completions' 2>&1) || {
       echo "$resp"
       return 1
@@ -394,7 +433,7 @@ check gateway gateway_models
  
 # Gateway: chat completion via OpenAI-compatible endpoint (non-stream + stream)
 gateway_api_key() {
-  docker compose -p gpyou-simnet exec -T gateway printenv DEV_OVERRIDE_API_KEY 2>/dev/null || echo sk_dev_ChangeMe
+  dc exec -T gateway printenv DEV_OVERRIDE_API_KEY 2>/dev/null || echo sk_dev_ChangeMe
 }
 
 gateway_chat_completion() {
