@@ -28,6 +28,13 @@ DC_UP_ARGS := --env-file $(SIMNET_ENV) --profile $(SIMNET_PROFILE) -f docker-com
 # Keep simnet-down output clean; suppress command echos
 .SILENT: simnet-down
 
+# Load the simnet env file (if present) before running target guards.
+-include $(SIMNET_ENV)
+ifneq ($(wildcard $(SIMNET_ENV)),)
+SIMNET_ENV_VARS := $(shell sed -n 's/^\s*\([A-Za-z_][A-Za-z0-9_]*\)\s*=.*/\1/p' $(SIMNET_ENV))
+export $(SIMNET_ENV_VARS)
+endif
+
 simnet-up:
 	@if [ "$(SIMNET_PROFILE)" = "gguf" ] || [ "$(SIMNET_PROFILE)" = "gguf-cpu" ]; then \
 	  if [ -z "$(LLAMA_MODEL_PATH)" ]; then \
