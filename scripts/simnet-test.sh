@@ -200,8 +200,13 @@ vllm_chat_completion_stream() {
 #   (GPU/CPU). llama.cpp exposes embeddings, so the HTTP 400 expectation must
 #   be bypassed when that backend is live.
 
-llm_backend_hint() {
+llm_backend_variant() {
   local base="${LLM_BASE_URL:-}"
+  if printf '%s' "$base" | grep -qi 'llama-cpp-cpu'; then
+    echo llama-cpp-cpu
+    return
+  fi
+
   if printf '%s' "$base" | grep -qi 'llama-cpp'; then
     echo llama-cpp
     return
@@ -209,13 +214,28 @@ llm_backend_hint() {
 
   local services
   if services=$(docker compose -p gpyou-simnet ps --services 2>/dev/null); then
-    if printf '%s' "$services" | grep -Eq '^llama-cpp(-cpu)?$'; then
+    if printf '%s' "$services" | grep -Eq '^llama-cpp-cpu$'; then
+      echo llama-cpp-cpu
+      return
+    fi
+    if printf '%s' "$services" | grep -Eq '^llama-cpp$'; then
       echo llama-cpp
       return
     fi
   fi
 
   echo vllm
+}
+
+llm_backend_hint() {
+  case "$(llm_backend_variant)" in
+    llama-cpp|llama-cpp-cpu)
+      echo llama-cpp
+      ;;
+    *)
+      echo vllm
+      ;;
+  esac
 }
 
 embeddings_backend_supports() {
@@ -419,10 +439,25 @@ check agent-b agent_chat_completion
 # Emits: total, successes, success%, p50, p95 (ms). Fails if success% < target.
 
 load_test_gateway_chat() {
-  local rps="${LT_RPS:-50}"
+  local backend_variant default_rps default_timeout default_success
+  backend_variant=$(llm_backend_variant)
+  case "$backend_variant" in
+    llama-cpp-cpu)
+      default_rps=10
+      default_timeout=25
+      default_success=0.95
+      ;;
+    *)
+      default_rps=50
+      default_timeout=30
+      default_success=0.99
+      ;;
+  esac
+
+  local rps="${LT_RPS:-$default_rps}"
   local duration_s="${LT_DURATION_S:-4}"
-  local max_time_s="${LT_REQ_TIMEOUT_S:-30}"
-  local target_success="${LT_MIN_SUCCESS_RATE:-0.99}"
+  local max_time_s="${LT_REQ_TIMEOUT_S:-$default_timeout}"
+  local target_success="${LT_MIN_SUCCESS_RATE:-$default_success}"
   local model key url total tmpfile
 
   model=$(vllm_model_id)
@@ -489,10 +524,25 @@ load_test_gateway_chat() {
 load_test_gateway_chat
 
 load_test_gateway_chat_stream() {
-  local rps="${LT_STREAM_RPS:-15}"
+  local backend_variant default_rps default_timeout default_success
+  backend_variant=$(llm_backend_variant)
+  case "$backend_variant" in
+    llama-cpp-cpu)
+      default_rps=6
+      default_timeout=35
+      default_success=0.9
+      ;;
+    *)
+      default_rps=15
+      default_timeout=45
+      default_success=0.98
+      ;;
+  esac
+
+  local rps="${LT_STREAM_RPS:-$default_rps}"
   local duration_s="${LT_STREAM_DURATION_S:-6}"
-  local max_time_s="${LT_STREAM_REQ_TIMEOUT_S:-45}"
-  local target_success="${LT_STREAM_MIN_SUCCESS_RATE:-0.98}"
+  local max_time_s="${LT_STREAM_REQ_TIMEOUT_S:-$default_timeout}"
+  local target_success="${LT_STREAM_MIN_SUCCESS_RATE:-$default_success}"
   local model key url total tmpfile prompt
 
   model=$(vllm_model_id)
