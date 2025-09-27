@@ -29,6 +29,20 @@ DC_UP_ARGS := --env-file $(SIMNET_ENV) --profile $(SIMNET_PROFILE) -f docker-com
 .SILENT: simnet-down
 
 simnet-up:
+	@if [ "$(SIMNET_PROFILE)" = "gguf" ] || [ "$(SIMNET_PROFILE)" = "gguf-cpu" ]; then \
+	  if [ -z "$(LLAMA_MODEL_PATH)" ]; then \
+	    echo "LLAMA_MODEL_PATH is not set. Update $(SIMNET_ENV) (see .env.simnet.example)."; \
+	    exit 1; \
+	  fi; \
+	  case "$(LLAMA_MODEL_PATH)" in \
+	    /models/*) ;; \
+	    *) \
+	      echo "LLAMA_MODEL_PATH must point to the in-container /models/ path (current: $(LLAMA_MODEL_PATH))."; \
+	      echo "Update $(SIMNET_ENV) to match the mounted GGUF directory (see .env.simnet.example)."; \
+	      exit 1; \
+	      ;; \
+	  esac; \
+	fi; \
 	@# If the selected profile is the GPU vllm profile, ensure an NVIDIA
 	@# GPU/runtime is present. Avoid starting the simnet stack and then
 	@# waiting for long healthcheck timeouts on systems without GPUs.
@@ -39,13 +53,14 @@ simnet-up:
 	  elif docker info 2>/dev/null | tr '\\n' ' ' | grep -qi nvidia; then \
 	    echo "NVIDIA runtime token found in 'docker info' — starting GPU vllm profile"; \
 	    $(DC) $(DC_UP_ARGS) up --build -d; \
-	  else \
-	    echo "No NVIDIA GPU/runtime detected. Falling back to CPU GGUF profile (llama.cpp)."; \
-	    $(MAKE) simnet-up USE_GGUF_CPU=1; \
-	  fi; \
-	else \
-	  $(DC) $(DC_UP_ARGS) up --build -d; \
-	fi
+          else \
+            echo "No NVIDIA GPU/runtime detected. Falling back to CPU GGUF profile (llama.cpp)."; \
+            $(MAKE) simnet-up USE_GGUF_CPU=1; \
+            exit $$?; \
+          fi; \
+        else \
+          $(DC) $(DC_UP_ARGS) up --build -d; \
+        fi
 
 simnet-down:
 	@set -e; \
