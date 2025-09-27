@@ -11,29 +11,92 @@ cd "$root"
 "$here/wait-for.sh" 127.0.0.1:9090 60
 "$here/wait-for.sh" 127.0.0.1:8000 60
 
-# Extra: wait for vLLM HTTP readiness (the TCP port can be open before models load)
+# Extra: wait for LLM HTTP readiness (the TCP port can be open before models load)
 wait_http_ok() {
   local url="$1"; shift
   local timeout="${1:-120}"
-  echo "Waiting for HTTP 200: $url (timeout ${timeout}s)..."
+  local service="${2:-}"
+  local prefix=""
+
+  if [ -n "$service" ]; then
+    prefix="[$service] "
+  fi
+
+  echo "${prefix}Waiting for HTTP 200: $url (timeout ${timeout}s)..."
   local start ts now elapsed
   start=$(date +%s)
   while true; do
     if curl -fsS -o /dev/null "$url"; then
-      echo "Ready: $url"
+      echo "${prefix}Ready: $url"
       return 0
     fi
     ts=$(date +%s)
     elapsed=$((ts - start))
     if [ "$elapsed" -ge "$timeout" ]; then
-      echo "Timeout waiting for $url" >&2
+      echo "${prefix}Timeout waiting for $url" >&2
       return 1
     fi
     sleep 2
   done
 }
 
-wait_http_ok http://127.0.0.1:8000/v1/models 180
+llm_backend_variant() {
+  local base="${LLM_BASE_URL:-}"
+  if printf '%s' "$base" | grep -qi 'llama-cpp-cpu'; then
+    echo llama-cpp-cpu
+    return
+  fi
+
+  if printf '%s' "$base" | grep -qi 'llama-cpp'; then
+    echo llama-cpp
+    return
+  fi
+
+  local services
+  if services=$(docker compose -p gpyou-simnet ps --services 2>/dev/null); then
+    if printf '%s' "$services" | grep -Eq '^llama-cpp-cpu$'; then
+      echo llama-cpp-cpu
+      return
+    fi
+    if printf '%s' "$services" | grep -Eq '^llama-cpp$'; then
+      echo llama-cpp
+      return
+    fi
+  fi
+
+  echo vllm
+}
+
+llm_backend_hint() {
+  case "$(llm_backend_variant)" in
+    llama-cpp|llama-cpp-cpu)
+      echo llama-cpp
+      ;;
+    *)
+      echo vllm
+      ;;
+  esac
+}
+
+wait_for_llm_http() {
+  local backend timeout
+  backend="$(llm_backend_variant)"
+
+  # Allow overrides for the different LLM stacks. The CPU llama.cpp profile can
+  # take several minutes to load large GGUF models, so extend its default.
+  case "$backend" in
+    llama-cpp-cpu)
+      timeout="${SIMNET_LLM_CPU_HTTP_TIMEOUT:-600}"
+      ;;
+    *)
+      timeout="${SIMNET_LLM_HTTP_TIMEOUT:-180}"
+      ;;
+  esac
+
+  wait_http_ok http://127.0.0.1:8000/v1/models "$timeout" "$backend"
+}
+
+wait_for_llm_http
 
 check() {
   local svc="$1"
@@ -199,44 +262,6 @@ vllm_chat_completion_stream() {
 # - The active docker-compose profile swaps between vLLM (GPU) and llama.cpp
 #   (GPU/CPU). llama.cpp exposes embeddings, so the HTTP 400 expectation must
 #   be bypassed when that backend is live.
-
-llm_backend_variant() {
-  local base="${LLM_BASE_URL:-}"
-  if printf '%s' "$base" | grep -qi 'llama-cpp-cpu'; then
-    echo llama-cpp-cpu
-    return
-  fi
-
-  if printf '%s' "$base" | grep -qi 'llama-cpp'; then
-    echo llama-cpp
-    return
-  fi
-
-  local services
-  if services=$(docker compose -p gpyou-simnet ps --services 2>/dev/null); then
-    if printf '%s' "$services" | grep -Eq '^llama-cpp-cpu$'; then
-      echo llama-cpp-cpu
-      return
-    fi
-    if printf '%s' "$services" | grep -Eq '^llama-cpp$'; then
-      echo llama-cpp
-      return
-    fi
-  fi
-
-  echo vllm
-}
-
-llm_backend_hint() {
-  case "$(llm_backend_variant)" in
-    llama-cpp|llama-cpp-cpu)
-      echo llama-cpp
-      ;;
-    *)
-      echo vllm
-      ;;
-  esac
-}
 
 embeddings_backend_supports() {
   local status="$1"
