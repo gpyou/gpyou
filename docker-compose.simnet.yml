@@ -270,7 +270,7 @@ services:
     ]
     volumes:
       # Point this to your GGUF directory
-      - /media/echo/WD4TB/gpyou-models/llm/:/models:ro
+      - ${LOCAL_LLM_DIR:-/media/echo/WD4TB/gpyou-models/llm}:/models:ro
     deploy:
       resources:
         reservations:
@@ -301,7 +301,7 @@ services:
       "-np", "1"
     ]
     volumes:
-      - /media/echo/WD4TB/gpyou-models/llm/:/models:ro
+      - ${LOCAL_LLM_DIR:-/media/echo/WD4TB/gpyou-models/llm}:/models:ro
     ports:
       - "8000:8000"
     healthcheck:
