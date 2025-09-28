@@ -6,12 +6,6 @@ SIMNET_ENV ?= .env.simnet
 # - else       → vLLM profile (GPU)
 USE_GGUF ?= 0
 USE_GGUF_CPU ?= 0
-SIMNET_PROFILE := $(if $(filter 1,$(USE_GGUF)),gguf,$(if $(filter 1,$(USE_GGUF_CPU)),gguf-cpu,gpu))
-LLM_BASE_URL := $(if $(filter 1,$(USE_GGUF)),http://llama-cpp:8000/v1,$(if $(filter 1,$(USE_GGUF_CPU)),http://llama-cpp-cpu:8000/v1,http://vllm:8000/v1))
-
-# Export so every recipe gets it (ps/logs/up/down). This prevents the "LLM_BASE_URL not set" warnings
-# when you run these targets through make.
-export LLM_BASE_URL
 
 PROJECT_NAME := gpyou-simnet
 DC      := docker compose
@@ -19,7 +13,6 @@ DC      := docker compose
 # by any profile. Use DC_UP_ARGS when bringing services up so the desired
 # profile is applied.
 DC_ARGS := --env-file $(SIMNET_ENV) -f docker-compose.simnet.yml -p $(PROJECT_NAME)
-DC_UP_ARGS := --env-file $(SIMNET_ENV) --profile $(SIMNET_PROFILE) -f docker-compose.simnet.yml -p $(PROJECT_NAME)
 
 .PHONY: simnet-up simnet-down simnet-logs simnet-ps simnet-reup \
         simnet-up-vllm simnet-up-gguf simnet-test simnet-test-down health \
@@ -34,6 +27,15 @@ ifneq ($(wildcard $(SIMNET_ENV)),)
 SIMNET_ENV_VARS := $(shell sed -n 's/^\s*\([A-Za-z_][A-Za-z0-9_]*\)\s*=.*/\1/p' $(SIMNET_ENV))
 export $(SIMNET_ENV_VARS)
 endif
+
+SIMNET_PROFILE := $(if $(filter 1,$(USE_GGUF)),gguf,$(if $(filter 1,$(USE_GGUF_CPU)),gguf-cpu,gpu))
+LLM_BASE_URL := $(if $(filter 1,$(USE_GGUF)),http://llama-cpp:8000/v1,$(if $(filter 1,$(USE_GGUF_CPU)),http://llama-cpp-cpu:8000/v1,http://vllm:8000/v1))
+
+# Export so every recipe gets it (ps/logs/up/down). This prevents the "LLM_BASE_URL not set" warnings
+# when you run these targets through make.
+export LLM_BASE_URL
+
+DC_UP_ARGS := --env-file $(SIMNET_ENV) --profile $(SIMNET_PROFILE) -f docker-compose.simnet.yml -p $(PROJECT_NAME)
 
 simnet-up:
 	@if [ "$(SIMNET_PROFILE)" = "gguf" ] || [ "$(SIMNET_PROFILE)" = "gguf-cpu" ]; then \
