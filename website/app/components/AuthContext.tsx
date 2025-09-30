@@ -31,7 +31,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const refreshUser = useCallback(async () => {
     const mySeq = ++seqRef.current;
     try {
-      const res = await fetch(`${GATEWAY_BASE}/api/auth/me`, { credentials: "include" });
+      // Use website local API proxy to avoid cross-origin cookie issues in dev
+      const res = await fetch(`/api/auth/me`, { credentials: "include" });
       if (mySeq !== seqRef.current) return; // newer call in flight; ignore
       if (res.ok) {
         const data = await res.json();

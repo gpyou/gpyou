@@ -46,3 +46,7 @@ export const RELAY_BASE: string = resolveBase(
 
 export const DEV_ADMIN_ENABLED: boolean = String(process.env.NEXT_PUBLIC_ENABLE_DEV_ADMIN || "") === "1";
 
+// Developer convenience defaults used by Admin pages in dev.
+// These only provide initial values; users can override in the UI and values persist to localStorage.
+export const DEV_API_KEY: string = String(process.env.NEXT_PUBLIC_DEV_API_KEY || "sk_dev_ChangeMe");
+export const DEV_PROVIDER_KEY: string = String(process.env.NEXT_PUBLIC_DEV_PROVIDER_KEY || "pk_dev_ChangeMe");

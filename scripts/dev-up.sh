@@ -6,6 +6,122 @@ root="$(cd "$here/.." && pwd)"
 
 cd "$root"
 
+# Determine host port overrides
+PYTHON_BIN="python3"
+if ! command -v "$PYTHON_BIN" >/dev/null 2>&1; then
+  if command -v python >/dev/null 2>&1; then
+    PYTHON_BIN="python"
+  else
+    echo "[gpyou] ERROR: python3 (or python) is required to detect available ports." >&2
+    exit 1
+  fi
+fi
+
+if [[ -z "${POSTGRES_PORT+x}" ]]; then
+  POSTGRES_PORT=5432
+  POSTGRES_PORT_WAS_SET=0
+else
+  POSTGRES_PORT_WAS_SET=1
+fi
+
+if [[ -z "${REDIS_PORT+x}" ]]; then
+  REDIS_PORT=6379
+  REDIS_PORT_WAS_SET=0
+else
+  REDIS_PORT_WAS_SET=1
+fi
+
+is_port_available() {
+  local port="$1"
+  "$PYTHON_BIN" - "$port" <<'PY'
+import errno
+import socket
+import sys
+
+port = int(sys.argv[1])
+
+def try_bind(family, address):
+    sock = socket.socket(family, socket.SOCK_STREAM)
+    try:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        sock.bind(address)
+    except OSError as exc:
+        sock.close()
+        return exc.errno
+    else:
+        sock.close()
+        return None
+
+err_v4 = try_bind(socket.AF_INET, ("127.0.0.1", port))
+if err_v4 is not None:
+    sys.exit(1)
+
+err_v6 = try_bind(socket.AF_INET6, ("::1", port, 0, 0))
+if err_v6 == errno.EADDRINUSE:
+    sys.exit(1)
+
+sys.exit(0)
+PY
+}
+
+find_fallback_port() {
+  local start="$1"
+  local end="$2"
+  local candidate
+  for candidate in $(seq "$start" "$end"); do
+    if is_port_available "$candidate"; then
+      echo "$candidate"
+      return 0
+    fi
+  done
+  return 1
+}
+
+if ! is_port_available "$POSTGRES_PORT"; then
+  if [[ "$POSTGRES_PORT_WAS_SET" == "0" ]]; then
+    if fallback_port="$(find_fallback_port 5433 5449)"; then
+      echo "[gpyou] WARN: postgres port $POSTGRES_PORT occupied. Using $fallback_port instead."
+      POSTGRES_PORT="$fallback_port"
+    else
+      echo "[gpyou] ERROR: postgres port $POSTGRES_PORT is in use and no fallback port between 5433-5449 is available. Set POSTGRES_PORT to a free port." >&2
+      exit 1
+    fi
+  else
+    echo "[gpyou] ERROR: postgres port $POSTGRES_PORT is already in use. Choose another port via POSTGRES_PORT." >&2
+    exit 1
+  fi
+fi
+
+if ! is_port_available "$REDIS_PORT"; then
+  if [[ "$REDIS_PORT_WAS_SET" == "0" ]]; then
+    if fallback_port="$(find_fallback_port 6380 6399)"; then
+      echo "[gpyou] WARN: redis port $REDIS_PORT occupied. Using $fallback_port instead."
+      REDIS_PORT="$fallback_port"
+    else
+      echo "[gpyou] ERROR: redis port $REDIS_PORT is in use and no fallback port between 6380-6399 is available. Set REDIS_PORT to a free port." >&2
+      exit 1
+    fi
+  else
+    echo "[gpyou] ERROR: redis port $REDIS_PORT is already in use. Choose another port via REDIS_PORT." >&2
+    exit 1
+  fi
+fi
+
+export POSTGRES_PORT
+export REDIS_PORT
+
+DEFAULT_VLLM_MODEL="mistralai/Mistral-7B-Instruct-v0.2"
+FALLBACK_VLLM_MODEL="TinyLlama/TinyLlama-1.1B-Chat-v1.0"
+if [[ -z "${VLLM_MODEL_PATH:-}" ]]; then
+  if [[ -z "${HUGGINGFACE_HUB_TOKEN:-}" ]]; then
+    VLLM_MODEL_PATH="$FALLBACK_VLLM_MODEL"
+    echo "[gpyou] WARN: HUGGINGFACE_HUB_TOKEN not set; using $VLLM_MODEL_PATH for vLLM."
+  else
+    VLLM_MODEL_PATH="$DEFAULT_VLLM_MODEL"
+  fi
+fi
+export VLLM_MODEL_PATH
+
 # Parse flags
 START_AGENT="${START_AGENT:-0}"
 AGENT_PORT="${AGENT_PORT:-8001}"
@@ -26,6 +142,23 @@ else
   exit 1
 fi
 
+run_seed() {
+  local service="$1"
+  local label="$2"
+  local output
+  if output=$($DC run --rm "$service" 2>&1); then
+    printf '%s\n' "$output"
+  else
+    if grep -qi 'duplicate key value' <<<"$output"; then
+      echo "[gpyou] WARN: $label already present; skipping seed."
+    else
+      printf '%s\n' "$output" >&2
+      echo "[gpyou] ERROR: failed to seed $label." >&2
+      exit 1
+    fi
+  fi
+}
+
 echo "[gpyou] Building containers..."
 $DC build
 
@@ -36,8 +169,8 @@ echo "[gpyou] Waiting for postgres to be healthy..."
 $DC run --rm db-migrate
 
 echo "[gpyou] Seeding dev project/api key + provider key..."
-$DC run --rm seed-dev || true
-$DC run --rm seed-provider || true
+run_seed seed-dev "dev project/api key"
+run_seed seed-provider "provider key"
 
 echo "[gpyou] Starting gateway..."
 $DC up -d gateway
@@ -93,8 +226,11 @@ fi
 
 echo "[gpyou] Ready. Endpoints:"
 echo "  Gateway:   http://127.0.0.1:8787 (health at /health)"
+echo "  Postgres:  postgresql://127.0.0.1:${POSTGRES_PORT}"
 echo "  Relay:     http://127.0.0.1:9090"
+echo "  Redis:     redis://127.0.0.1:${REDIS_PORT}"
 echo "  vLLM:     http://127.0.0.1:8000/v1/models"
+echo "  vLLM model: ${VLLM_MODEL_PATH}"
 if [[ "$START_AGENT" == "1" && -s "$root/dev/agent.pid" ]]; then
   echo "  Agent:     ${AGENT_BASE} (models at /models)"
 fi

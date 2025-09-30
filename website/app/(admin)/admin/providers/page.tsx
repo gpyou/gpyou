@@ -2,7 +2,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { GATEWAY_BASE, RELAY_BASE, setToLS, getFromLS } from "@/lib/env";
+import { GATEWAY_BASE, RELAY_BASE, setToLS, getFromLS, DEV_API_KEY, DEV_PROVIDER_KEY } from "@/lib/env";
 import { fetchJson, withProviderAuth, type JsonResult } from "@/lib/http";
 import ResultPanel from "@/app/components/ResultPanel";
 
@@ -14,8 +14,8 @@ export default function AdminProvidersPage() {
   // Bases and keys (auto-persist on change)
   const [relay, setRelay] = useState(RELAY_BASE);
   const [gateway, setGateway] = useState(GATEWAY_BASE);
-  const [apiKey, setApiKey] = useState<string>(getFromLS<string>("admin.apiKey") || "");
-  const [providerKey, setProviderKey] = useState<string>(getFromLS<string>("admin.providerKey") || "");
+  const [apiKey, setApiKey] = useState<string>(getFromLS<string>("admin.apiKey") || DEV_API_KEY);
+  const [providerKey, setProviderKey] = useState<string>(getFromLS<string>("admin.providerKey") || DEV_PROVIDER_KEY);
   useEffect(() => { setToLS("admin.relay", relay); }, [relay]);
   useEffect(() => { setToLS("admin.gateway", gateway); }, [gateway]);
   useEffect(() => { setToLS("admin.apiKey", apiKey); }, [apiKey]);
@@ -23,7 +23,8 @@ export default function AdminProvidersPage() {
 
   const [hb, setHb] = useState({
     provider_id: "00000000-0000-7000-0000-000000000001",
-    provider_url: "http://127.0.0.1:8000",
+    // Use localhost (hostname) to satisfy Relay URL validation in dev
+    provider_url: "http://localhost:8000",
     region: "global",
     capabilities: ["llm"],
     gpus: [{ name: "RTX 4090", vram_gb: 24 }],
@@ -99,7 +100,8 @@ export default function AdminProvidersPage() {
   const [run, setRun] = useState<StudioRun>({ id: "", status: "idle", pct: 0 });
   const [studioResult, setStudioResult] = useState<JsonResult | null>(null);
   async function studioSmoke() {
-    const spec = { kind: "image.generate", model: "sdxl-1.0", width: 1024, height: 1024, steps: 30 };
+    // Studio API expects kebab-case kinds (e.g., "image-generate")
+    const spec = { kind: "image-generate", model: "sdxl-1.0", width: 1024, height: 1024, steps: 30 };
     const r = await fetchJson("/v1/studio/jobs", { base: gateway, method: "POST", headers: { "content-type": "application/json", ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}) }, body: spec });
     setStudioResult(r);
     setRun({ id: r.ok ? (r.data?.id || "job_" + Math.random().toString(36).slice(2, 8)) : "", status: "queued", pct: 0 });

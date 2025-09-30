@@ -50,6 +50,9 @@ export async function middleware(req: NextRequest) {
     "/legal",
     "/token",
     "/benchmarks",
+    // Public: auth flows and provider marketing pages
+    "/auth",
+    "/providers",
   ];
   const marketingStudioPrefixes = [
     "/studio/how-it-works",
@@ -72,6 +75,11 @@ export async function middleware(req: NextRequest) {
   // In development, make admin pages open by default. Keep the env var for explicit control too.
   const openAdmin = isDev || String(process.env.NEXT_PUBLIC_ENABLE_DEV_ADMIN || "") === "1";
   if (openAdmin && (pathname === "/admin" || pathname.startsWith("/admin/"))) {
+    return NextResponse.next();
+  }
+
+  // Dev-only: open provider console without sign-in
+  if (isDev && (pathname === "/provider" || pathname.startsWith("/provider/"))) {
     return NextResponse.next();
   }
 
