@@ -2,10 +2,15 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
+import { fetchJson, withProviderAuth } from "@/lib/http";
+import { GATEWAY_BASE } from "@/lib/env";
 
 type ChatResp = any;
 
 function getLS<T>(k: string, d: T): T { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch { return d; } }
+function setLS<T>(k: string, v: T) { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* ignore */ } }
+
+type InstalledModelItem = { name: string; path: string; bytes: number; meta?: any };
 
 export default function AdminModelsPage() {
   const [gateway, setGateway] = useState<string>("");
@@ -18,6 +23,12 @@ export default function AdminModelsPage() {
   const [stream, setStream] = useState(true);
   const [result, setResult] = useState<ChatResp | null>(null);
 
+  // Provider auth for local-installed models
+  const [providerKey, setProviderKey] = useState<string>("");
+  const [installed, setInstalled] = useState<InstalledModelItem[] | null>(null);
+  const [installedErr, setInstalledErr] = useState<string | null>(null);
+  const [installedBusy, setInstalledBusy] = useState(false);
+
   const headers = useMemo(() => {
     const h: Record<string,string> = { "content-type": "application/json" };
     if (apiKey) h["Authorization"] = `Bearer ${apiKey}`;
@@ -25,9 +36,14 @@ export default function AdminModelsPage() {
   }, [apiKey]);
 
   useEffect(() => {
-    setGateway(getLS("admin.gateway", "http://127.0.0.1:8787"));
+    setGateway(getLS("admin.gateway", GATEWAY_BASE));
     setApiKey(getLS("admin.apiKey", ""));
+    setProviderKey(getLS("admin.providerKey", ""));
   }, []);
+
+  useEffect(() => { setLS("admin.gateway", gateway || GATEWAY_BASE); }, [gateway]);
+  useEffect(() => { setLS("admin.apiKey", apiKey || ""); }, [apiKey]);
+  useEffect(() => { setLS("admin.providerKey", providerKey || ""); }, [providerKey]);
 
   useEffect(() => {
     if (gateway) loadModels();
@@ -45,6 +61,23 @@ export default function AdminModelsPage() {
     } catch (e) { setModels({ error: String(e) }); }
     finally { setBusy(false); }
   }
+
+  async function loadInstalled() {
+    setInstalledBusy(true);
+    setInstalledErr(null);
+    const res = await fetchJson<InstalledModelItem[]>("/v1/providers/models", {
+      base: gateway || GATEWAY_BASE,
+      headers: withProviderAuth({}, providerKey),
+    });
+    if (res.ok && res.data) setInstalled(res.data);
+    else setInstalledErr(res.error?.message || res.rawText || `HTTP ${res.status}`);
+    setInstalledBusy(false);
+  }
+
+  useEffect(() => {
+    if (providerKey && gateway) loadInstalled();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [providerKey, gateway]);
 
   async function runChat() {
     setResult(null);
@@ -79,16 +112,53 @@ export default function AdminModelsPage() {
       <section className="px-6 py-10 md:py-14">
         <div className="mx-auto max-w-6xl">
           <h1 className="text-3xl font-semibold tracking-tight">Admin • Models</h1>
-          <p className="mt-2 text-sm text-neutral-400">List vLLM models via Gateway and run a chat completion test. (Scheduler hedging is auto-used if configured.)</p>
+          <p className="mt-2 text-sm text-neutral-400">List vLLM models via Gateway and run a chat completion test. Also inspect installed local models (Provider auth).</p>
 
-          <div className="mt-6 flex flex-wrap gap-2">
-            <button onClick={loadModels} className="rounded-lg border border-neutral-700 bg-neutral-100/5 px-3 py-2 text-sm hover:bg-neutral-100/10">Refresh models</button>
+          {/* Connection & keys */}
+          <div className="mt-6 grid gap-3 md:grid-cols-3">
+            <label className="text-sm">Gateway base URL
+              <input value={gateway} onChange={(e) => setGateway(e.target.value)} placeholder="http://127.0.0.1:8787" className="mt-1 w-full rounded-lg border border-neutral-700 bg-neutral-950 px-3 py-2 text-sm" />
+            </label>
+            <label className="text-sm">API key (Bearer)
+              <input value={apiKey} onChange={(e) => setApiKey(e.target.value)} placeholder="sk_dev_..." className="mt-1 w-full rounded-lg border border-neutral-700 bg-neutral-950 px-3 py-2 text-sm" />
+            </label>
+            <label className="text-sm">Provider key (X-Provider-Key)
+              <input value={providerKey} onChange={(e) => setProviderKey(e.target.value)} placeholder="pk_dev_..." className="mt-1 w-full rounded-lg border border-neutral-700 bg-neutral-950 px-3 py-2 text-sm" />
+            </label>
           </div>
 
+          {/* vLLM models */}
+          <div className="mt-6 flex flex-wrap gap-2">
+            <button onClick={loadModels} className="rounded-lg border border-neutral-700 bg-neutral-100/5 px-3 py-2 text-sm hover:bg-neutral-100/10">Refresh vLLM models</button>
+          </div>
           {!!models && (
-            <pre className="mt-4 max-h-80 overflow-auto rounded-lg border border-neutral-800 bg-black/40 p-3 text-xs">{JSON.stringify(models, null, 2)}</pre>
+            <pre className="mt-3 max-h-80 overflow-auto rounded-lg border border-neutral-800 bg-black/40 p-3 text-xs">{JSON.stringify(models, null, 2)}</pre>
           )}
 
+          {/* Installed local models (provider) */}
+          <div className="mt-6 rounded-2xl border border-neutral-800 bg-neutral-900/40 p-5">
+            <div className="flex items-center justify-between">
+              <h2 className="text-base font-semibold">Installed local models</h2>
+              <button onClick={loadInstalled} disabled={!providerKey || installedBusy} className="rounded-lg border border-neutral-700 bg-neutral-100/5 px-3 py-2 text-xs text-neutral-200 transition hover:border-neutral-500 hover:bg-neutral-100/10 disabled:cursor-not-allowed disabled:opacity-60">Refresh</button>
+            </div>
+            {!providerKey && <div className="mt-2 text-xs text-neutral-500">Enter a provider key above to load installed models.</div>}
+            {installedBusy && <div className="mt-2 text-xs text-neutral-500">Loading…</div>}
+            {installedErr && <div className="mt-2 rounded-md border border-rose-900 bg-rose-950/30 px-3 py-2 text-xs text-rose-200">{installedErr}</div>}
+            {installed && installed.length === 0 && <div className="mt-2 text-sm text-neutral-400">No models found.</div>}
+            {installed && installed.length > 0 && (
+              <div className="mt-3 grid gap-2 md:grid-cols-2">
+                {installed.map((m) => (
+                  <div key={m.path} className="rounded-lg border border-neutral-800 bg-neutral-950 p-3">
+                    <div className="text-sm font-medium text-neutral-100">{m.name}</div>
+                    <div className="text-xs text-neutral-500">{m.path}</div>
+                    <div className="text-xs text-neutral-500">{(m.bytes / 1e9).toFixed(2)} GB</div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Chat test */}
           <div className="mt-6 grid gap-3 rounded-2xl border border-neutral-800 bg-neutral-900/40 p-5">
             <div className="grid gap-3 md:grid-cols-[1fr,140px,120px]">
               {Array.isArray(models?.data) && models.data.length ? (
