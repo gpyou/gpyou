@@ -1,0 +1,68 @@
+services:
+  postgres:
+    extends:
+      file: docker-compose.yml
+      service: postgres
+
+  redis:
+    extends:
+      file: docker-compose.yml
+      service: redis
+
+  relay:
+    extends:
+      file: docker-compose.yml
+      service: relay
+
+  vllm:
+    image: ghcr.io/ggerganov/llama.cpp:server
+    restart: unless-stopped
+    command:
+      - "--host"
+      - "0.0.0.0"
+      - "--port"
+      - "8000"
+      - "-m"
+      - "${LLAMA_MODEL_PATH:-/models/TinyLlama-1.1B-Chat-v1.0.Q4_K_M.gguf}"
+      - "-c"
+      - "${LLAMA_CONTEXT_LENGTH:-4096}"
+      - "-np"
+      - "${LLAMA_PARALLEL_REQUESTS:-1}"
+      - "--alias"
+      - "${LLAMA_MODEL_ALIAS:-cpu-tinyllama}"
+    volumes:
+      - ${LOCAL_LLM_DIR:-./models/gguf}:/models:ro
+    ports:
+      - "8000:8000"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8000/v1/models || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 60
+
+  db-migrate:
+    extends:
+      file: docker-compose.yml
+      service: db-migrate
+
+  gateway:
+    extends:
+      file: docker-compose.yml
+      service: gateway
+    depends_on:
+      vllm:
+        condition: service_healthy
+
+  seed-dev:
+    extends:
+      file: docker-compose.yml
+      service: seed-dev
+
+  seed-provider:
+    extends:
+      file: docker-compose.yml
+      service: seed-provider
+
+volumes:
+  pgdata:
+  hfhome:

@@ -6,6 +6,30 @@ root="$(cd "$here/.." && pwd)"
 
 cd "$root"
 
+# Load optional environment overrides (mirrors simnet configuration)
+DEV_ENV_FILE_CANDIDATE="${DEV_ENV_FILE:-}"
+if [[ -z "$DEV_ENV_FILE_CANDIDATE" ]]; then
+  if [[ -f "$root/.env.dev" ]]; then
+    DEV_ENV_FILE_CANDIDATE="$root/.env.dev"
+  elif [[ -f "$root/.env.simnet" ]]; then
+    DEV_ENV_FILE_CANDIDATE="$root/.env.simnet"
+  fi
+elif [[ "$DEV_ENV_FILE_CANDIDATE" != /* ]]; then
+  DEV_ENV_FILE_CANDIDATE="$root/${DEV_ENV_FILE_CANDIDATE##./}"
+fi
+
+if [[ -n "$DEV_ENV_FILE_CANDIDATE" ]]; then
+  if [[ -f "$DEV_ENV_FILE_CANDIDATE" ]]; then
+    echo "[gpyou] INFO: Loading environment overrides from $DEV_ENV_FILE_CANDIDATE"
+    set -a
+    # shellcheck disable=SC1090
+    source "$DEV_ENV_FILE_CANDIDATE"
+    set +a
+  else
+    echo "[gpyou] WARN: DEV_ENV_FILE points to $DEV_ENV_FILE_CANDIDATE but the file was not found; continuing with defaults." >&2
+  fi
+fi
+
 # Determine host port overrides
 PYTHON_BIN="python3"
 if ! command -v "$PYTHON_BIN" >/dev/null 2>&1; then
@@ -122,6 +146,9 @@ if [[ -z "${VLLM_MODEL_PATH:-}" ]]; then
 fi
 export VLLM_MODEL_PATH
 
+CPU_LLM_MODEL_FILENAME="${CPU_LLM_MODEL_FILENAME:-tinyllama-1.1b-chat-v1.0.Q4_K_M.gguf}"
+CPU_LLM_MODEL_URL="${CPU_LLM_MODEL_URL:-https://huggingface.co/TheBloke/TinyLlama-1.1B-Chat-v1.0-GGUF/resolve/main/tinyllama-1.1b-chat-v1.0.Q4_K_M.gguf?download=1}"
+
 # Parse flags
 START_AGENT="${START_AGENT:-0}"
 AGENT_PORT="${AGENT_PORT:-8001}"
@@ -140,6 +167,147 @@ elif command -v docker-compose >/dev/null 2>&1; then
 else
   echo "[gpyou] ERROR: Docker Compose is not installed. Install docker-compose-plugin or docker-compose." >&2
   exit 1
+fi
+
+gpu_available=0
+if command -v nvidia-smi >/dev/null 2>&1 && nvidia-smi >/dev/null 2>&1; then
+  gpu_available=1
+fi
+
+if [[ "${FORCE_CPU_LLM:-0}" == "1" ]]; then
+  gpu_available=0
+fi
+
+if [[ "${FORCE_GPU_LLM:-0}" == "1" ]]; then
+  gpu_available=1
+fi
+
+compose_files=()
+if [[ -n "${COMPOSE_FILE:-}" ]]; then
+  IFS=':' read -r -a compose_files <<<"$COMPOSE_FILE"
+fi
+
+ensure_base_compose() {
+  if [[ ${#compose_files[@]} -eq 0 ]]; then
+    compose_files+=("docker-compose.yml")
+    return
+  fi
+  for cf in "${compose_files[@]}"; do
+    if [[ "$cf" == "docker-compose.yml" ]]; then
+      return
+    fi
+  done
+  compose_files=("docker-compose.yml" "${compose_files[@]}")
+}
+
+ensure_cpu_model() {
+  local dest_dir="$1"
+  local filename="$2"
+  local url="$3"
+  mkdir -p "$dest_dir"
+  local dest_file="$dest_dir/$filename"
+  if [[ -f "$dest_file" ]]; then
+    return
+  fi
+  if ! command -v curl >/dev/null 2>&1; then
+    echo "[gpyou] ERROR: curl is required to download CPU fallback model ($filename)." >&2
+    exit 1
+  fi
+  echo "[gpyou] INFO: Downloading $filename for CPU fallback (~0.5GB)."
+  local tmp_file="$dest_file.part"
+  if ! curl -L --fail --show-error --progress-bar "$url" -o "$tmp_file"; then
+    echo "[gpyou] ERROR: failed to download $filename from $url" >&2
+    rm -f "$tmp_file"
+    exit 1
+  fi
+  mv "$tmp_file" "$dest_file"
+}
+
+if [[ "$gpu_available" == "0" ]]; then
+  echo "[gpyou] INFO: No NVIDIA GPU/runtime detected; enabling llama.cpp CPU fallback."
+  if [[ -n "${COMPOSE_FILE:-}" ]]; then
+    echo "[gpyou] INFO: Ignoring user-provided COMPOSE_FILE in favor of docker-compose.cpu.yml for CPU fallback." >&2
+  fi
+  compose_files=("docker-compose.cpu.yml")
+
+  auto_llm_dir=0
+  if [[ -z "${LOCAL_LLM_DIR:-}" ]]; then
+    LOCAL_LLM_DIR="$root/models/gguf"
+    auto_llm_dir=1
+  elif [[ "${LOCAL_LLM_DIR}" != /* ]]; then
+    LOCAL_LLM_DIR="$root/${LOCAL_LLM_DIR##./}"
+  fi
+
+  if [[ ! -d "$LOCAL_LLM_DIR" ]]; then
+    if [[ "$auto_llm_dir" == "1" ]]; then
+      mkdir -p "$LOCAL_LLM_DIR"
+    else
+      echo "[gpyou] ERROR: LOCAL_LLM_DIR=$LOCAL_LLM_DIR does not exist. Update your env overrides or create the directory." >&2
+      exit 1
+    fi
+  fi
+
+  if [[ -n "${LLAMA_MODEL_PATH:-}" && "${LLAMA_MODEL_PATH}" != /models/* ]]; then
+    echo "[gpyou] ERROR: LLAMA_MODEL_PATH must start with /models/ (current: ${LLAMA_MODEL_PATH})." >&2
+    exit 1
+  fi
+
+  resolved_model_filename=""
+  if [[ -n "${LLAMA_MODEL_PATH:-}" ]]; then
+    resolved_model_filename="${LLAMA_MODEL_PATH#/models/}"
+  elif [[ -n "${CPU_LLM_MODEL_FILENAME:-}" ]]; then
+    resolved_model_filename="$CPU_LLM_MODEL_FILENAME"
+  else
+    resolved_model_filename="tinyllama-1.1b-chat-v1.0.Q4_K_M.gguf"
+  fi
+
+  host_model_path="$LOCAL_LLM_DIR/$resolved_model_filename"
+  if [[ -f "$host_model_path" ]]; then
+    echo "[gpyou] INFO: Found local GGUF model at $host_model_path"
+  else
+    if [[ -n "${LLAMA_MODEL_PATH:-}" ]]; then
+      echo "[gpyou] ERROR: Expected GGUF model at $host_model_path but it was not found." >&2
+      echo "        Check LOCAL_LLM_DIR ($LOCAL_LLM_DIR) and LLAMA_MODEL_PATH (${LLAMA_MODEL_PATH})." >&2
+      exit 1
+    fi
+    if [[ -z "${CPU_LLM_MODEL_URL:-}" ]]; then
+      echo "[gpyou] ERROR: CPU_LLM_MODEL_URL is not set and no local model was found." >&2
+      exit 1
+    fi
+    CPU_LLM_MODEL_FILENAME="$resolved_model_filename"
+    ensure_cpu_model "$LOCAL_LLM_DIR" "$CPU_LLM_MODEL_FILENAME" "$CPU_LLM_MODEL_URL"
+    host_model_path="$LOCAL_LLM_DIR/$CPU_LLM_MODEL_FILENAME"
+    echo "[gpyou] INFO: llama.cpp fallback model available at $host_model_path"
+  fi
+
+  CPU_LLM_MODEL_FILENAME="$resolved_model_filename"
+  if [[ -z "${LLAMA_MODEL_PATH:-}" ]]; then
+    LLAMA_MODEL_PATH="/models/$CPU_LLM_MODEL_FILENAME"
+  fi
+  if [[ -z "${LLAMA_CONTEXT_LENGTH:-}" ]]; then
+    LLAMA_CONTEXT_LENGTH=4096
+  fi
+  if [[ -z "${LLAMA_PARALLEL_REQUESTS:-}" ]]; then
+    LLAMA_PARALLEL_REQUESTS=1
+  fi
+  if [[ -z "${LLAMA_MODEL_ALIAS:-}" ]]; then
+    trimmed_name="${CPU_LLM_MODEL_FILENAME%.gguf}"
+    LLAMA_MODEL_ALIAS="cpu-${trimmed_name:-model}"
+  fi
+  # Make sure gateway prints a meaningful model id in the ready banner.
+  if [[ -z "${VLLM_MODEL_PATH:-}" || "$VLLM_MODEL_PATH" == "$DEFAULT_VLLM_MODEL" || "$VLLM_MODEL_PATH" == "$FALLBACK_VLLM_MODEL" ]]; then
+    VLLM_MODEL_PATH="cpu::$CPU_LLM_MODEL_FILENAME"
+  fi
+  export LOCAL_LLM_DIR LLAMA_MODEL_PATH LLAMA_CONTEXT_LENGTH LLAMA_PARALLEL_REQUESTS LLAMA_MODEL_ALIAS VLLM_MODEL_PATH CPU_LLM_MODEL_FILENAME
+else
+  echo "[gpyou] INFO: NVIDIA GPU/runtime detected; using vLLM CUDA path."
+  ensure_base_compose
+fi
+
+export COMPOSE_FILE="$(IFS=:; printf '%s' "${compose_files[*]}")"
+
+if [[ "$gpu_available" == "0" ]]; then
+  echo "[gpyou] INFO: COMPOSE_FILE=$COMPOSE_FILE"
 fi
 
 run_seed() {

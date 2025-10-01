@@ -2,6 +2,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
+import { DEV_API_KEY, DEV_PROVIDER_KEY } from "@/lib/env";
 
 type ApiKeyMeta = { id: string; prefix: string; created_at: string; last_used_at?: string | null };
 type CreatedKey = { id: string; prefix: string; secret: string };
@@ -17,7 +18,7 @@ export default function AdminHome() {
   const [apiKey, setApiKey] = useState<string>("");
   const [providerKey, setProviderKey] = useState<string>("");
   const [region, setRegion] = useState<string>("");
-  const devOverrideKey = process.env.NEXT_PUBLIC_DEV_API_KEY || "";
+  const devOverrideKey = DEV_API_KEY || "";
   const isDevEnv = process.env.NODE_ENV !== "production";
 
   const headers = useMemo(() => {
@@ -43,8 +44,8 @@ export default function AdminHome() {
   useEffect(() => {
     setGateway(getLS("admin.gateway", process.env.NEXT_PUBLIC_API_BASE ?? "http://127.0.0.1:8787"));
     setRelay(getLS("admin.relay", process.env.NEXT_PUBLIC_SCHEDULER_BASE ?? "http://127.0.0.1:9090"));
-    setApiKey(getLS("admin.apiKey", ""));
-    setProviderKey(getLS("admin.providerKey", ""));
+    setApiKey(getLS("admin.apiKey", DEV_API_KEY));
+    setProviderKey(getLS("admin.providerKey", DEV_PROVIDER_KEY));
     setRegion(getLS("admin.region", ""));
   }, []);
 

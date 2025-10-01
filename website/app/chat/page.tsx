@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { GATEWAY_BASE } from "@/lib/env";
+import { GATEWAY_BASE, DEV_API_KEY } from "@/lib/env";
 import { fetchJson } from "@/lib/http";
 
 type Folder = { id: string; name: string };
@@ -39,7 +39,7 @@ export default function ChatPage() {
     try {
       const raw = typeof window !== "undefined" ? localStorage.getItem("admin.apiKey") : null;
       const parsed = raw ? JSON.parse(raw) : "";
-      const fromEnv = process.env.NEXT_PUBLIC_DEV_API_KEY || "";
+      const fromEnv = DEV_API_KEY || "";
       setApiKey((parsed || fromEnv || "").toString());
     } catch {}
   }, []);

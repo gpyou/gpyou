@@ -1,3 +1,6 @@
-# env file
+# env files
 .env
 .env.simnet
+
+# local model assets downloaded for CPU fallback
+models/

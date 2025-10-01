@@ -1,7 +1,7 @@
 "use client";
 
 import { Suspense, useEffect, useMemo, useRef, useState } from "react";
-import { GATEWAY_BASE } from "@/lib/env";
+import { GATEWAY_BASE, DEV_API_KEY } from "@/lib/env";
 
 type TabKey = "node" | "python" | "curl";
 
@@ -92,7 +92,7 @@ export default function PlaygroundPage() {
     try {
       const fromLS = typeof window !== "undefined" ? localStorage.getItem("admin.apiKey") : null;
       const parsed = fromLS ? JSON.parse(fromLS) : "";
-      const fromEnv = process.env.NEXT_PUBLIC_DEV_API_KEY || "";
+      const fromEnv = DEV_API_KEY || "";
       const key = (parsed || fromEnv || "").toString();
       setApiKey(key);
     } catch {}
