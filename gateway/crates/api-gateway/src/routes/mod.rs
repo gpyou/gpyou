@@ -13,6 +13,7 @@ pub mod admin_epochs;
 pub mod auth;
 pub mod billing;
 pub mod chat;
+pub mod chat_ui;
 pub mod embeddings;
 pub mod health;
 pub mod llm;
@@ -99,6 +100,13 @@ pub fn routes() -> Router<AppState> {
         .route("/v1/llm/jobs", get(chat::llm_jobs_list))
         .route("/v1/pricing", get(pricing::public_pricing))
         .route("/v1/pricing/models", get(pricing::public_pricing_models))
+        // Chat UI storage (threads, messages, folders, search)
+        .route("/v1/chat/folders", get(chat_ui::folders_list).post(chat_ui::folder_create))
+        .route("/v1/chat/folders/{id}", post(chat_ui::folder_update).delete(chat_ui::folder_delete))
+        .route("/v1/chat/threads", get(chat_ui::threads_list).post(chat_ui::thread_create))
+        .route("/v1/chat/threads/{id}", post(chat_ui::thread_update))
+        .route("/v1/chat/threads/{id}/messages", get(chat_ui::messages_list).post(chat_ui::message_create))
+        .route("/v1/chat/search", post(chat_ui::search))
         // Public job status (alias non-llm prefix, minimal view)
         .route("/v1/jobs/{id}", get(llm::job_status_public))
         .route("/v1/jobs/{id}", delete(llm::job_cancel))

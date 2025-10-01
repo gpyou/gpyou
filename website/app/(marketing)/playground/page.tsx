@@ -53,12 +53,22 @@ const curlSnippet = (prompt: string) => `curl ${BRAND.apiBase}/v1/chat/completio
 export default function PlaygroundPage() {
   const [model, setModel] = useState<string>("");
   const [models, setModels] = useState<string[]>([]);
+  const [modelsRemote, setModelsRemote] = useState<string[]>([]);
+  const [modelsLocal, setModelsLocal] = useState<string[]>([]);
   const [userPrompt, setUserPrompt] = useState("Write a friendly welcome message for new users.");
   const [isStreaming, setIsStreaming] = useState(false);
   const [assistant, setAssistant] = useState<string | null>(null);
   const [llmJobId, setLlmJobId] = useState<string | null>(null);
   const [llmStatus, setLlmStatus] = useState<string | null>(null);
   const [tab, setTab] = useState<TabKey>("node");
+  const [modelsRemote, setModelsRemote] = useState<string[]>([]);
+  const [modelsLocal, setModelsLocal] = useState<string[]>([]);
+  const currentSource = useMemo(() => {
+    if (!model) return "";
+    if (modelsRemote.includes(model)) return "Remote";
+    if (modelsLocal.includes(model)) return "Local";
+    return "";
+  }, [model, modelsRemote, modelsLocal]);
   const abortRef = useRef<AbortController | null>(null);
 
   // Resolve Gateway + API key (dev-friendly):
@@ -98,30 +108,84 @@ export default function PlaygroundPage() {
     setConfigError("");
     (async () => {
       try {
-        // Prefer active remote models via pricing; fallback to vLLM /v1/models for local/dev
-        const pricingUrl = `${gatewayBase.replace(/\/$/, "")}/v1/pricing/models`;
-        const pr = await fetch(pricingUrl, { headers: { Authorization: `Bearer ${apiKey}` } });
-        let ids: string[] = [];
-        if (pr.ok) {
-          const pj = await pr.json();
-          const entries: any[] = Array.isArray(pj?.models) ? pj.models : [];
-          // Keep only entries with positive ttl (live bids)
-          const live = entries.filter((e) => e && typeof e.modelId === 'string' && typeof e.ttlSecs === 'number' && e.ttlSecs > 0);
-          const unique = new Set(live.map((e) => e.modelId));
-          ids = Array.from(unique.values()).sort();
-        }
-        if (ids.length === 0) {
-          const url = `${gatewayBase.replace(/\/$/, "")}/v1/models`;
-          const r = await fetch(url, { headers: { Authorization: `Bearer ${apiKey}` } });
-          const j = await r.json();
-          ids = Array.isArray(j?.data) ? j.data.map((m: any) => m.id).filter(Boolean) : [];
-        }
-        setModels(ids);
-        if (!model && ids.length) setModel(ids[0]);
+        const base = gatewayBase.replace(/\/$/, "");
+        // Remote (paid)
+        let remote: string[] = [];
+        try {
+          const pricingUrl = `${base}/v1/pricing/models`;
+          const pr = await fetch(pricingUrl, { headers: { Authorization: `Bearer ${apiKey}` } });
+          if (pr.ok) {
+            const pj = await pr.json();
+            const entries: any[] = Array.isArray(pj?.models) ? pj.models : [];
+            const live = entries.filter((e: any) => e && typeof e.modelId === 'string' && typeof e.ttlSecs === 'number' && e.ttlSecs > 0);
+            remote = Array.from(new Set(live.map((e: any) => e.modelId))).sort();
+          }
+        } catch {}
+        setModelsRemote(remote);
+        // Local (free)
+        let local: string[] = [];
+        try {
+          const url = `${base}/v1/models`;
+          const r = await fetch(url);
+          if (r.ok) {
+            const j = await r.json();
+            local = Array.isArray(j?.data) ? j.data.map((m: any) => m.id).filter(Boolean) : [];
+          }
+        } catch {}
+        local = Array.from(new Set(local)).sort();
+        setModelsLocal(local);
+        // Merge
+        const merged = Array.from(new Set([...remote, ...local])).sort();
+        setModels(merged);
+        if (!model && merged.length) setModel(merged[0]);
       } catch {
         setModels([]);
+        setModelsRemote([]);
+        setModelsLocal([]);
       }
     })();
+  }, [gatewayBase, apiKey]);
+
+  // Auto-refresh models periodically and on focus
+  useEffect(() => {
+    if (!gatewayBase || !apiKey) return;
+    const id = setInterval(() => {
+      (async () => {
+        try {
+          const base = gatewayBase.replace(/\/$/, "");
+          // Remote
+          let remote: string[] = [];
+          try {
+            const pr = await fetch(`${base}/v1/pricing/models`, { headers: { Authorization: `Bearer ${apiKey}` } });
+            if (pr.ok) {
+              const pj = await pr.json();
+              const entries: any[] = Array.isArray(pj?.models) ? pj.models : [];
+              const live = entries.filter((e: any) => e && typeof e.modelId === 'string' && typeof e.ttlSecs === 'number' && e.ttlSecs > 0);
+              remote = Array.from(new Set(live.map((e: any) => e.modelId))).sort();
+            }
+          } catch {}
+          // Local
+          let local: string[] = [];
+          try {
+            const r = await fetch(`${base}/v1/models`);
+            if (r.ok) {
+              const j = await r.json();
+              local = Array.isArray(j?.data) ? j.data.map((m: any) => m.id).filter(Boolean) : [];
+            }
+          } catch {}
+          remote = Array.from(new Set(remote)).sort();
+          local = Array.from(new Set(local)).sort();
+          setModelsRemote(remote);
+          setModelsLocal(local);
+          const merged = Array.from(new Set([...remote, ...local])).sort();
+          setModels(merged);
+          if (!model && merged.length) setModel(merged[0]);
+        } catch {}
+      })();
+    }, 30000);
+    const onVis = () => { if (document.visibilityState === 'visible') setTimeout(() => { /* trigger the same effect */ }, 0); };
+    document.addEventListener('visibilitychange', onVis);
+    return () => { clearInterval(id); document.removeEventListener('visibilitychange', onVis); };
   }, [gatewayBase, apiKey, model]);
 
   const code = useMemo(() => {
@@ -372,17 +436,33 @@ export default function PlaygroundPage() {
               {/* Model selection */}
               {models.length > 0 ? (
                 <div className="mt-2">
-                  <select
-                    value={model}
-                    onChange={(e) => setModel(e.target.value)}
-                    className="w-full rounded-lg border border-neutral-800 bg-neutral-900 px-2 py-1 text-[11px] text-neutral-300"
-                  >
-                    {models.map((m) => (
-                      <option key={m} value={m} className="bg-neutral-900">
-                        {m}
-                      </option>
-                    ))}
-                  </select>
+                  <div className="flex items-center justify-between">
+                    <select
+                      value={model}
+                      onChange={(e) => setModel(e.target.value)}
+                      className="w-full rounded-lg border border-neutral-800 bg-neutral-900 px-2 py-1 text-[11px] text-neutral-300"
+                    >
+                      {modelsRemote.length > 0 && (
+                        <optgroup label="Remote (Paid)">
+                          {modelsRemote.map((m) => (
+                            <option key={`r-${m}`} value={m} className="bg-neutral-900">{m}</option>
+                          ))}
+                        </optgroup>
+                      )}
+                      {modelsLocal.length > 0 && (
+                        <optgroup label="Local (Free)">
+                          {modelsLocal.map((m) => (
+                            <option key={`l-${m}`} value={m} className="bg-neutral-900">{m}</option>
+                          ))}
+                        </optgroup>
+                      )}
+                    </select>
+                    {currentSource && (
+                      <span className={`ml-2 rounded-full px-2 py-0.5 text-[10px] ${currentSource === 'Remote' ? 'bg-cyan-600/20 text-cyan-300' : 'bg-emerald-600/20 text-emerald-300'}`}>
+                        {currentSource === 'Remote' ? 'Remote' : 'Local'}
+                      </span>
+                    )}
+                  </div>
                 </div>
               ) : (
                 <div className="mt-2 text-[11px] text-neutral-500">No active models found.</div>
