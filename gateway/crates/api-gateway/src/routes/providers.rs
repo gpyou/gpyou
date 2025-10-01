@@ -384,6 +384,21 @@ pub async fn models_install(
     // Compute directory size
     let bytes = dir_size(&canon_target).await.unwrap_or(0);
 
+    // Write install metadata file for discovery
+    let meta_path = canon_target.join(".gpy-model.json");
+    let meta_json = serde_json::json!({
+        "repo_id": req.repo_id,
+        "task": req.task,
+        "revision": req.revision,
+        "format": req.format,
+        "target_dir": canon_target.to_string_lossy(),
+        "bytes": bytes,
+        "installed_at": chrono::Utc::now().to_rfc3339(),
+    });
+    if let Err(e) = tokio::fs::write(&meta_path, serde_json::to_vec_pretty(&meta_json).unwrap_or_default()).await {
+        tracing::warn!(error=?e, path=?meta_path, "failed to write model metadata file");
+    }
+
     // TODO: For task=embed, orchestrate local embeddings server (vLLM/TEI) and advertise in heartbeat
 
     Ok(Json(ModelInstallResp { ok: true, repo_id: req.repo_id, target_dir: canon_target.to_string_lossy().to_string(), bytes }))
@@ -403,6 +418,76 @@ async fn dir_size(path: &FsPath) -> Option<u64> {
         }
     }
     Some(total)
+}
+
+// ===== List installed models under LOCAL_LLM_DIR
+#[derive(Serialize)]
+pub struct InstalledModelMeta {
+    pub repo_id: Option<String>,
+    pub task: Option<String>,
+    pub revision: Option<String>,
+    pub format: Option<String>,
+    pub installed_at: Option<String>,
+}
+
+#[derive(Serialize)]
+pub struct InstalledModelItem {
+    pub name: String,
+    pub path: String,
+    pub bytes: u64,
+    pub meta: Option<InstalledModelMeta>,
+}
+
+pub async fn models_list(
+    State(state): State<AppState>,
+    ProviderAuth(p): ProviderAuth,
+)
+-> Result<Json<Vec<InstalledModelItem>>, ApiError> {
+    // Load provider base dir
+    let row = sqlx::query("SELECT local_llm_dir FROM providers WHERE id=$1")
+        .bind(p.provider_id)
+        .fetch_one(&state.db)
+        .await
+        .map_err(|e| ApiError::Anyhow(e.into()))?;
+    let base_dir: Option<String> = row.try_get("local_llm_dir").ok();
+    let base_dir = base_dir.ok_or_else(|| ApiError::BadRequest("LOCAL_LLM_DIR not set; configure provider settings".into()))?;
+
+    let base = FsPath::new(&base_dir);
+    let mut items: Vec<InstalledModelItem> = Vec::new();
+    let mut rd = match tokio::fs::read_dir(base).await { Ok(r) => r, Err(e) => return Err(ApiError::Anyhow(e.into())) };
+    while let Ok(Some(ent)) = rd.next_entry().await {
+        let pth = ent.path();
+        let Ok(ft) = ent.file_type().await else { continue };
+        if !ft.is_dir() { continue; }
+        // Best-effort metadata
+        let meta_file = pth.join(".gpy-model.json");
+        let meta: Option<InstalledModelMeta> = match tokio::fs::read(&meta_file).await {
+            Ok(buf) => {
+                match serde_json::from_slice::<serde_json::Value>(&buf) {
+                    Ok(v) => Some(InstalledModelMeta {
+                        repo_id: v.get("repo_id").and_then(|x| x.as_str()).map(|s| s.to_string()),
+                        task: v.get("task").and_then(|x| x.as_str()).map(|s| s.to_string()),
+                        revision: v.get("revision").and_then(|x| x.as_str()).map(|s| s.to_string()),
+                        format: v.get("format").and_then(|x| x.as_str()).map(|s| s.to_string()),
+                        installed_at: v.get("installed_at").and_then(|x| x.as_str()).map(|s| s.to_string()),
+                    }),
+                    Err(_) => None,
+                }
+            }
+            Err(_) => None,
+        };
+        let bytes = dir_size(&pth).await.unwrap_or(0);
+        let name = pth.file_name().and_then(|s| s.to_str()).unwrap_or("").to_string();
+        items.push(InstalledModelItem {
+            name,
+            path: pth.to_string_lossy().to_string(),
+            bytes,
+            meta,
+        });
+    }
+    // Sort by name for stable output
+    items.sort_by(|a,b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    Ok(Json(items))
 }
 
 /// Optional progress pings (store last_progress & keepalive)

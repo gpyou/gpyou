@@ -12,6 +12,21 @@ type ModelInstallResp = { ok: boolean; repo_id: string; target_dir: string; byte
 type ModelTask = "generate" | "embed";
 type ModelFormat = "hf" | "gguf";
 
+type InstalledModelMeta = {
+  repo_id?: string | null;
+  task?: string | null;
+  revision?: string | null;
+  format?: string | null;
+  installed_at?: string | null;
+};
+
+type InstalledModelItem = {
+  name: string;
+  path: string;
+  bytes: number;
+  meta?: InstalledModelMeta | null;
+};
+
 const LS_GATEWAY = "provider.models.gateway";
 const LS_PROVIDER_KEY = "provider.models.providerKey";
 
@@ -42,7 +57,12 @@ function normalizeBase(url: string): string {
 
 export default function ProviderModelsPage() {
   const [gateway, setGateway] = useState<string>(() => readStorage(LS_GATEWAY) || GATEWAY_BASE);
-  const [providerKey, setProviderKey] = useState<string>(() => readStorage(LS_PROVIDER_KEY) || (process.env.NEXT_PUBLIC_PROVIDER_KEY ?? ""));
+  const [providerKey, setProviderKey] = useState<string>(
+    () => readStorage(LS_PROVIDER_KEY)
+      || (process.env.NEXT_PUBLIC_PROVIDER_KEY as string | undefined)
+      || (process.env.NEXT_PUBLIC_DEV_PROVIDER_KEY as string | undefined)
+      || "",
+  );
 
   const [settings, setSettings] = useState<ProviderSettings>({ local_llm_dir: null });
   const [dirInput, setDirInput] = useState("");
@@ -55,6 +75,12 @@ export default function ProviderModelsPage() {
   const [storageError, setStorageError] = useState<string | null>(null);
 
   const [actionError, setActionError] = useState<string | null>(null);
+
+  // Installed models
+  const [models, setModels] = useState<InstalledModelItem[] | null>(null);
+  const [modelsLoading, setModelsLoading] = useState(false);
+  const [modelsError, setModelsError] = useState<string | null>(null);
+  const [selected, setSelected] = useState<InstalledModelItem | null>(null);
 
   // Install form
   const [repoId, setRepoId] = useState("Qwen/Qwen3-Embedding-0.6B");
@@ -134,10 +160,36 @@ export default function ProviderModelsPage() {
       setStorage(null);
       setStorageError(null);
       setStorageLoading(false);
+      setModels(null);
+      setModelsError(null);
+      setModelsLoading(false);
       return;
     }
     loadStorage(settings.local_llm_dir);
   }, [settings.local_llm_dir, loadStorage]);
+
+  const loadModels = useCallback(async () => {
+    if (!hasProviderKey) return;
+    setModelsLoading(true);
+    setModelsError(null);
+    const res = await fetchJson<InstalledModelItem[]>(`/v1/providers/models`, {
+      base: normalizedGateway,
+      headers: withProviderAuth({}, providerKey),
+    });
+    if (res.ok && res.data) {
+      setModels(res.data);
+    } else {
+      setModels(null);
+      const err = res.error?.message || res.rawText || `HTTP ${res.status}`;
+      setModelsError(err);
+    }
+    setModelsLoading(false);
+  }, [normalizedGateway, providerKey, hasProviderKey]);
+
+  useEffect(() => {
+    if (!settings.local_llm_dir) return;
+    loadModels();
+  }, [settings.local_llm_dir, loadModels]);
 
   const curated = useMemo(() => ([
     { id: "Qwen/Qwen2.5-7B-Instruct", task: "generate" as ModelTask },
@@ -209,6 +261,7 @@ export default function ProviderModelsPage() {
     if (res.ok && res.data) {
       setInstallOut(res.data);
       await loadStorage(baseDir);
+      await loadModels();
     } else {
       const err = res.error?.message || res.rawText || `HTTP ${res.status}`;
       setActionError(err);
@@ -367,6 +420,75 @@ export default function ProviderModelsPage() {
               <div className="mt-3 rounded-lg border border-rose-900 bg-rose-950/30 p-3 text-sm text-rose-200">{actionError}</div>
             )}
             <div className="mt-2 text-xs text-neutral-500">Requires huggingface-cli in your node environment. Export HUGGINGFACE_HUB_TOKEN if the repo needs authentication.</div>
+          </div>
+
+          {/* Installed models list */}
+          <div className="mt-6 rounded-2xl border border-neutral-800 bg-neutral-900/40 p-5">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-base font-semibold text-neutral-200">Installed models</h2>
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={loadModels}
+                  disabled={!hasProviderKey || modelsLoading}
+                  className="rounded-lg border border-neutral-700 bg-neutral-100/5 px-3 py-2 text-xs text-neutral-200 transition hover:border-neutral-500 hover:bg-neutral-100/10 disabled:cursor-not-allowed disabled:opacity-60"
+                >
+                  Refresh
+                </button>
+              </div>
+            </div>
+            {!settings.local_llm_dir && (
+              <div className="mt-2 text-xs text-neutral-500">Set and save a default model folder to view installed models.</div>
+            )}
+            {modelsLoading && <div className="mt-3 text-sm text-neutral-400">Loading installed models…</div>}
+            {modelsError && <div className="mt-3 rounded-md border border-rose-900 bg-rose-950/30 px-3 py-2 text-sm text-rose-200">{modelsError}</div>}
+            {models && models.length === 0 && (
+              <div className="mt-3 text-sm text-neutral-400">No models found in the folder.</div>
+            )}
+            {models && models.length > 0 && (
+              <div className="mt-3 grid gap-2 md:grid-cols-2">
+                <div className="divide-y divide-neutral-800 rounded-lg border border-neutral-800">
+                  {models.map((m) => (
+                    <button
+                      key={m.path}
+                      onClick={() => setSelected(m)}
+                      className={`flex w-full items-center justify-between gap-3 px-3 py-2 text-left hover:bg-neutral-900 ${selected?.path === m.path ? "bg-neutral-900" : ""}`}
+                    >
+                      <div>
+                        <div className="text-sm font-medium text-neutral-100">{m.name}</div>
+                        <div className="text-xs text-neutral-500">{(m.bytes / 1e9).toFixed(2)} GB</div>
+                      </div>
+                      <div className="text-xs text-neutral-400">Details</div>
+                    </button>
+                  ))}
+                </div>
+                <div className="rounded-lg border border-neutral-800 bg-neutral-950 p-3">
+                  {!selected && <div className="text-sm text-neutral-400">Select a model to view details.</div>}
+                  {selected && (
+                    <div className="space-y-2">
+                      <div className="text-sm font-semibold text-neutral-100">{selected.name}</div>
+                      <div className="text-xs text-neutral-400">{selected.path}</div>
+                      <div className="text-xs text-neutral-500">Size: {(selected.bytes / 1e9).toFixed(2)} GB</div>
+                      {selected.meta && (
+                        <div className="mt-2 space-y-1 text-sm text-neutral-300">
+                          {selected.meta.repo_id && (
+                            <div>
+                              Repo: <a className="underline text-cyan-300 hover:text-cyan-200" href={`https://huggingface.co/${selected.meta.repo_id}`} target="_blank" rel="noreferrer">{selected.meta.repo_id}</a>
+                            </div>
+                          )}
+                          {selected.meta.task && <div>Task: <span className="text-neutral-200">{selected.meta.task}</span></div>}
+                          {selected.meta.format && <div>Format: <span className="text-neutral-200">{selected.meta.format}</span></div>}
+                          {selected.meta.revision && <div>Revision: <span className="text-neutral-200">{selected.meta.revision}</span></div>}
+                          {selected.meta.installed_at && <div>Installed: <span className="text-neutral-200">{new Date(selected.meta.installed_at).toLocaleString()}</span></div>}
+                        </div>
+                      )}
+                      {!selected.meta && (
+                        <div className="mt-2 text-sm text-neutral-400">No metadata found for this model.</div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
           </div>
 
           {/* TEI note */}
