@@ -81,6 +81,8 @@ export default function ProviderModelsPage() {
   const [modelsLoading, setModelsLoading] = useState(false);
   const [modelsError, setModelsError] = useState<string | null>(null);
   const [selected, setSelected] = useState<InstalledModelItem | null>(null);
+  const [launching, setLaunching] = useState(false);
+  const [launchMsg, setLaunchMsg] = useState<string | null>(null);
 
   // Install form
   const [repoId, setRepoId] = useState("Qwen/Qwen3-Embedding-0.6B");
@@ -434,6 +436,35 @@ export default function ProviderModelsPage() {
                 >
                   Refresh
                 </button>
+                <button
+                  onClick={async () => {
+                    setLaunchMsg(null);
+                    if (!selected) { setLaunchMsg("Select a model first."); return; }
+                    if (!hasProviderKey) { setLaunchMsg("Enter a provider key first."); return; }
+                    setLaunching(true);
+                    const res = await fetchJson<{ ok: boolean; applied: boolean; command: string; base_url: string }>("/v1/providers/vllm/launch", {
+                      base: normalizedGateway,
+                      method: "POST",
+                      headers: withProviderAuth({}, providerKey),
+                      body: { model_path: selected.path },
+                    });
+                    if (res.ok && res.data) {
+                      if (res.data.applied) {
+                        setLaunchMsg(`vLLM relaunched with ${selected.name}. Base: ${res.data.base_url}`);
+                      } else {
+                        setLaunchMsg(`Run locally: ${res.data.command}`);
+                      }
+                    } else {
+                      const err = res.error?.message || res.rawText || `HTTP ${res.status}`;
+                      setLaunchMsg(err);
+                    }
+                    setLaunching(false);
+                  }}
+                  disabled={!hasProviderKey || modelsLoading || !selected || launching}
+                  className="rounded-lg border border-neutral-700 bg-neutral-100/5 px-3 py-2 text-xs text-neutral-200 transition hover:border-neutral-500 hover:bg-neutral-100/10 disabled:cursor-not-allowed disabled:opacity-60"
+                >
+                  {launching ? "Launching…" : "Launch in vLLM"}
+                </button>
               </div>
             </div>
             {!settings.local_llm_dir && (
@@ -483,6 +514,9 @@ export default function ProviderModelsPage() {
                       )}
                       {!selected.meta && (
                         <div className="mt-2 text-sm text-neutral-400">No metadata found for this model.</div>
+                      )}
+                      {launchMsg && (
+                        <div className="mt-2 rounded-md border border-neutral-800 bg-neutral-900 px-3 py-2 text-xs text-neutral-300 break-all">{launchMsg}</div>
                       )}
                     </div>
                   )}

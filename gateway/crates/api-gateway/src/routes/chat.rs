@@ -7,6 +7,7 @@ use std::sync::{
 use std::time::{Duration, Instant};
 
 use axum::{extract::State, http::HeaderMap, response::Response, Json};
+use axum::extract::Query;
 use bytes::Bytes;
 use futures::StreamExt;
 use sqlx::Row;
@@ -29,6 +30,52 @@ use crate::{
     tokenization::{count_output_tokens, count_prompt_tokens},
     types::openai::ChatCompletionRequest,
 };
+
+#[derive(serde::Deserialize)]
+pub struct ListJobsQuery { pub limit: Option<i64> }
+
+#[derive(serde::Serialize)]
+pub struct LlmJobItem {
+    pub id: Uuid,
+    pub model: String,
+    pub status: String,
+    pub created_at: chrono::DateTime<chrono::Utc>,
+    pub completed_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub spec: serde_json::Value,
+}
+
+/// GET /v1/llm/jobs — recent jobs for the caller's project (for basic chat history)
+pub async fn llm_jobs_list(
+    State(state): State<AppState>,
+    ApiAuth(principal): ApiAuth,
+    Query(q): Query<ListJobsQuery>,
+) -> Result<Json<Vec<LlmJobItem>>, crate::errors::ApiError> {
+    let limit = q.limit.unwrap_or(50).clamp(1, 200);
+    let rows = sqlx::query(
+        r#"SELECT id, model, status::text, created_at, completed_at, spec
+            FROM llm_jobs
+            WHERE project_id=$1
+            ORDER BY created_at DESC
+            LIMIT $2"#,
+    )
+    .bind(principal.project_id)
+    .bind(limit)
+    .fetch_all(&state.db)
+    .await
+    .map_err(|e| crate::errors::ApiError::Anyhow(e.into()))?;
+    let items = rows
+        .into_iter()
+        .map(|r| LlmJobItem {
+            id: r.get("id"),
+            model: r.get("model"),
+            status: r.get("status"),
+            created_at: r.get("created_at"),
+            completed_at: r.try_get("completed_at").ok(),
+            spec: r.get("spec"),
+        })
+        .collect();
+    Ok(Json(items))
+}
 
 #[instrument(skip_all, fields(model = %payload.model))]
 pub async fn chat_completions(

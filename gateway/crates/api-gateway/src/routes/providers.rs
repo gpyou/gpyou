@@ -490,6 +490,119 @@ pub async fn models_list(
     Ok(Json(items))
 }
 
+// ===== Launch local vLLM with a selected model (DEV only)
+#[derive(Deserialize)]
+pub struct VllmLaunchReq {
+    /// Absolute filesystem path to the installed model directory on the host
+    pub model_path: Option<String>,
+    /// Optional listen base (default http://127.0.0.1:8000/v1)
+    pub base_url: Option<String>,
+}
+
+#[derive(Serialize)]
+pub struct VllmLaunchResp { pub ok: bool, pub applied: bool, pub command: String, pub base_url: String }
+
+/// Best-effort: for local development only, attempt to (re)create the vLLM service using docker compose,
+/// pointing it at the requested model directory. Requires docker to be available on the host where the
+/// Gateway process is running and docker-compose.simnet.yml present. In production builds or when not
+/// allowed, this responds with the command the user should run manually.
+pub async fn vllm_launch(
+    State(state): State<AppState>,
+    ProviderAuth(p): ProviderAuth,
+    Json(req): Json<VllmLaunchReq>,
+) -> Result<Json<VllmLaunchResp>, ApiError> {
+    // Only permit in dev/debug environments
+    let allow_dev = cfg!(debug_assertions)
+        || std::env::var("ENV").map(|v| v != "production").unwrap_or(false);
+    if !allow_dev {
+        return Err(ApiError::BadRequest("vLLM launch is only available in development".into()));
+    }
+
+    // Load provider base dir
+    let row = sqlx::query("SELECT local_llm_dir FROM providers WHERE id=$1")
+        .bind(p.provider_id)
+        .fetch_one(&state.db)
+        .await
+        .map_err(|e| ApiError::Anyhow(e.into()))?;
+    let base_dir: Option<String> = row.try_get("local_llm_dir").ok();
+    let base_dir = base_dir.ok_or_else(|| ApiError::BadRequest("LOCAL_LLM_DIR not set; configure provider settings".into()))?;
+
+    // Resolve requested path
+    let model_path = req
+        .model_path
+        .ok_or_else(|| ApiError::BadRequest("model_path is required".into()))?;
+    let target = FsPath::new(&model_path);
+    if !target.is_absolute() {
+        return Err(ApiError::BadRequest("model_path must be absolute".into()));
+    }
+    let canon_base = std::fs::canonicalize(&base_dir).unwrap_or_else(|_| FsPath::new(&base_dir).to_path_buf());
+    let canon_tgt = std::fs::canonicalize(&model_path).unwrap_or_else(|_| target.to_path_buf());
+    if !canon_tgt.starts_with(&canon_base) {
+        return Err(ApiError::BadRequest("model_path must be under LOCAL_LLM_DIR".into()));
+    }
+    if !canon_tgt.is_dir() {
+        return Err(ApiError::BadRequest("model_path must be a directory".into()));
+    }
+
+    // Compute in-container path (bind mounted as /models in simnet compose)
+    let rel = canon_tgt
+        .strip_prefix(&canon_base)
+        .unwrap_or(&canon_tgt)
+        .to_string_lossy()
+        .trim_start_matches('/')
+        .to_string();
+    let vllm_model_path_in_container = format!("/models/{}", rel);
+
+    // Choose compose file: prefer docker-compose.simnet.yml in CWD, fallback to docker-compose.yml
+    let compose_file = if std::path::Path::new("docker-compose.simnet.yml").exists() {
+        "docker-compose.simnet.yml"
+    } else if std::path::Path::new("docker-compose.yml").exists() {
+        "docker-compose.yml"
+    } else {
+        // Can't run automatically; return the command the user should run
+        let command = format!(
+            "LOCAL_LLM_DIR='{}' VLLM_MODEL_PATH='{}' docker compose -f docker-compose.simnet.yml up -d vllm",
+            canon_base.to_string_lossy(),
+            vllm_model_path_in_container
+        );
+        let base_url = req.base_url.unwrap_or_else(|| "http://127.0.0.1:8000/v1".to_string());
+        return Ok(Json(VllmLaunchResp { ok: true, applied: false, command, base_url }));
+    };
+
+    // Try docker compose plugin first; fallback to docker-compose binary
+    let envs = [
+        ("LOCAL_LLM_DIR", canon_base.to_string_lossy().to_string()),
+        ("VLLM_MODEL_PATH", vllm_model_path_in_container.clone()),
+    ];
+
+    // docker compose -f <file> up -d vllm
+    let mut cmd = TokioCommand::new("docker");
+    cmd.arg("compose").arg("-f").arg(compose_file).arg("up").arg("-d").arg("vllm");
+    cmd.envs(envs.iter().cloned());
+    let mut applied = false;
+    match cmd.output().await {
+        Ok(out) if out.status.success() => {
+            applied = true;
+        }
+        _ => {
+            let mut cmd2 = TokioCommand::new("docker-compose");
+            cmd2.arg("-f").arg(compose_file).arg("up").arg("-d").arg("vllm");
+            cmd2.envs(envs.iter().cloned());
+            let out2 = cmd2.output().await.map_err(|e| ApiError::Anyhow(e.into()))?;
+            applied = out2.status.success();
+        }
+    }
+
+    let base_url = req.base_url.unwrap_or_else(|| "http://127.0.0.1:8000/v1".to_string());
+    let command = format!(
+        "LOCAL_LLM_DIR='{}' VLLM_MODEL_PATH='{}' docker compose -f {} up -d vllm",
+        canon_base.to_string_lossy(),
+        vllm_model_path_in_container,
+        compose_file
+    );
+    Ok(Json(VllmLaunchResp { ok: true, applied, command, base_url }))
+}
+
 /// Optional progress pings (store last_progress & keepalive)
 #[derive(Deserialize)]
 pub struct ProgressPing {

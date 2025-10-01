@@ -98,10 +98,24 @@ export default function PlaygroundPage() {
     setConfigError("");
     (async () => {
       try {
-        const url = `${gatewayBase.replace(/\/$/, "")}/v1/models`;
-        const r = await fetch(url, { headers: { Authorization: `Bearer ${apiKey}` } });
-        const j = await r.json();
-        const ids = Array.isArray(j?.data) ? j.data.map((m: any) => m.id).filter(Boolean) : [];
+        // Prefer active remote models via pricing; fallback to vLLM /v1/models for local/dev
+        const pricingUrl = `${gatewayBase.replace(/\/$/, "")}/v1/pricing/models`;
+        const pr = await fetch(pricingUrl, { headers: { Authorization: `Bearer ${apiKey}` } });
+        let ids: string[] = [];
+        if (pr.ok) {
+          const pj = await pr.json();
+          const entries: any[] = Array.isArray(pj?.models) ? pj.models : [];
+          // Keep only entries with positive ttl (live bids)
+          const live = entries.filter((e) => e && typeof e.modelId === 'string' && typeof e.ttlSecs === 'number' && e.ttlSecs > 0);
+          const unique = new Set(live.map((e) => e.modelId));
+          ids = Array.from(unique.values()).sort();
+        }
+        if (ids.length === 0) {
+          const url = `${gatewayBase.replace(/\/$/, "")}/v1/models`;
+          const r = await fetch(url, { headers: { Authorization: `Bearer ${apiKey}` } });
+          const j = await r.json();
+          ids = Array.isArray(j?.data) ? j.data.map((m: any) => m.id).filter(Boolean) : [];
+        }
         setModels(ids);
         if (!model && ids.length) setModel(ids[0]);
       } catch {
@@ -371,9 +385,7 @@ export default function PlaygroundPage() {
                   </select>
                 </div>
               ) : (
-                <div className="mt-2 text-[11px] text-neutral-500">
-                  Model: <code className="rounded bg-neutral-900 px-1 py-0.5">{model || ""}</code>
-                </div>
+                <div className="mt-2 text-[11px] text-neutral-500">No active models found.</div>
               )}
 
               {!!configError && (
