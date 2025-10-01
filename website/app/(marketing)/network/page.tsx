@@ -1,7 +1,7 @@
 // ===== File: app/network/page.tsx
 import Link from "next/link";
 import Breadcrumbs from "@/app/components/Breadcrumbs";
-import { REGIONS, type RegionCode } from "../models/_data";
+import { REGIONS, type RegionCode } from "@/lib/regions";
 
 // Static placeholder data (replace with live API fetches later)
 type RegionRow = {

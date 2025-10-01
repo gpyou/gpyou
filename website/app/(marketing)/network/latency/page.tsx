@@ -1,6 +1,6 @@
 // app/network/latency/page.tsx
 import Breadcrumbs from "@/app/components/Breadcrumbs";
-import { REGIONS, type RegionCode } from "../../models/_data";
+import { REGIONS, type RegionCode } from "@/lib/regions";
 
 type Row = { code: RegionCode; p50ms: number; p95ms: number; uptime24h: number; uptime7d: number };
 

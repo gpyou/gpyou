@@ -1,7 +1,7 @@
 // app/status/page.tsx
 import Link from "next/link";
 import Breadcrumbs from "@/app/components/Breadcrumbs";
-import { REGIONS, type RegionCode } from "../models/_data";
+import { REGIONS, type RegionCode } from "@/lib/regions";
 
 // This page is static for now (no backend). When metrics are live,
 // swap the hardcoded objects with fetches to your status API.
