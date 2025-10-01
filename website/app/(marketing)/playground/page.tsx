@@ -61,8 +61,6 @@ export default function PlaygroundPage() {
   const [llmJobId, setLlmJobId] = useState<string | null>(null);
   const [llmStatus, setLlmStatus] = useState<string | null>(null);
   const [tab, setTab] = useState<TabKey>("node");
-  const [modelsRemote, setModelsRemote] = useState<string[]>([]);
-  const [modelsLocal, setModelsLocal] = useState<string[]>([]);
   const currentSource = useMemo(() => {
     if (!model) return "";
     if (modelsRemote.includes(model)) return "Remote";
@@ -100,93 +98,63 @@ export default function PlaygroundPage() {
     } catch {}
   }, [GATEWAY_BASE]);
 
+  async function refreshModels() {
+    if (!gatewayBase || !apiKey) return;
+    try {
+      const base = gatewayBase.replace(/\/$/, "");
+      let remote: string[] = [];
+      try {
+        const pr = await fetch(`${base}/v1/pricing/models`, { headers: { Authorization: `Bearer ${apiKey}` } });
+        if (pr.ok) {
+          const data = await pr.json();
+          const entries: any[] = Array.isArray(data?.models) ? data.models : [];
+          const live = entries.filter((e: any) => e && typeof e.modelId === "string" && typeof e.ttlSecs === "number" && e.ttlSecs > 0);
+          remote = Array.from(new Set(live.map((e: any) => e.modelId))).sort();
+        }
+      } catch {}
+
+      let local: string[] = [];
+      try {
+        const r = await fetch(`${base}/v1/models`);
+        if (r.ok) {
+          const j = await r.json();
+          local = Array.isArray(j?.data) ? j.data.map((m: any) => m.id).filter(Boolean) : [];
+        }
+      } catch {}
+
+      remote = Array.from(new Set(remote)).sort();
+      local = Array.from(new Set(local)).sort();
+
+      setModelsRemote(remote);
+      setModelsLocal(local);
+
+      const merged = Array.from(new Set([...remote, ...local])).sort();
+      setModels(merged);
+      if (!model && merged.length) setModel(merged[0]);
+    } catch {
+      setModels([]);
+      setModelsRemote([]);
+      setModelsLocal([]);
+    }
+  }
+
   useEffect(() => {
     if (!gatewayBase || !apiKey) {
       setConfigError("Gateway base URL or API key missing");
       return;
     }
     setConfigError("");
-    (async () => {
-      try {
-        const base = gatewayBase.replace(/\/$/, "");
-        // Remote (paid)
-        let remote: string[] = [];
-        try {
-          const pricingUrl = `${base}/v1/pricing/models`;
-          const pr = await fetch(pricingUrl, { headers: { Authorization: `Bearer ${apiKey}` } });
-          if (pr.ok) {
-            const pj = await pr.json();
-            const entries: any[] = Array.isArray(pj?.models) ? pj.models : [];
-            const live = entries.filter((e: any) => e && typeof e.modelId === 'string' && typeof e.ttlSecs === 'number' && e.ttlSecs > 0);
-            remote = Array.from(new Set(live.map((e: any) => e.modelId))).sort();
-          }
-        } catch {}
-        setModelsRemote(remote);
-        // Local (free)
-        let local: string[] = [];
-        try {
-          const url = `${base}/v1/models`;
-          const r = await fetch(url);
-          if (r.ok) {
-            const j = await r.json();
-            local = Array.isArray(j?.data) ? j.data.map((m: any) => m.id).filter(Boolean) : [];
-          }
-        } catch {}
-        local = Array.from(new Set(local)).sort();
-        setModelsLocal(local);
-        // Merge
-        const merged = Array.from(new Set([...remote, ...local])).sort();
-        setModels(merged);
-        if (!model && merged.length) setModel(merged[0]);
-      } catch {
-        setModels([]);
-        setModelsRemote([]);
-        setModelsLocal([]);
-      }
-    })();
+    refreshModels();
   }, [gatewayBase, apiKey]);
 
   // Auto-refresh models periodically and on focus
   useEffect(() => {
     if (!gatewayBase || !apiKey) return;
-    const id = setInterval(() => {
-      (async () => {
-        try {
-          const base = gatewayBase.replace(/\/$/, "");
-          // Remote
-          let remote: string[] = [];
-          try {
-            const pr = await fetch(`${base}/v1/pricing/models`, { headers: { Authorization: `Bearer ${apiKey}` } });
-            if (pr.ok) {
-              const pj = await pr.json();
-              const entries: any[] = Array.isArray(pj?.models) ? pj.models : [];
-              const live = entries.filter((e: any) => e && typeof e.modelId === 'string' && typeof e.ttlSecs === 'number' && e.ttlSecs > 0);
-              remote = Array.from(new Set(live.map((e: any) => e.modelId))).sort();
-            }
-          } catch {}
-          // Local
-          let local: string[] = [];
-          try {
-            const r = await fetch(`${base}/v1/models`);
-            if (r.ok) {
-              const j = await r.json();
-              local = Array.isArray(j?.data) ? j.data.map((m: any) => m.id).filter(Boolean) : [];
-            }
-          } catch {}
-          remote = Array.from(new Set(remote)).sort();
-          local = Array.from(new Set(local)).sort();
-          setModelsRemote(remote);
-          setModelsLocal(local);
-          const merged = Array.from(new Set([...remote, ...local])).sort();
-          setModels(merged);
-          if (!model && merged.length) setModel(merged[0]);
-        } catch {}
-      })();
-    }, 30000);
-    const onVis = () => { if (document.visibilityState === 'visible') setTimeout(() => { /* trigger the same effect */ }, 0); };
+    const id = setInterval(() => { refreshModels(); }, 30000);
+    const onVis = () => { if (document.visibilityState === 'visible') refreshModels(); };
     document.addEventListener('visibilitychange', onVis);
     return () => { clearInterval(id); document.removeEventListener('visibilitychange', onVis); };
-  }, [gatewayBase, apiKey, model]);
+  }, [gatewayBase, apiKey]);
 
   const code = useMemo(() => {
     if (tab === "node") return nodeSnippet(userPrompt);

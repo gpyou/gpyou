@@ -115,13 +115,19 @@ export default function ChatPage() {
     const name = prompt("Folder name");
     if (!name || !name.trim()) return;
     const res = await fetchJson<Folder>("/v1/chat/folders", { base: gatewayBase, method: "POST", headers: { Authorization: `Bearer ${apiKey}` }, body: { name } });
-    if (res.ok && res.data) setFolders([...folders, res.data]);
+    if (res.ok && res.data) {
+      const folder = res.data;
+      setFolders([...folders, folder]);
+    }
   }
   async function renameFolder(f: Folder) {
     const name = prompt("Rename folder", f.name);
     if (!name || !name.trim()) return;
     const res = await fetchJson<Folder>(`/v1/chat/folders/${f.id}`, { base: gatewayBase, method: "POST", headers: { Authorization: `Bearer ${apiKey}` }, body: { name } });
-    if (res.ok && res.data) setFolders(folders.map((x) => (x.id === f.id ? res.data : x)));
+    if (res.ok && res.data) {
+      const folder = res.data;
+      setFolders(folders.map((x) => (x.id === f.id ? folder : x)));
+    }
   }
   async function deleteFolder(f: Folder) {
     if (!confirm(`Delete folder "${f.name}"? Threads will be moved to All.`)) return;
@@ -145,8 +151,9 @@ export default function ChatPage() {
   async function createThread() {
     const res = await fetchJson<Thread>("/v1/chat/threads", { base: gatewayBase, method: "POST", headers: { Authorization: `Bearer ${apiKey}` } });
     if (res.ok && res.data) {
-      setThreads([res.data, ...threads]);
-      setSelectedThread(res.data);
+      const thread = res.data;
+      setThreads([thread, ...threads]);
+      setSelectedThread(thread);
       setMessages([]);
     }
   }
@@ -154,8 +161,9 @@ export default function ChatPage() {
   async function renameThread(t: Thread, title: string) {
     const res = await fetchJson<Thread>(`/v1/chat/threads/${t.id}`, { base: gatewayBase, method: "POST", headers: { Authorization: `Bearer ${apiKey}` }, body: { title } });
     if (res.ok && res.data) {
-      setThreads(threads.map((x) => (x.id === t.id ? res.data : x)));
-      setSelectedThread(res.data);
+      const thread = res.data;
+      setThreads(threads.map((x) => (x.id === t.id ? thread : x)));
+      setSelectedThread(thread);
     }
   }
 
