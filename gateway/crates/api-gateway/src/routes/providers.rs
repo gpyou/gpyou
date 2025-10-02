@@ -579,19 +579,16 @@ pub async fn vllm_launch(
     let mut cmd = TokioCommand::new("docker");
     cmd.arg("compose").arg("-f").arg(compose_file).arg("up").arg("-d").arg("vllm");
     cmd.envs(envs.iter().cloned());
-    let mut applied = false;
-    match cmd.output().await {
-        Ok(out) if out.status.success() => {
-            applied = true;
-        }
+    let applied = match cmd.output().await {
+        Ok(out) if out.status.success() => true,
         _ => {
             let mut cmd2 = TokioCommand::new("docker-compose");
             cmd2.arg("-f").arg(compose_file).arg("up").arg("-d").arg("vllm");
             cmd2.envs(envs.iter().cloned());
             let out2 = cmd2.output().await.map_err(|e| ApiError::Anyhow(e.into()))?;
-            applied = out2.status.success();
+            out2.status.success()
         }
-    }
+    };
 
     let base_url = req.base_url.unwrap_or_else(|| "http://127.0.0.1:8000/v1".to_string());
     let command = format!(
