@@ -63,6 +63,7 @@ async fn quote_respects_ttl_from_db() {
         quote_ttl_seconds: 3600,
         stripe_secret_key: None,
         stripe_webhook_secret: None,
+        internal_stripe_webhook_secret: None,
         hedge_enabled: true,
         hedge_base_delay_ms: 100,
         hedge_ack_ttl_ms: 800,

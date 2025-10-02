@@ -1,15 +1,42 @@
 use axum::{
-    body::Bytes,
+    body::{Body, Bytes},
     extract::State,
-    http::{HeaderMap, StatusCode},
+    http::{HeaderMap, Request, StatusCode},
+    middleware::Next,
+    response::Response,
 };
 use stripe::{EventObject, EventType, Expandable, ListCheckoutSessions, Webhook};
-use tracing::{error, info};
+use tracing::{error, info, warn};
 use uuid::Uuid;
 use sqlx::Row;
 
 use super::AppState;
 use crate::errors::ApiError;
+
+pub const INTERNAL_STRIPE_WEBHOOK_SECRET_HEADER: &str = "X-Internal-Stripe-Secret";
+
+pub async fn require_internal_stripe_secret(
+    State(secret): State<Option<String>>,
+    req: Request<Body>,
+    next: Next,
+) -> Result<Response, StatusCode> {
+    let authorized = match secret.as_ref() {
+        Some(expected) => req
+            .headers()
+            .get(INTERNAL_STRIPE_WEBHOOK_SECRET_HEADER)
+            .and_then(|value| value.to_str().ok())
+            .map(|value| value == expected)
+            .unwrap_or(false),
+        None => false,
+    };
+
+    if !authorized {
+        warn!("rejecting internal stripe webhook: missing or invalid shared secret");
+        return Err(StatusCode::FORBIDDEN);
+    }
+
+    Ok(next.run(req).await)
+}
 
 pub async fn stripe_webhook(
     State(state): State<AppState>,
@@ -202,8 +229,25 @@ pub async fn stripe_webhook(
 /// with data.object.id and optional event id for idempotency.
 pub async fn internal_webhook(
     State(state): State<AppState>,
+    headers: HeaderMap,
     body: axum::Json<serde_json::Value>,
 ) -> Result<(), ApiError> {
+    let env = std::env::var("ENV").ok();
+    let is_production_env = matches!(env.as_deref(), Some("production"));
+
+    if let Some(expected) = state.cfg.internal_stripe_webhook_secret.as_deref() {
+        let provided = headers
+            .get(INTERNAL_STRIPE_WEBHOOK_SECRET_HEADER)
+            .and_then(|value| value.to_str().ok());
+        if provided != Some(expected) {
+            warn!("rejecting internal stripe webhook: shared secret mismatch");
+            return Err(ApiError::Forbidden);
+        }
+    } else if is_production_env {
+        warn!("rejecting internal stripe webhook: shared secret not configured");
+        return Err(ApiError::Forbidden);
+    }
+
     let v = body.0;
     // Direct grant for testing: {"user_id":"...","credits":123}
     if let (Some(uid), Some(credits)) = (

@@ -1,5 +1,6 @@
 // crates/api-gateway/src/routes/mod.rs
 use axum::{
+    middleware,
     routing::{delete, get, post},
     Router,
 };
@@ -42,6 +43,15 @@ pub struct AppState {
 }
 
 pub fn routes() -> Router<AppState> {
+    let env = std::env::var("ENV").ok();
+    let is_production_env = matches!(env.as_deref(), Some("production"));
+    let dev_tools_enabled = !is_production_env
+        && (cfg!(debug_assertions)
+            || env
+                .as_ref()
+                .map(|v| v != "production")
+                .unwrap_or(false));
+
     let router = Router::new()
         // User authentication
         .route("/api/auth/register", post(auth::register))
@@ -149,8 +159,25 @@ pub fn routes() -> Router<AppState> {
         )
         .route("/v1/billing/customer_portal", post(billing::customer_portal))
         .route("/v1/billing/setup_intent", post(billing::setup_intent))
-        .route("/webhooks/stripe", post(stripe_webhook::stripe_webhook))
-        .route("/internal/stripe/webhook", post(stripe_webhook::internal_webhook))
+        .route("/webhooks/stripe", post(stripe_webhook::stripe_webhook));
+
+    let router = if dev_tools_enabled {
+        router.route(
+            "/internal/stripe/webhook",
+            post(stripe_webhook::internal_webhook),
+        )
+    } else {
+        let secret = std::env::var("INTERNAL_STRIPE_WEBHOOK_SECRET").ok();
+        router.route(
+            "/internal/stripe/webhook",
+            post(stripe_webhook::internal_webhook).route_layer(middleware::from_fn_with_state(
+                secret,
+                stripe_webhook::require_internal_stripe_secret,
+            )),
+        )
+    };
+
+    let router = router
         // Usage (for dashboard charts)
         .route("/v1/usage/daily", get(usage::daily))
         // Rebates (user-scoped)
@@ -317,15 +344,6 @@ pub fn routes() -> Router<AppState> {
             "/.well-known/gpy-signers.json",
             get(well_known::gpy_signers),
         );
-
-    let env = std::env::var("ENV").ok();
-    let is_production_env = matches!(env.as_deref(), Some("production"));
-    let dev_tools_enabled = !is_production_env
-        && (cfg!(debug_assertions)
-            || env
-                .as_ref()
-                .map(|v| v != "production")
-                .unwrap_or(false));
 
     if dev_tools_enabled {
         router
