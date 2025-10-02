@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import DOMPurify from "dompurify";
 import { GATEWAY_BASE, DEV_API_KEY } from "@/lib/env";
 import { fetchJson } from "@/lib/http";
 
@@ -20,6 +21,12 @@ export default function ChatPage() {
   const [selectedThread, setSelectedThread] = useState<Thread | null>(null);
   const [searchQ, setSearchQ] = useState("");
   const [hits, setHits] = useState<SearchHit[] | null>(null);
+
+  const sanitizeSnippet = (html: string) =>
+    DOMPurify.sanitize(html, {
+      ALLOWED_TAGS: ["mark"],
+      ALLOWED_ATTR: ["class"],
+    });
 
   const [compose, setCompose] = useState("");
   const [model, setModel] = useState("");
@@ -270,10 +277,15 @@ export default function ChatPage() {
                 {hits && (
                   <div className="mt-2 max-h-40 overflow-auto text-xs">
                     {hits.map((h) => (
-                      <button key={h.message_id} onClick={async () => {
-                        const t = threads.find((x) => x.id === h.thread_id);
-                        if (t) { setSelectedThread(t); await loadMessages(t); setHits(null); }
-                      }} className="block w-full text-left rounded px-2 py-1 hover:bg-neutral-900" dangerouslySetInnerHTML={{ __html: h.snippet }} />
+                      <button
+                        key={h.message_id}
+                        onClick={async () => {
+                          const t = threads.find((x) => x.id === h.thread_id);
+                          if (t) { setSelectedThread(t); await loadMessages(t); setHits(null); }
+                        }}
+                        className="block w-full text-left rounded px-2 py-1 hover:bg-neutral-900"
+                        dangerouslySetInnerHTML={{ __html: sanitizeSnippet(h.snippet) }}
+                      />
                     ))}
                   </div>
                 )}
