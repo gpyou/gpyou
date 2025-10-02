@@ -44,6 +44,7 @@ pub struct Config {
     pub quote_ttl_seconds: u64,
     pub stripe_secret_key: Option<String>,
     pub stripe_webhook_secret: Option<String>,
+    pub internal_stripe_webhook_secret: Option<String>,
     // Feature flags
     #[serde(default = "default_hedging_enabled")]
     pub hedge_enabled: bool,
@@ -145,6 +146,7 @@ impl Default for Config {
             quote_ttl_seconds: default_quote_ttl_seconds(),
             stripe_secret_key: None,
             stripe_webhook_secret: None,
+            internal_stripe_webhook_secret: None,
             hedge_enabled: default_hedging_enabled(),
             hedge_base_delay_ms: default_hedge_base_delay_ms(),
             hedge_ack_ttl_ms: default_hedge_ack_ttl_ms(),
