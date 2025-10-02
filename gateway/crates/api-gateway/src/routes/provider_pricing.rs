@@ -429,10 +429,21 @@ pub struct SimpleIngestReq {
 
 pub async fn upsert_pricing_compat_single(
     State(state): State<AppState>,
+    prov_or_admin: ProvOrAdmin,
     Json(req): Json<SimpleIngestReq>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     if !state.cfg.pricing_dynamic {
         return Err(ApiError::Anyhow(anyhow::anyhow!("dynamic pricing disabled")));
+    }
+    match prov_or_admin {
+        ProvOrAdmin::Provider(provider_id) => {
+            if req.provider_id != provider_id.to_string() {
+                return Err(ApiError::Anyhow(anyhow::anyhow!(
+                    "forbidden: provider mismatch"
+                )));
+            }
+        }
+        ProvOrAdmin::Admin => {}
     }
     let model = req.model.to_lowercase();
     let region = req

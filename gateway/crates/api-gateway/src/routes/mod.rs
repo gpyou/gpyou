@@ -309,10 +309,6 @@ pub fn routes() -> Router<AppState> {
         )
         .route("/v1/provider/quote", post(provider_pricing::quote))
         .route(
-            "/internal/provider_pricing",
-            post(provider_pricing::upsert_pricing_compat_single),
-        )
-        .route(
             "/v1/internal/providers/{id}/pricing",
             get(provider_pricing::get_pricing_internal).post(provider_pricing::upsert_pricing_internal),
         )
@@ -322,12 +318,22 @@ pub fn routes() -> Router<AppState> {
             get(well_known::gpy_signers),
         );
 
-    if cfg!(debug_assertions)
-        || std::env::var("ENV")
-            .map(|v| v != "production")
-            .unwrap_or(false)
-    {
-        router.route("/api/auth/dev-login", post(auth::dev_login))
+    let env = std::env::var("ENV").ok();
+    let is_production_env = matches!(env.as_deref(), Some("production"));
+    let dev_tools_enabled = !is_production_env
+        && (cfg!(debug_assertions)
+            || env
+                .as_ref()
+                .map(|v| v != "production")
+                .unwrap_or(false));
+
+    if dev_tools_enabled {
+        router
+            .route(
+                "/internal/provider_pricing",
+                post(provider_pricing::upsert_pricing_compat_single),
+            )
+            .route("/api/auth/dev-login", post(auth::dev_login))
     } else {
         router
     }
