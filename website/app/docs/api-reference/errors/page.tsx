@@ -1,3 +1,5 @@
+import Link from "next/link";
+
 export default function ApiErrorsPage() {
   const hero = {
     title: "Errors",
@@ -34,9 +36,9 @@ export default function ApiErrorsPage() {
           <p className="mt-3 max-w-3xl text-neutral-300">{hero.blurb}</p>
 
           <div className="mt-5 flex flex-wrap gap-2 text-sm">
-            <a href="/docs/api-reference" className="rounded-lg border border-neutral-800 px-3 py-2 hover:bg-neutral-900/50">API Index</a>
-            <a href="/docs/api-reference/rate-limits" className="rounded-lg border border-neutral-800 px-3 py-2 hover:bg-neutral-900/50">Rate limits</a>
-            <a href="/docs/api-reference/headers" className="rounded-lg border border-neutral-800 px-3 py-2 hover:bg-neutral-900/50">VRAM headers</a>
+            <Link href="/docs/api-reference" className="rounded-lg border border-neutral-800 px-3 py-2 hover:bg-neutral-900/50">API Index</Link>
+            <Link href="/docs/api-reference/rate-limits" className="rounded-lg border border-neutral-800 px-3 py-2 hover:bg-neutral-900/50">Rate limits</Link>
+            <Link href="/docs/api-reference/headers" className="rounded-lg border border-neutral-800 px-3 py-2 hover:bg-neutral-900/50">VRAM headers</Link>
           </div>
         </div>
       </section>
@@ -58,7 +60,7 @@ export default function ApiErrorsPage() {
   }
 }`}</pre>
           <p className="mt-3 text-xs text-neutral-500">
-            Correlate incidents using <span className="font-mono">X-Request-Id</span> (see <a className="underline" href="/docs/api-reference/headers">VRAM Headers</a>).
+            Correlate incidents using <span className="font-mono">X-Request-Id</span> (see <Link className="underline" href="/docs/api-reference/headers">VRAM Headers</Link>).
           </p>
         </div>
       </section>
@@ -264,8 +266,8 @@ except APIError as e:
             <li>For long outputs, prefer streaming to reduce peak TPM and 429s.</li>
           </ul>
           <p className="mt-3 text-xs text-neutral-500">
-            See <a className="underline" href="/docs/api-reference/rate-limits">Rate limits</a> and{" "}
-            <a className="underline" href="/docs/api-reference/headers">VRAM headers</a> for request/response headers.
+            See <Link className="underline" href="/docs/api-reference/rate-limits">Rate limits</Link> and{" "}
+            <Link className="underline" href="/docs/api-reference/headers">VRAM headers</Link> for request/response headers.
           </p>
         </div>
       </section>
@@ -273,15 +275,15 @@ except APIError as e:
       {/* NAV */}
       <section className="px-6 pb-16">
         <div className="mx-auto max-w-5xl flex flex-wrap gap-3">
-          <a href="/docs/api-reference/headers" className="rounded-lg border border-neutral-800 px-3 py-2 text-sm hover:bg-neutral-900/50">
+          <Link href="/docs/api-reference/headers" className="rounded-lg border border-neutral-800 px-3 py-2 text-sm hover:bg-neutral-900/50">
             Next: VRAM headers
-          </a>
-          <a href="/docs/api-reference/rate-limits" className="rounded-lg border border-neutral-800 px-3 py-2 text-sm hover:bg-neutral-900/50">
+          </Link>
+          <Link href="/docs/api-reference/rate-limits" className="rounded-lg border border-neutral-800 px-3 py-2 text-sm hover:bg-neutral-900/50">
             Back: Rate limits
-          </a>
-          <a href="/docs/api-reference" className="rounded-lg border border-neutral-800 px-3 py-2 text-sm hover:bg-neutral-900/50">
+          </Link>
+          <Link href="/docs/api-reference" className="rounded-lg border border-neutral-800 px-3 py-2 text-sm hover:bg-neutral-900/50">
             API Index
-          </a>
+          </Link>
         </div>
       </section>
     </main>

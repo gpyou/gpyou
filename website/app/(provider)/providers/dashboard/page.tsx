@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useState } from "react";
 import { GATEWAY_BASE } from "@/lib/env";
 import { fetchJson } from "@/lib/http";
@@ -28,7 +29,7 @@ export default function ProviderDashboardPage() {
       <section className="mx-auto max-w-3xl px-6 py-10">
         <h1 className="text-3xl font-semibold tracking-tight">Provider Dashboard</h1>
         {!token && (
-          <p className="mt-3 text-neutral-400">No onboarding token found. Start at <a className="underline" href="/providers/join">/providers/join</a>.</p>
+          <p className="mt-3 text-neutral-400">No onboarding token found. Start at <Link className="underline" href="/providers/join">/providers/join</Link>.</p>
         )}
         {loading && <p className="mt-4 text-neutral-400">Loading…</p>}
         {!loading && me && (
@@ -40,7 +41,7 @@ export default function ProviderDashboardPage() {
             {me.status === "approved" && (
               <div className="rounded border border-neutral-800 bg-neutral-950 p-3 text-sm text-neutral-300">
                 <div className="font-medium text-neutral-100">You’re approved.</div>
-                <div className="mt-1">Run the Agent to begin serving jobs. See <a className="underline" href="/docs/providers/install">Install</a> and <a className="underline" href="/providers/download">Download</a>.</div>
+                <div className="mt-1">Run the Agent to begin serving jobs. See <Link className="underline" href="/docs/providers/install">Install</Link> and <Link className="underline" href="/providers/download">Download</Link>.</div>
               </div>
             )}
             {me.status !== "approved" && (
@@ -52,4 +53,3 @@ export default function ProviderDashboardPage() {
     </main>
   );
 }
-

@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import { fetchJson } from "@/lib/http";
 import { GATEWAY_BASE } from "@/lib/env";
@@ -140,7 +141,7 @@ export default function ProvidersJoinPage() {
             <h2 className="text-xl font-semibold">4. Under Review</h2>
             <p className="text-neutral-300">Thanks! Your submission is queued for a quick review. You’ll be approved once your contact is verified, wallet set, and benchmark accepted.</p>
             <div className="text-sm text-neutral-400">Benchmark accepted: {String(benchAccepted)} • score: {benchScore ?? "-"}</div>
-            <a href="/providers/dashboard" className="inline-block rounded-lg border border-neutral-800 px-4 py-2 text-sm hover:bg-neutral-900/60">Go to Dashboard</a>
+            <Link href="/providers/dashboard" className="inline-block rounded-lg border border-neutral-800 px-4 py-2 text-sm hover:bg-neutral-900/60">Go to Dashboard</Link>
           </div>
         )}
       </section>

@@ -325,7 +325,7 @@ function LoginInner() {
       <noscript>
         <div className="px-6 pb-8">
           <div className="mx-auto w-full max-w-md rounded-lg border border-neutral-800 bg-neutral-900/40 p-3 text-sm text-neutral-300">
-            JavaScript is disabled. <a className="underline" href="/auth/login/magic-link">Use an email link to sign in.</a>
+            JavaScript is disabled. <Link className="underline" href="/auth/login/magic-link">Use an email link to sign in.</Link>
           </div>
         </div>
       </noscript>

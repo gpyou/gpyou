@@ -1,3 +1,5 @@
+import Link from "next/link";
+
 export default function RateLimitsPage() {
   const hero = {
     title: "Rate Limits",
@@ -44,9 +46,9 @@ export default function RateLimitsPage() {
           <p className="mt-3 max-w-3xl text-neutral-300">{hero.blurb}</p>
 
           <div className="mt-5 flex flex-wrap gap-2 text-sm">
-            <a href="/docs/api-reference" className="rounded-lg border border-neutral-800 px-3 py-2 hover:bg-neutral-900/50">API Index</a>
-            <a href="/docs/api-reference/headers" className="rounded-lg border border-neutral-800 px-3 py-2 hover:bg-neutral-900/50">VRAM headers</a>
-            <a href="/docs/api-reference/errors" className="rounded-lg border border-neutral-800 px-3 py-2 hover:bg-neutral-900/50">Errors</a>
+            <Link href="/docs/api-reference" className="rounded-lg border border-neutral-800 px-3 py-2 hover:bg-neutral-900/50">API Index</Link>
+            <Link href="/docs/api-reference/headers" className="rounded-lg border border-neutral-800 px-3 py-2 hover:bg-neutral-900/50">VRAM headers</Link>
+            <Link href="/docs/api-reference/errors" className="rounded-lg border border-neutral-800 px-3 py-2 hover:bg-neutral-900/50">Errors</Link>
           </div>
         </div>
       </section>
@@ -123,7 +125,7 @@ X-TokenLimit-Reset: 1724551060 // UNIX epoch seconds`}</pre>
             </div>
           </div>
           <p className="mt-3 text-xs text-neutral-500">
-            See <a className="underline" href="/docs/api-reference/errors">Errors</a> for the full error schema.
+            See <Link className="underline" href="/docs/api-reference/errors">Errors</Link> for the full error schema.
           </p>
         </div>
       </section>
@@ -199,9 +201,9 @@ async function withBackoff(fn, max = 5) {
       {/* NAV */}
       <section className="px-6 pb-16">
         <div className="mx-auto max-w-5xl flex flex-wrap gap-3">
-          <a href="/docs/api-reference/errors" className="rounded-lg border border-neutral-800 px-3 py-2 text-sm hover:bg-neutral-900/50">Next: Errors</a>
-          <a href="/docs/api-reference/headers" className="rounded-lg border border-neutral-800 px-3 py-2 text-sm hover:bg-neutral-900/50">VRAM headers</a>
-          <a href="/docs/api-reference" className="rounded-lg border border-neutral-800 px-3 py-2 text-sm hover:bg-neutral-900/50">API Index</a>
+          <Link href="/docs/api-reference/errors" className="rounded-lg border border-neutral-800 px-3 py-2 text-sm hover:bg-neutral-900/50">Next: Errors</Link>
+          <Link href="/docs/api-reference/headers" className="rounded-lg border border-neutral-800 px-3 py-2 text-sm hover:bg-neutral-900/50">VRAM headers</Link>
+          <Link href="/docs/api-reference" className="rounded-lg border border-neutral-800 px-3 py-2 text-sm hover:bg-neutral-900/50">API Index</Link>
         </div>
       </section>
     </main>

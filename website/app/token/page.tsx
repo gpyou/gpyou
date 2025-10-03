@@ -1,4 +1,5 @@
 // app/token/page.tsx
+import Link from "next/link";
 import type { CSSProperties } from "react";
 
 const BRAND = {
@@ -66,20 +67,20 @@ export default function TokenPage() {
             users benefit through clear incentives, usage-tied rebates, and transparent on-chain claims.
           </p>
           <div className="mt-8 flex items-center justify-center gap-3">
-            <a
+            <Link
               href="/providers/join"
               className="rounded-xl px-5 py-3 text-sm font-medium text-neutral-900 hover:brightness-95"
               style={{ backgroundColor: "var(--c-copper)" }}
             >
               Earn {BRAND.token} as a Provider
-            </a>
-            <a
+            </Link>
+            <Link
               href="/docs/onchain/gpy-token"
               className="rounded-xl border px-5 py-3 text-sm hover:bg-neutral-900/40"
               style={{ borderColor: "var(--c-slate)" }}
             >
               Read the token docs
-            </a>
+            </Link>
           </div>
         </div>
       </section>
@@ -156,9 +157,9 @@ export default function TokenPage() {
 
           <div className="mt-4 rounded-xl border border-neutral-800 bg-neutral-950 p-4 text-sm text-neutral-300">
             Vesting overview: Founders/Core (12-month cliff → 36-month linear). Grants (12–24 months). Full details in{" "}
-            <a href="/docs/onchain/gpy-token" className="underline underline-offset-4">
+            <Link href="/docs/onchain/gpy-token" className="underline underline-offset-4">
               token docs
-            </a>
+            </Link>
             .
           </div>
         </div>
@@ -174,13 +175,13 @@ export default function TokenPage() {
               <li>Each request produces a signed usage receipt (tokens used, timings).</li>
               <li>Receipts aggregate weekly into a Merkle root; providers claim {BRAND.token} on-chain.</li>
             </ol>
-            <a
+            <Link
               href="/providers/join"
               className="mt-4 inline-block rounded-xl px-4 py-2 text-sm font-medium text-neutral-900 hover:brightness-95"
               style={{ backgroundColor: "var(--c-copper)" }}
             >
               Become a Provider
-            </a>
+            </Link>
           </div>
 
           <div className="rounded-2xl border bg-neutral-900/40 p-6" style={{ borderColor: "var(--c-slate)" }}>
@@ -190,13 +191,13 @@ export default function TokenPage() {
               <li>Usage-tied rebates and ecosystem grants (policy-gated).</li>
               <li>Governance of risk & policy parameters over time.</li>
             </ul>
-            <a
+            <Link
               href="/dashboard/receipts"
               className="mt-4 inline-block text-sm underline underline-offset-4"
               style={{ color: "var(--c-verdigris)" }}
             >
               View signed receipts →
-            </a>
+            </Link>
           </div>
         </div>
       </section>
@@ -210,13 +211,13 @@ export default function TokenPage() {
               Customers buy USD credits via Stripe and spend them on API usage. Credits are not {BRAND.token}. This keeps
               billing simple and familiar.
             </p>
-            <a
+            <Link
               href="/pricing"
               className="mt-4 inline-block rounded-xl border px-4 py-2 text-sm hover:bg-neutral-900/40"
               style={{ borderColor: "var(--c-slate)" }}
             >
               See pricing
-            </a>
+            </Link>
           </div>
 
           <div className="rounded-2xl border bg-neutral-900/40 p-6" style={{ borderColor: "var(--c-slate)" }}>
@@ -226,13 +227,13 @@ export default function TokenPage() {
               <li>If used, fundraising is limited to accredited investors (Rule 506(c)) with filings and lockups.</li>
               <li>Any public price discovery, if it occurs, is market-led by third parties.</li>
             </ul>
-            <a
+            <Link
               href="/legal/compliance"
               className="mt-4 inline-block text-sm underline underline-offset-4"
               style={{ color: "var(--c-verdigris)" }}
             >
               Read our compliance posture →
-            </a>
+            </Link>
           </div>
         </div>
         <p className="mx-auto mt-6 max-w-5xl text-xs text-neutral-500">
@@ -251,20 +252,20 @@ export default function TokenPage() {
             Join as a provider, or start building with our OpenAI-compatible API. Real work. Real rewards.
           </p>
           <div className="mt-6 flex items-center justify-center gap-3">
-            <a
+            <Link
               href="/providers/join"
               className="rounded-xl px-5 py-3 text-sm font-medium text-neutral-900 hover:brightness-95"
               style={{ backgroundColor: "var(--c-copper)" }}
             >
               Become a Provider
-            </a>
-            <a
+            </Link>
+            <Link
               href="/docs/quickstart"
               className="rounded-xl border px-5 py-3 text-sm hover:bg-neutral-900/40"
               style={{ borderColor: "var(--c-slate)" }}
             >
               Quickstart for developers
-            </a>
+            </Link>
           </div>
         </div>
       </section>

@@ -1,4 +1,5 @@
 // app/docs/api-reference/embeddings/page.tsx
+import Link from "next/link";
 import { forModel } from "@/lib/pricing";
 
 export default async function EmbeddingsPage() {
@@ -34,18 +35,18 @@ export default async function EmbeddingsPage() {
           <p className="mt-3 max-w-3xl text-neutral-300">{hero.blurb}</p>
 
           <div className="mt-5 flex flex-wrap gap-2 text-sm">
-            <a href="/docs/api-reference" className="rounded-lg border border-neutral-800 px-3 py-2 hover:bg-neutral-900/50">
+            <Link href="/docs/api-reference" className="rounded-lg border border-neutral-800 px-3 py-2 hover:bg-neutral-900/50">
               API Index
-            </a>
-            <a href="/docs/api-reference/headers" className="rounded-lg border border-neutral-800 px-3 py-2 hover:bg-neutral-900/50">
+            </Link>
+            <Link href="/docs/api-reference/headers" className="rounded-lg border border-neutral-800 px-3 py-2 hover:bg-neutral-900/50">
               VRAM headers
-            </a>
-            <a href="/docs/api-reference/rate-limits" className="rounded-lg border border-neutral-800 px-3 py-2 hover:bg-neutral-900/50">
+            </Link>
+            <Link href="/docs/api-reference/rate-limits" className="rounded-lg border border-neutral-800 px-3 py-2 hover:bg-neutral-900/50">
               Rate limits
-            </a>
-            <a href="/docs/api-reference/errors" className="rounded-lg border border-neutral-800 px-3 py-2 hover:bg-neutral-900/50">
+            </Link>
+            <Link href="/docs/api-reference/errors" className="rounded-lg border border-neutral-800 px-3 py-2 hover:bg-neutral-900/50">
               Errors
-            </a>
+            </Link>
           </div>
         </div>
       </section>
@@ -174,7 +175,7 @@ print(len(res.data[0].embedding))`}</pre>
   "usage": { "prompt_tokens": 24, "total_tokens": 24 }
 }`}</pre>
           <p className="mt-3 text-xs text-neutral-500">
-            Embeddings bill input tokens only. See <a className="underline" href="/docs/api-reference/headers">VRAM headers</a> for request IDs, rate-limit
+            Embeddings bill input tokens only. See <Link className="underline" href="/docs/api-reference/headers">VRAM headers</Link> for request IDs, rate-limit
             budgets, and signed receipt exposure in responses.
           </p>
         </div>
@@ -187,7 +188,7 @@ print(len(res.data[0].embedding))`}</pre>
           <ul className="mt-2 list-disc pl-5 text-neutral-300">
             <li>Send an array to embed multiple strings in one request; results preserve order by <span className="font-mono">index</span>.</li>
             <li>Token limits apply per item; very long items may be truncated by the model.</li>
-            <li>Throughput is governed by your key&rsquo;s RPM/TPM and concurrency ceilings; see <a className="underline" href="/docs/api-reference/rate-limits">Rate limits</a>.</li>
+            <li>Throughput is governed by your key&rsquo;s RPM/TPM and concurrency ceilings; see <Link className="underline" href="/docs/api-reference/rate-limits">Rate limits</Link>.</li>
             <li>Prefer batching 16–128 short texts per call to reduce overhead; avoid mixing extremely long with very short strings.</li>
           </ul>
         </div>
@@ -215,7 +216,7 @@ print(len(res.data[0].embedding))`}</pre>
   "provider_sig": "0x…"
 }`}</pre>
           <p className="mt-3 text-xs text-neutral-500">
-            See <a className="underline" href="/docs/api-reference/headers">VRAM headers</a> for receipt fields returned on responses.
+            See <Link className="underline" href="/docs/api-reference/headers">VRAM headers</Link> for receipt fields returned on responses.
           </p>
         </div>
       </section>
@@ -236,21 +237,21 @@ print(len(res.data[0].embedding))`}</pre>
       {/* NAV */}
       <section className="px-6 pb-16">
         <div className="mx-auto max-w-5xl flex flex-wrap gap-3">
-          <a href="/docs/api-reference/rate-limits" className="rounded-lg border border-neutral-800 px-3 py-2 text-sm hover:bg-neutral-900/50">
+          <Link href="/docs/api-reference/rate-limits" className="rounded-lg border border-neutral-800 px-3 py-2 text-sm hover:bg-neutral-900/50">
             Next: Rate limits
-          </a>
-          <a href="/docs/api-reference/headers" className="rounded-lg border border-neutral-800 px-3 py-2 text-sm hover:bg-neutral-900/50">
+          </Link>
+          <Link href="/docs/api-reference/headers" className="rounded-lg border border-neutral-800 px-3 py-2 text-sm hover:bg-neutral-900/50">
             VRAM headers
-          </a>
-          <a href="/docs/api-reference/errors" className="rounded-lg border border-neutral-800 px-3 py-2 text-sm hover:bg-neutral-900/50">
+          </Link>
+          <Link href="/docs/api-reference/errors" className="rounded-lg border border-neutral-800 px-3 py-2 text-sm hover:bg-neutral-900/50">
             Errors
-          </a>
-          <a href="/docs/api-reference/chat-completions" className="rounded-lg border border-neutral-800 px-3 py-2 text-sm hover:bg-neutral-900/50">
+          </Link>
+          <Link href="/docs/api-reference/chat-completions" className="rounded-lg border border-neutral-800 px-3 py-2 text-sm hover:bg-neutral-900/50">
             Chat Completions
-          </a>
-          <a href="/docs/api-reference" className="rounded-lg border border-neutral-800 px-3 py-2 text-sm hover:bg-neutral-900/50">
+          </Link>
+          <Link href="/docs/api-reference" className="rounded-lg border border-neutral-800 px-3 py-2 text-sm hover:bg-neutral-900/50">
             API Index
-          </a>
+          </Link>
         </div>
       </section>
     </main>

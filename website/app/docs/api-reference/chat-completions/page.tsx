@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { forModel } from "@/lib/pricing";
 
 export default async function ChatCompletionsPage() {
@@ -33,10 +34,10 @@ export default async function ChatCompletionsPage() {
           <p className="mt-3 max-w-3xl text-neutral-300">{hero.blurb}</p>
 
           <div className="mt-5 flex flex-wrap gap-2 text-sm">
-            <a href="/docs/api-reference" className="rounded-lg border border-neutral-800 px-3 py-2 hover:bg-neutral-900/50">API Index</a>
-            <a href="/docs/api-reference/headers" className="rounded-lg border border-neutral-800 px-3 py-2 hover:bg-neutral-900/50">VRAM Headers</a>
-            <a href="/docs/api-reference/rate-limits" className="rounded-lg border border-neutral-800 px-3 py-2 hover:bg-neutral-900/50">Rate limits</a>
-            <a href="/docs/api-reference/errors" className="rounded-lg border border-neutral-800 px-3 py-2 hover:bg-neutral-900/50">Errors</a>
+            <Link href="/docs/api-reference" className="rounded-lg border border-neutral-800 px-3 py-2 hover:bg-neutral-900/50">API Index</Link>
+            <Link href="/docs/api-reference/headers" className="rounded-lg border border-neutral-800 px-3 py-2 hover:bg-neutral-900/50">VRAM Headers</Link>
+            <Link href="/docs/api-reference/rate-limits" className="rounded-lg border border-neutral-800 px-3 py-2 hover:bg-neutral-900/50">Rate limits</Link>
+            <Link href="/docs/api-reference/errors" className="rounded-lg border border-neutral-800 px-3 py-2 hover:bg-neutral-900/50">Errors</Link>
           </div>
         </div>
       </section>
@@ -248,7 +249,7 @@ print(resp.choices[0].message.content)`}</pre>
   "provider_sig": "0x…"
 }`}</pre>
           <p className="mt-3 text-xs text-neutral-500">
-            See <a className="underline" href="/docs/api-reference/headers">VRAM headers</a> for receipt exposure in responses.
+            See <Link className="underline" href="/docs/api-reference/headers">VRAM headers</Link> for receipt exposure in responses.
           </p>
         </div>
       </section>
@@ -256,11 +257,11 @@ print(resp.choices[0].message.content)`}</pre>
       {/* NAV */}
       <section className="px-6 pb-16">
         <div className="mx-auto max-w-5xl flex flex-wrap gap-3">
-          <a href="/docs/api-reference/embeddings" className="rounded-lg border border-neutral-800 px-3 py-2 text-sm hover:bg-neutral-900/50">Next: Embeddings</a>
-          <a href="/docs/api-reference/rate-limits" className="rounded-lg border border-neutral-800 px-3 py-2 text-sm hover:bg-neutral-900/50">Rate limits</a>
-          <a href="/docs/api-reference/errors" className="rounded-lg border border-neutral-800 px-3 py-2 text-sm hover:bg-neutral-900/50">Errors</a>
-          <a href="/docs/api-reference/headers" className="rounded-lg border border-neutral-800 px-3 py-2 text-sm hover:bg-neutral-900/50">VRAM headers</a>
-          <a href="/docs/api-reference/webhooks" className="rounded-lg border border-neutral-800 px-3 py-2 text-sm hover:bg-neutral-900/50">Webhooks</a>
+          <Link href="/docs/api-reference/embeddings" className="rounded-lg border border-neutral-800 px-3 py-2 text-sm hover:bg-neutral-900/50">Next: Embeddings</Link>
+          <Link href="/docs/api-reference/rate-limits" className="rounded-lg border border-neutral-800 px-3 py-2 text-sm hover:bg-neutral-900/50">Rate limits</Link>
+          <Link href="/docs/api-reference/errors" className="rounded-lg border border-neutral-800 px-3 py-2 text-sm hover:bg-neutral-900/50">Errors</Link>
+          <Link href="/docs/api-reference/headers" className="rounded-lg border border-neutral-800 px-3 py-2 text-sm hover:bg-neutral-900/50">VRAM headers</Link>
+          <Link href="/docs/api-reference/webhooks" className="rounded-lg border border-neutral-800 px-3 py-2 text-sm hover:bg-neutral-900/50">Webhooks</Link>
         </div>
       </section>
     </main>

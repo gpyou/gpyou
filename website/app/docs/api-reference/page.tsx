@@ -1,3 +1,5 @@
+import Link from "next/link";
+
 export default function ApiIndexPage() {
   const hero = {
     title: "API Reference",
@@ -78,13 +80,13 @@ export default function ApiIndexPage() {
 
           <div className="mt-5 flex flex-wrap gap-2 text-sm">
             {quicklinks.map((q) => (
-              <a
+              <Link
                 key={q.href}
                 href={q.href}
                 className="rounded-lg border border-neutral-800 px-3 py-2 hover:bg-neutral-900/50"
               >
                 {q.label}
-              </a>
+              </Link>
             ))}
           </div>
         </div>
@@ -136,7 +138,7 @@ client.embeddings.create(model="gpy-embed", input="The quick brown fox")`}</pre>
       <section className="px-6 py-10">
         <div className="mx-auto grid max-w-5xl gap-4 sm:grid-cols-2">
           {cards.map((c) => (
-            <a
+            <Link
               key={c.href}
               href={c.href}
               className="group rounded-2xl border border-neutral-800 bg-neutral-900/40 p-5 transition hover:bg-neutral-900/60"
@@ -149,7 +151,7 @@ client.embeddings.create(model="gpy-embed", input="The quick brown fox")`}</pre>
               <div className="mt-4 text-sm text-neutral-400 group-hover:underline">
                 Open docs →
               </div>
-            </a>
+            </Link>
           ))}
         </div>
       </section>
@@ -164,7 +166,7 @@ client.embeddings.create(model="gpy-embed", input="The quick brown fox")`}</pre>
             </li>
             <li>
               Every response includes VRAM headers (request IDs, rate-limit budget) and a signed usage receipt (see{" "}
-              <a className="underline" href="/docs/api-reference/headers">VRAM Headers</a>).
+              <Link className="underline" href="/docs/api-reference/headers">VRAM Headers</Link>).
             </li>
             <li>
               Billing is per-token: chat uses input <em>and</em> output tokens; embeddings bill inputs only.

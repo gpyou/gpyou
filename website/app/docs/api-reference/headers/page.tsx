@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { forModel } from "@/lib/pricing";
 export const dynamic = "force-dynamic";
 
@@ -29,15 +30,15 @@ export default async function VramHeadersPage() {
           <p className="mt-3 max-w-3xl text-neutral-300">{hero.blurb}</p>
 
           <div className="mt-5 flex flex-wrap gap-2 text-sm">
-            <a href="/docs/api-reference" className="rounded-lg border border-neutral-800 px-3 py-2 hover:bg-neutral-900/50">
+            <Link href="/docs/api-reference" className="rounded-lg border border-neutral-800 px-3 py-2 hover:bg-neutral-900/50">
               API Index
-            </a>
-            <a href="/docs/api-reference/rate-limits" className="rounded-lg border border-neutral-800 px-3 py-2 hover:bg-neutral-900/50">
+            </Link>
+            <Link href="/docs/api-reference/rate-limits" className="rounded-lg border border-neutral-800 px-3 py-2 hover:bg-neutral-900/50">
               Rate limits
-            </a>
-            <a href="/docs/api-reference/errors" className="rounded-lg border border-neutral-800 px-3 py-2 hover:bg-neutral-900/50">
+            </Link>
+            <Link href="/docs/api-reference/errors" className="rounded-lg border border-neutral-800 px-3 py-2 hover:bg-neutral-900/50">
               Errors
-            </a>
+            </Link>
           </div>
         </div>
       </section>
@@ -101,7 +102,7 @@ X-TokenLimit-Limit: 120000
 X-TokenLimit-Remaining: 84562
 X-TokenLimit-Reset: 1724551060`}</pre>
               <p className="mt-2 text-xs text-neutral-500">
-                See the <a className="underline" href="/docs/api-reference/rate-limits">Rate limits</a> page for semantics.
+                See the <Link className="underline" href="/docs/api-reference/rate-limits">Rate limits</Link> page for semantics.
               </p>
             </div>
 
@@ -248,18 +249,18 @@ print("signed by", pubkey.to_checksum_address())`}</pre>
       {/* NAV */}
       <section className="px-6 pb-16">
         <div className="mx-auto max-w-5xl flex flex-wrap gap-3">
-          <a href="/docs/api-reference/webhooks" className="rounded-lg border border-neutral-800 px-3 py-2 text-sm hover:bg-neutral-900/50">
+          <Link href="/docs/api-reference/webhooks" className="rounded-lg border border-neutral-800 px-3 py-2 text-sm hover:bg-neutral-900/50">
             Next: Webhooks
-          </a>
-          <a href="/docs/api-reference/rate-limits" className="rounded-lg border border-neutral-800 px-3 py-2 text-sm hover:bg-neutral-900/50">
+          </Link>
+          <Link href="/docs/api-reference/rate-limits" className="rounded-lg border border-neutral-800 px-3 py-2 text-sm hover:bg-neutral-900/50">
             Rate limits
-          </a>
-          <a href="/docs/api-reference/errors" className="rounded-lg border border-neutral-800 px-3 py-2 text-sm hover:bg-neutral-900/50">
+          </Link>
+          <Link href="/docs/api-reference/errors" className="rounded-lg border border-neutral-800 px-3 py-2 text-sm hover:bg-neutral-900/50">
             Errors
-          </a>
-          <a href="/docs/api-reference" className="rounded-lg border border-neutral-800 px-3 py-2 text-sm hover:bg-neutral-900/50">
+          </Link>
+          <Link href="/docs/api-reference" className="rounded-lg border border-neutral-800 px-3 py-2 text-sm hover:bg-neutral-900/50">
             API Index
-          </a>
+          </Link>
         </div>
       </section>
     </main>

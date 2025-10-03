@@ -1,5 +1,6 @@
 // app/docs/onchain/gpy-token/page.tsx
 
+import Link from "next/link";
 import type { CSSProperties } from "react";
 import { forModel } from "@/lib/pricing";
 export const dynamic = "force-dynamic";
@@ -86,7 +87,7 @@ export default async function DocsGpyTokenPage() {
               <Callout title="What this page is">
                 Implementation guidance for builders and auditors: formats,
                 parameters, and settlement flow. For a plain-English intro, see
-                the <a className="underline" href="/token">Token page</a>.
+                the <Link className="underline" href="/token">Token page</Link>.
               </Callout>
             </div>
 

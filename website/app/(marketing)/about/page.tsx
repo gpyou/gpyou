@@ -1,4 +1,5 @@
 // app/about/page.tsx
+import Link from "next/link";
 import type { CSSProperties } from "react";
 
 type CSSVars = {
@@ -90,8 +91,8 @@ export default function AboutPage() {
                 For the curious: the gateway counts prompt/output tokens, emits signed receipts, and aggregates them for weekly payouts to providers. You can always export your receipts.
               </p>
               <div className="mt-6 flex gap-3">
-                <a href="/docs/quickstart" className="rounded-xl border border-neutral-800 px-5 py-3 text-sm hover:bg-neutral-900/40">Quickstart</a>
-                <a href="/status" className="rounded-xl border border-neutral-800 px-5 py-3 text-sm hover:bg-neutral-900/40">Status</a>
+                <Link href="/docs/quickstart" className="rounded-xl border border-neutral-800 px-5 py-3 text-sm hover:bg-neutral-900/40">Quickstart</Link>
+                <Link href="/status" className="rounded-xl border border-neutral-800 px-5 py-3 text-sm hover:bg-neutral-900/40">Status</Link>
               </div>
             </div>
 
@@ -162,9 +163,9 @@ export default function AboutPage() {
             Legal note: GPYou will not conduct public sales of GPY in the U.S. Any fundraising, if pursued, follows
             applicable exemptions and filings.
           </p>
-          <a href="/docs/onchain/gpy-token" className="mt-4 inline-block text-sm underline underline-offset-4" style={{ color: "var(--c-verdigris)" }}>
+          <Link href="/docs/onchain/gpy-token" className="mt-4 inline-block text-sm underline underline-offset-4" style={{ color: "var(--c-verdigris)" }}>
             Read the litepaper →
-          </a>
+          </Link>
         </div>
       </section>
 
@@ -188,8 +189,8 @@ export default function AboutPage() {
             We publish progress notes in Changelog and measure ourselves against clear SLOs and acceptance criteria.
           </p>
           <div className="mt-4 flex gap-3">
-            <a href="/changelog" className="rounded-xl border border-neutral-800 px-5 py-3 text-sm hover:bg-neutral-900/40">Changelog</a>
-            <a href="/status" className="rounded-xl border border-neutral-800 px-5 py-3 text-sm hover:bg-neutral-900/40">Status</a>
+            <Link href="/changelog" className="rounded-xl border border-neutral-800 px-5 py-3 text-sm hover:bg-neutral-900/40">Changelog</Link>
+            <Link href="/status" className="rounded-xl border border-neutral-800 px-5 py-3 text-sm hover:bg-neutral-900/40">Status</Link>
           </div>
         </div>
       </section>
@@ -225,12 +226,12 @@ export default function AboutPage() {
             <span className="font-mono">{BRAND.apiBase}/v1</span>.
           </p>
           <div className="mt-6 flex items-center justify-center gap-3">
-            <a href="/auth/login" className="rounded-xl bg-[var(--c-copper)] px-5 py-3 text-sm font-medium text-neutral-900 hover:brightness-95">
+            <Link href="/auth/login" className="rounded-xl bg-[var(--c-copper)] px-5 py-3 text-sm font-medium text-neutral-900 hover:brightness-95">
               Get API Key
-            </a>
-            <a href="/playground" className="rounded-xl border border-neutral-800 px-5 py-3 text-sm hover:bg-neutral-900/40">
+            </Link>
+            <Link href="/playground" className="rounded-xl border border-neutral-800 px-5 py-3 text-sm hover:bg-neutral-900/40">
               Try the Playground
-            </a>
+            </Link>
           </div>
         </div>
       </section>

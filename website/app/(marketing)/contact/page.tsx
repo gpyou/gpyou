@@ -1,4 +1,5 @@
 // app/contact/page.tsx
+import Link from "next/link";
 import Breadcrumbs from "@/app/components/Breadcrumbs";
 
 export default function ContactPage() {
@@ -17,14 +18,14 @@ export default function ContactPage() {
               <div className="text-sm font-medium text-neutral-200">Developers</div>
               <div className="mt-1 text-sm text-neutral-400">Docs, API, and integration questions.</div>
               <div className="mt-3 text-sm">
-                <a className="text-cyan-300 hover:text-cyan-200" href="/docs">Docs</a>
+                <Link className="text-cyan-300 hover:text-cyan-200" href="/docs">Docs</Link>
               </div>
             </div>
             <div className="rounded-2xl border border-neutral-800 bg-neutral-900/40 p-5">
               <div className="text-sm font-medium text-neutral-200">Providers</div>
               <div className="mt-1 text-sm text-neutral-400">Run a node and earn GPY.</div>
               <div className="mt-3 text-sm">
-                <a className="text-cyan-300 hover:text-cyan-200" href="/providers/join">Join</a>
+                <Link className="text-cyan-300 hover:text-cyan-200" href="/providers/join">Join</Link>
               </div>
             </div>
           </div>

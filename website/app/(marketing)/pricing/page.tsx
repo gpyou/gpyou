@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import { usePricingClient } from "@/lib/pricing.client";
 
@@ -283,12 +284,12 @@ export default function PricingPage() {
             <div className="rounded-2xl border border-neutral-800 bg-neutral-950 p-5">
               <div className="flex items-center justify-between">
                 <div className="text-sm text-neutral-400">Your estimate</div>
-                <a
+                <Link
                   href="/auth/login"
                   className="rounded-lg bg-[var(--c-copper)] px-3 py-1.5 text-xs font-medium text-neutral-900 hover:brightness-95"
                 >
                   Get API Key
-                </a>
+                </Link>
               </div>
 
               <div className="mt-4 grid grid-cols-3 gap-2 text-center">
@@ -361,21 +362,21 @@ export default function PricingPage() {
             <span className="font-mono text-neutral-200">{BRAND.apiBase}/v1</span>.
           </p>
           <div className="mt-6 flex items-center justify-center gap-3">
-            <a
+            <Link
               href="/auth/login"
               className="rounded-xl bg-[var(--c-copper)] px-5 py-3 text-sm font-medium text-neutral-900 hover:brightness-95"
             >
               Get API Key
-            </a>
-            <a
+            </Link>
+            <Link
               href="/playground"
               className="rounded-xl border border-neutral-800 px-5 py-3 text-sm hover:bg-neutral-900/40"
             >
               Try the Playground
-            </a>
+            </Link>
           </div>
           <p className="mt-3 text-xs text-neutral-500">
-            Need a custom quote? <a className="underline underline-offset-4" href="/contact">Talk to us</a>.
+            Need a custom quote? <Link className="underline underline-offset-4" href="/contact">Talk to us</Link>.
           </p>
         </div>
       </section>
