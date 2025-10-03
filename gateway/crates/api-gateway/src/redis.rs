@@ -27,7 +27,11 @@ impl deadpool::managed::Manager for RedisManager {
         async move { client.get_multiplexed_async_connection().await }
     }
 
-    fn recycle(&self, conn: &mut Self::Type, _: &Metrics) -> impl Future<Output = RecycleResult<Self::Error>> + Send {
+    fn recycle(
+        &self,
+        conn: &mut Self::Type,
+        _: &Metrics,
+    ) -> impl Future<Output = RecycleResult<Self::Error>> + Send {
         async move {
             redis::cmd("PING")
                 .query_async::<Value>(conn)
@@ -46,5 +50,3 @@ pub async fn connect(url: &str) -> Result<RedisPool> {
         .build()?;
     Ok(pool)
 }
-
-

@@ -10,19 +10,19 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use clap::Parser;
 use ring::hmac;
-use sqlx::{postgres::PgRow, Row};
 use sqlx::{postgres::PgPoolOptions, PgPool};
+use sqlx::{postgres::PgRow, Row};
 use uuid::Uuid;
 
 #[tokio::main]
 async fn main() -> Result<()> {
-#[derive(Parser, Debug)]
-#[command(version, about = "Verify HMAC signature for a usage_receipts row")]
-struct Args {
-    /// Receipt UUID (v7)
-    #[arg(long, alias="receipt-id")]
-    id: Uuid,
-}
+    #[derive(Parser, Debug)]
+    #[command(version, about = "Verify HMAC signature for a usage_receipts row")]
+    struct Args {
+        /// Receipt UUID (v7)
+        #[arg(long, alias = "receipt-id")]
+        id: Uuid,
+    }
 
     let args = Args::parse();
     let args_id = args.id;
@@ -32,7 +32,10 @@ struct Args {
     dotenvy::dotenv().ok();
 
     let db_url = env::var("DATABASE_URL").context("DATABASE_URL is required")?;
-    let pool: PgPool = PgPoolOptions::new().max_connections(5).connect(&db_url).await?;
+    let pool: PgPool = PgPoolOptions::new()
+        .max_connections(5)
+        .connect(&db_url)
+        .await?;
 
     // Pull everything needed to verify signature. Column names follow migration.
     let row: PgRow = sqlx::query(
@@ -68,8 +71,10 @@ struct Args {
         println!("OK: receipt {} verified with kid {}", args_id, sig_kid);
         Ok(())
     } else {
-        bail!("FAIL: HMAC mismatch for receipt {} (kid {})", args_id, sig_kid)
+        bail!(
+            "FAIL: HMAC mismatch for receipt {} (kid {})",
+            args_id,
+            sig_kid
+        )
     }
 }
-
-

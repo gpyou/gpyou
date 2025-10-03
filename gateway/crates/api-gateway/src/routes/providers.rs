@@ -7,10 +7,10 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 use sqlx::Row;
-use tracing::{error, info};
-use uuid::Uuid;
 use std::path::{Path as FsPath, PathBuf};
 use tokio::process::Command as TokioCommand;
+use tracing::{error, info};
+use uuid::Uuid;
 
 use super::AppState;
 use crate::errors::ApiError;
@@ -18,7 +18,13 @@ use crate::provider_auth::ProviderAuth;
 use crate::ws::run_provider_ws;
 
 fn clamp_i64_to_i32(v: i64) -> i32 {
-    if v <= 0 { 0 } else if v >= i64::from(i32::MAX) { i32::MAX } else { v as i32 }
+    if v <= 0 {
+        0
+    } else if v >= i64::from(i32::MAX) {
+        i32::MAX
+    } else {
+        v as i32
+    }
 }
 
 #[cfg(test)]
@@ -97,14 +103,28 @@ pub async fn heartbeat(
         let mut vram_sum = 0i32;
         if !hb.gpus.is_empty() {
             for g in hb.gpus.iter() {
-                if let Some(p) = g.perf_norm { perf_sum += p as f64; count += 1; }
-                if let Some(v) = g.vram_gb { vram_sum += v; }
+                if let Some(p) = g.perf_norm {
+                    perf_sum += p as f64;
+                    count += 1;
+                }
+                if let Some(v) = g.vram_gb {
+                    vram_sum += v;
+                }
             }
         } else if let Some(ref g) = hb.gpu {
-            if let Some(p) = g.perf_norm { perf_sum += p as f64; count += 1; }
-            if let Some(v) = g.vram_gb { vram_sum += v; }
+            if let Some(p) = g.perf_norm {
+                perf_sum += p as f64;
+                count += 1;
+            }
+            if let Some(v) = g.vram_gb {
+                vram_sum += v;
+            }
         }
-        let avg = if count > 0 { perf_sum / (count as f64) } else { 1.0 };
+        let avg = if count > 0 {
+            perf_sum / (count as f64)
+        } else {
+            1.0
+        };
         (avg, vram_sum.max(0))
     };
     // upsert providers row
@@ -253,10 +273,14 @@ pub async fn ws_upgrade(
 
 // ===== Provider settings: LOCAL_LLM_DIR
 #[derive(Serialize)]
-pub struct ProviderSettingsResp { pub local_llm_dir: Option<String> }
+pub struct ProviderSettingsResp {
+    pub local_llm_dir: Option<String>,
+}
 
 #[derive(Deserialize)]
-pub struct ProviderSettingsSet { pub local_llm_dir: String }
+pub struct ProviderSettingsSet {
+    pub local_llm_dir: String,
+}
 
 pub async fn get_settings(
     State(state): State<AppState>,
@@ -277,30 +301,51 @@ pub async fn set_settings(
     Json(req): Json<ProviderSettingsSet>,
 ) -> Result<Json<ProviderSettingsResp>, ApiError> {
     let dir = req.local_llm_dir.trim();
-    if dir.is_empty() { return Err(ApiError::BadRequest("local_llm_dir is required".into())); }
+    if dir.is_empty() {
+        return Err(ApiError::BadRequest("local_llm_dir is required".into()));
+    }
     // Basic safety: require absolute path
-    if !FsPath::new(dir).is_absolute() { return Err(ApiError::BadRequest("local_llm_dir must be absolute".into())); }
+    if !FsPath::new(dir).is_absolute() {
+        return Err(ApiError::BadRequest(
+            "local_llm_dir must be absolute".into(),
+        ));
+    }
     sqlx::query("UPDATE providers SET local_llm_dir=$2, updated_at=now() WHERE id=$1")
         .bind(p.provider_id)
         .bind(dir)
         .execute(&state.db)
         .await
         .map_err(|e| ApiError::Anyhow(e.into()))?;
-    Ok(Json(ProviderSettingsResp { local_llm_dir: Some(dir.to_string()) }))
+    Ok(Json(ProviderSettingsResp {
+        local_llm_dir: Some(dir.to_string()),
+    }))
 }
 
 // ===== Storage info (free/total) for a base path
 #[derive(Serialize)]
-pub struct StorageInfo { pub base: String, pub mount: String, pub total_bytes: u64, pub free_bytes: u64 }
+pub struct StorageInfo {
+    pub base: String,
+    pub mount: String,
+    pub total_bytes: u64,
+    pub free_bytes: u64,
+}
 
 pub async fn storage_info(
     State(_state): State<AppState>,
     ProviderAuth(_p): ProviderAuth,
     axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>,
 ) -> Result<Json<StorageInfo>, ApiError> {
-    let Some(base) = q.get("base").map(|s| s.to_string()) else { return Err(ApiError::BadRequest("missing base".into())); };
-    let (mount, total, free) = disk_for_path(&base).ok_or_else(|| ApiError::Anyhow(anyhow::anyhow!("failed to determine disk for path")))?;
-    Ok(Json(StorageInfo { base, mount, total_bytes: total, free_bytes: free }))
+    let Some(base) = q.get("base").map(|s| s.to_string()) else {
+        return Err(ApiError::BadRequest("missing base".into()));
+    };
+    let (mount, total, free) = disk_for_path(&base)
+        .ok_or_else(|| ApiError::Anyhow(anyhow::anyhow!("failed to determine disk for path")))?;
+    Ok(Json(StorageInfo {
+        base,
+        mount,
+        total_bytes: total,
+        free_bytes: free,
+    }))
 }
 
 fn disk_for_path(path: &str) -> Option<(String, u64, u64)> {
@@ -327,14 +372,19 @@ fn disk_for_path(path: &str) -> Option<(String, u64, u64)> {
 #[derive(Deserialize)]
 pub struct ModelInstallReq {
     pub repo_id: String,
-    pub task: Option<String>,          // "generate" | "embed"
+    pub task: Option<String>, // "generate" | "embed"
     pub revision: Option<String>,
-    pub format: Option<String>,        // "hf" | "gguf"
+    pub format: Option<String>, // "hf" | "gguf"
     pub target_dir: String,
 }
 
 #[derive(Serialize)]
-pub struct ModelInstallResp { pub ok: bool, pub repo_id: String, pub target_dir: String, pub bytes: u64 }
+pub struct ModelInstallResp {
+    pub ok: bool,
+    pub repo_id: String,
+    pub target_dir: String,
+    pub bytes: u64,
+}
 
 pub async fn models_install(
     State(state): State<AppState>,
@@ -348,37 +398,62 @@ pub async fn models_install(
         .await
         .map_err(|e| ApiError::Anyhow(e.into()))?;
     let base_dir: Option<String> = row.try_get("local_llm_dir").ok();
-    let base_dir = base_dir.ok_or_else(|| ApiError::BadRequest("LOCAL_LLM_DIR not set; configure provider settings".into()))?;
+    let base_dir = base_dir.ok_or_else(|| {
+        ApiError::BadRequest("LOCAL_LLM_DIR not set; configure provider settings".into())
+    })?;
 
     // Validate target_dir is under base_dir (canonicalized)
     let target = FsPath::new(&req.target_dir);
-    if !target.is_absolute() { return Err(ApiError::BadRequest("target_dir must be absolute".into())); }
-    let canon_base = std::fs::canonicalize(&base_dir).unwrap_or_else(|_| FsPath::new(&base_dir).to_path_buf());
+    if !target.is_absolute() {
+        return Err(ApiError::BadRequest("target_dir must be absolute".into()));
+    }
+    let canon_base =
+        std::fs::canonicalize(&base_dir).unwrap_or_else(|_| FsPath::new(&base_dir).to_path_buf());
     // Ensure parent exists (create if needed)
-    if let Some(parent) = target.parent() { tokio::fs::create_dir_all(parent).await.map_err(|e| ApiError::Anyhow(e.into()))?; }
-    let canon_target = std::fs::canonicalize(&req.target_dir).unwrap_or_else(|_| target.to_path_buf());
+    if let Some(parent) = target.parent() {
+        tokio::fs::create_dir_all(parent)
+            .await
+            .map_err(|e| ApiError::Anyhow(e.into()))?;
+    }
+    let canon_target =
+        std::fs::canonicalize(&req.target_dir).unwrap_or_else(|_| target.to_path_buf());
     if !canon_target.starts_with(&canon_base) {
-        return Err(ApiError::BadRequest("target_dir must be under LOCAL_LLM_DIR".into()));
+        return Err(ApiError::BadRequest(
+            "target_dir must be under LOCAL_LLM_DIR".into(),
+        ));
     }
 
     // Disk check: require at least 1 GiB free
-    let (_mount, _total, free) = disk_for_path(&canon_target.to_string_lossy()).ok_or_else(|| ApiError::Anyhow(anyhow::anyhow!("disk not found for target")))?;
+    let (_mount, _total, free) = disk_for_path(&canon_target.to_string_lossy())
+        .ok_or_else(|| ApiError::Anyhow(anyhow::anyhow!("disk not found for target")))?;
     let min_free: u64 = 1_000_000_000; // 1 GB
     if free < min_free {
-        return Err(ApiError::BadRequest("insufficient free disk space (need >= 1GB)".into()));
+        return Err(ApiError::BadRequest(
+            "insufficient free disk space (need >= 1GB)".into(),
+        ));
     }
 
     // Run huggingface-cli download
     let mut cmd = TokioCommand::new("huggingface-cli");
-    cmd.arg("download").arg(&req.repo_id)
-        .arg("--local-dir").arg(&canon_target)
-        .arg("--local-dir-use-symlinks").arg("False");
-    if let Some(rev) = &req.revision { if !rev.trim().is_empty() { cmd.arg("--revision").arg(rev); } }
+    cmd.arg("download")
+        .arg(&req.repo_id)
+        .arg("--local-dir")
+        .arg(&canon_target)
+        .arg("--local-dir-use-symlinks")
+        .arg("False");
+    if let Some(rev) = &req.revision {
+        if !rev.trim().is_empty() {
+            cmd.arg("--revision").arg(rev);
+        }
+    }
 
     let output = cmd.output().await.map_err(|e| ApiError::Anyhow(e.into()))?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(ApiError::Anyhow(anyhow::anyhow!(format!("huggingface-cli failed: {}", stderr))));
+        return Err(ApiError::Anyhow(anyhow::anyhow!(format!(
+            "huggingface-cli failed: {}",
+            stderr
+        ))));
     }
 
     // Compute directory size
@@ -395,26 +470,47 @@ pub async fn models_install(
         "bytes": bytes,
         "installed_at": chrono::Utc::now().to_rfc3339(),
     });
-    if let Err(e) = tokio::fs::write(&meta_path, serde_json::to_vec_pretty(&meta_json).unwrap_or_default()).await {
+    if let Err(e) = tokio::fs::write(
+        &meta_path,
+        serde_json::to_vec_pretty(&meta_json).unwrap_or_default(),
+    )
+    .await
+    {
         tracing::warn!(error=?e, path=?meta_path, "failed to write model metadata file");
     }
 
     // TODO: For task=embed, orchestrate local embeddings server (vLLM/TEI) and advertise in heartbeat
 
-    Ok(Json(ModelInstallResp { ok: true, repo_id: req.repo_id, target_dir: canon_target.to_string_lossy().to_string(), bytes }))
+    Ok(Json(ModelInstallResp {
+        ok: true,
+        repo_id: req.repo_id,
+        target_dir: canon_target.to_string_lossy().to_string(),
+        bytes,
+    }))
 }
 
 async fn dir_size(path: &FsPath) -> Option<u64> {
     let mut total: u64 = 0;
     let mut dirs = vec![path.to_path_buf()];
     while let Some(d) = dirs.pop() {
-        let mut rd = match tokio::fs::read_dir(&d).await { Ok(r) => r, Err(_) => continue };
+        let mut rd = match tokio::fs::read_dir(&d).await {
+            Ok(r) => r,
+            Err(_) => continue,
+        };
         while let Ok(Some(ent)) = rd.next_entry().await {
             let p = ent.path();
-            match ent.file_type().await { Ok(ft) => {
-                if ft.is_dir() { dirs.push(p); }
-                else if ft.is_file() { if let Ok(meta) = ent.metadata().await { total = total.saturating_add(meta.len()); } }
-            }, Err(_) => continue }
+            match ent.file_type().await {
+                Ok(ft) => {
+                    if ft.is_dir() {
+                        dirs.push(p);
+                    } else if ft.is_file() {
+                        if let Ok(meta) = ent.metadata().await {
+                            total = total.saturating_add(meta.len());
+                        }
+                    }
+                }
+                Err(_) => continue,
+            }
         }
     }
     Some(total)
@@ -441,8 +537,7 @@ pub struct InstalledModelItem {
 pub async fn models_list(
     State(state): State<AppState>,
     ProviderAuth(p): ProviderAuth,
-)
--> Result<Json<Vec<InstalledModelItem>>, ApiError> {
+) -> Result<Json<Vec<InstalledModelItem>>, ApiError> {
     // Load provider base dir
     let row = sqlx::query("SELECT local_llm_dir FROM providers WHERE id=$1")
         .bind(p.provider_id)
@@ -450,34 +545,60 @@ pub async fn models_list(
         .await
         .map_err(|e| ApiError::Anyhow(e.into()))?;
     let base_dir: Option<String> = row.try_get("local_llm_dir").ok();
-    let base_dir = base_dir.ok_or_else(|| ApiError::BadRequest("LOCAL_LLM_DIR not set; configure provider settings".into()))?;
+    let base_dir = base_dir.ok_or_else(|| {
+        ApiError::BadRequest("LOCAL_LLM_DIR not set; configure provider settings".into())
+    })?;
 
     let base = FsPath::new(&base_dir);
     let mut items: Vec<InstalledModelItem> = Vec::new();
-    let mut rd = match tokio::fs::read_dir(base).await { Ok(r) => r, Err(e) => return Err(ApiError::Anyhow(e.into())) };
+    let mut rd = match tokio::fs::read_dir(base).await {
+        Ok(r) => r,
+        Err(e) => return Err(ApiError::Anyhow(e.into())),
+    };
     while let Ok(Some(ent)) = rd.next_entry().await {
         let pth = ent.path();
-        let Ok(ft) = ent.file_type().await else { continue };
-        if !ft.is_dir() { continue; }
+        let Ok(ft) = ent.file_type().await else {
+            continue;
+        };
+        if !ft.is_dir() {
+            continue;
+        }
         // Best-effort metadata
         let meta_file = pth.join(".gpy-model.json");
         let meta: Option<InstalledModelMeta> = match tokio::fs::read(&meta_file).await {
-            Ok(buf) => {
-                match serde_json::from_slice::<serde_json::Value>(&buf) {
-                    Ok(v) => Some(InstalledModelMeta {
-                        repo_id: v.get("repo_id").and_then(|x| x.as_str()).map(|s| s.to_string()),
-                        task: v.get("task").and_then(|x| x.as_str()).map(|s| s.to_string()),
-                        revision: v.get("revision").and_then(|x| x.as_str()).map(|s| s.to_string()),
-                        format: v.get("format").and_then(|x| x.as_str()).map(|s| s.to_string()),
-                        installed_at: v.get("installed_at").and_then(|x| x.as_str()).map(|s| s.to_string()),
-                    }),
-                    Err(_) => None,
-                }
-            }
+            Ok(buf) => match serde_json::from_slice::<serde_json::Value>(&buf) {
+                Ok(v) => Some(InstalledModelMeta {
+                    repo_id: v
+                        .get("repo_id")
+                        .and_then(|x| x.as_str())
+                        .map(|s| s.to_string()),
+                    task: v
+                        .get("task")
+                        .and_then(|x| x.as_str())
+                        .map(|s| s.to_string()),
+                    revision: v
+                        .get("revision")
+                        .and_then(|x| x.as_str())
+                        .map(|s| s.to_string()),
+                    format: v
+                        .get("format")
+                        .and_then(|x| x.as_str())
+                        .map(|s| s.to_string()),
+                    installed_at: v
+                        .get("installed_at")
+                        .and_then(|x| x.as_str())
+                        .map(|s| s.to_string()),
+                }),
+                Err(_) => None,
+            },
             Err(_) => None,
         };
         let bytes = dir_size(&pth).await.unwrap_or(0);
-        let name = pth.file_name().and_then(|s| s.to_str()).unwrap_or("").to_string();
+        let name = pth
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .to_string();
         items.push(InstalledModelItem {
             name,
             path: pth.to_string_lossy().to_string(),
@@ -486,7 +607,7 @@ pub async fn models_list(
         });
     }
     // Sort by name for stable output
-    items.sort_by(|a,b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    items.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
     Ok(Json(items))
 }
 
@@ -500,7 +621,12 @@ pub struct VllmLaunchReq {
 }
 
 #[derive(Serialize)]
-pub struct VllmLaunchResp { pub ok: bool, pub applied: bool, pub command: String, pub base_url: String }
+pub struct VllmLaunchResp {
+    pub ok: bool,
+    pub applied: bool,
+    pub command: String,
+    pub base_url: String,
+}
 
 /// Best-effort: for local development only, attempt to (re)create the vLLM service using docker compose,
 /// pointing it at the requested model directory. Requires docker to be available on the host where the
@@ -513,9 +639,13 @@ pub async fn vllm_launch(
 ) -> Result<Json<VllmLaunchResp>, ApiError> {
     // Only permit in dev/debug environments
     let allow_dev = cfg!(debug_assertions)
-        || std::env::var("ENV").map(|v| v != "production").unwrap_or(false);
+        || std::env::var("ENV")
+            .map(|v| v != "production")
+            .unwrap_or(false);
     if !allow_dev {
-        return Err(ApiError::BadRequest("vLLM launch is only available in development".into()));
+        return Err(ApiError::BadRequest(
+            "vLLM launch is only available in development".into(),
+        ));
     }
 
     // Load provider base dir
@@ -525,7 +655,9 @@ pub async fn vllm_launch(
         .await
         .map_err(|e| ApiError::Anyhow(e.into()))?;
     let base_dir: Option<String> = row.try_get("local_llm_dir").ok();
-    let base_dir = base_dir.ok_or_else(|| ApiError::BadRequest("LOCAL_LLM_DIR not set; configure provider settings".into()))?;
+    let base_dir = base_dir.ok_or_else(|| {
+        ApiError::BadRequest("LOCAL_LLM_DIR not set; configure provider settings".into())
+    })?;
 
     // Resolve requested path
     let model_path = req
@@ -535,13 +667,18 @@ pub async fn vllm_launch(
     if !target.is_absolute() {
         return Err(ApiError::BadRequest("model_path must be absolute".into()));
     }
-    let canon_base = std::fs::canonicalize(&base_dir).unwrap_or_else(|_| FsPath::new(&base_dir).to_path_buf());
+    let canon_base =
+        std::fs::canonicalize(&base_dir).unwrap_or_else(|_| FsPath::new(&base_dir).to_path_buf());
     let canon_tgt = std::fs::canonicalize(&model_path).unwrap_or_else(|_| target.to_path_buf());
     if !canon_tgt.starts_with(&canon_base) {
-        return Err(ApiError::BadRequest("model_path must be under LOCAL_LLM_DIR".into()));
+        return Err(ApiError::BadRequest(
+            "model_path must be under LOCAL_LLM_DIR".into(),
+        ));
     }
     if !canon_tgt.is_dir() {
-        return Err(ApiError::BadRequest("model_path must be a directory".into()));
+        return Err(ApiError::BadRequest(
+            "model_path must be a directory".into(),
+        ));
     }
 
     // Compute in-container path (bind mounted as /models in simnet compose)
@@ -565,8 +702,15 @@ pub async fn vllm_launch(
             canon_base.to_string_lossy(),
             vllm_model_path_in_container
         );
-        let base_url = req.base_url.unwrap_or_else(|| "http://127.0.0.1:8000/v1".to_string());
-        return Ok(Json(VllmLaunchResp { ok: true, applied: false, command, base_url }));
+        let base_url = req
+            .base_url
+            .unwrap_or_else(|| "http://127.0.0.1:8000/v1".to_string());
+        return Ok(Json(VllmLaunchResp {
+            ok: true,
+            applied: false,
+            command,
+            base_url,
+        }));
     };
 
     // Try docker compose plugin first; fallback to docker-compose binary
@@ -577,27 +721,46 @@ pub async fn vllm_launch(
 
     // docker compose -f <file> up -d vllm
     let mut cmd = TokioCommand::new("docker");
-    cmd.arg("compose").arg("-f").arg(compose_file).arg("up").arg("-d").arg("vllm");
+    cmd.arg("compose")
+        .arg("-f")
+        .arg(compose_file)
+        .arg("up")
+        .arg("-d")
+        .arg("vllm");
     cmd.envs(envs.iter().cloned());
     let applied = match cmd.output().await {
         Ok(out) if out.status.success() => true,
         _ => {
             let mut cmd2 = TokioCommand::new("docker-compose");
-            cmd2.arg("-f").arg(compose_file).arg("up").arg("-d").arg("vllm");
+            cmd2.arg("-f")
+                .arg(compose_file)
+                .arg("up")
+                .arg("-d")
+                .arg("vllm");
             cmd2.envs(envs.iter().cloned());
-            let out2 = cmd2.output().await.map_err(|e| ApiError::Anyhow(e.into()))?;
+            let out2 = cmd2
+                .output()
+                .await
+                .map_err(|e| ApiError::Anyhow(e.into()))?;
             out2.status.success()
         }
     };
 
-    let base_url = req.base_url.unwrap_or_else(|| "http://127.0.0.1:8000/v1".to_string());
+    let base_url = req
+        .base_url
+        .unwrap_or_else(|| "http://127.0.0.1:8000/v1".to_string());
     let command = format!(
         "LOCAL_LLM_DIR='{}' VLLM_MODEL_PATH='{}' docker compose -f {} up -d vllm",
         canon_base.to_string_lossy(),
         vllm_model_path_in_container,
         compose_file
     );
-    Ok(Json(VllmLaunchResp { ok: true, applied, command, base_url }))
+    Ok(Json(VllmLaunchResp {
+        ok: true,
+        applied,
+        command,
+        base_url,
+    }))
 }
 
 /// Optional progress pings (store last_progress & keepalive)
@@ -615,7 +778,11 @@ pub async fn lease_progress(
     Json(pg): Json<ProgressPing>,
 ) -> Result<String, ApiError> {
     // Update last_progress and opportunistically mark winner on first progress.
-    let mut tx = state.db.begin().await.map_err(|e| ApiError::Anyhow(e.into()))?;
+    let mut tx = state
+        .db
+        .begin()
+        .await
+        .map_err(|e| ApiError::Anyhow(e.into()))?;
 
     // Resolve context
     let row = sqlx::query("SELECT job_id, is_winner FROM studio_leases WHERE id=$1")
@@ -623,7 +790,9 @@ pub async fn lease_progress(
         .fetch_optional(&mut *tx)
         .await
         .map_err(|e| ApiError::Anyhow(e.into()))?;
-    let Some(r) = row else { return Err(ApiError::Anyhow(anyhow::anyhow!("lease not found"))); };
+    let Some(r) = row else {
+        return Err(ApiError::Anyhow(anyhow::anyhow!("lease not found")));
+    };
     let job_id: Uuid = r.get("job_id");
     let already_winner: bool = r.get("is_winner");
 
@@ -671,8 +840,12 @@ pub async fn lease_progress(
                 // Unique violation means some other lease already won. Ignore.
                 if let Some(db_err) = e.as_database_error() {
                     let is_unique = db_err.code().map(|code| code == "23505").unwrap_or(false);
-                    if !is_unique { return Err(ApiError::Anyhow(e.into())); }
-                } else { return Err(ApiError::Anyhow(e.into())); }
+                    if !is_unique {
+                        return Err(ApiError::Anyhow(e.into()));
+                    }
+                } else {
+                    return Err(ApiError::Anyhow(e.into()));
+                }
             }
             _ => {}
         }
@@ -681,7 +854,13 @@ pub async fn lease_progress(
     tx.commit().await.map_err(|e| ApiError::Anyhow(e.into()))?;
 
     // Fan out SSE progress (best effort)
-    crate::studio::events::publish_progress(job_id, None, pg.stage.as_deref(), pg.note.as_deref(), None);
+    crate::studio::events::publish_progress(
+        job_id,
+        None,
+        pg.stage.as_deref(),
+        pg.note.as_deref(),
+        None,
+    );
     Ok("ok".into())
 }
 
@@ -799,14 +978,21 @@ pub async fn lease_complete(
     }
 
     // Moderation pass after outputs recorded
-    let moderation = match crate::studio::moderation::moderate_outputs(&state.db, &state.cfg, job_id).await {
-        Ok(rec) => Some(rec),
-        Err(e) => { tracing::error!(error=?e, ?job_id, "moderation failed"); None }
-    };
+    let moderation =
+        match crate::studio::moderation::moderate_outputs(&state.db, &state.cfg, job_id).await {
+            Ok(rec) => Some(rec),
+            Err(e) => {
+                tracing::error!(error=?e, ?job_id, "moderation failed");
+                None
+            }
+        };
 
     // On hard-fail: mark job FAILED and refund any reservation.
     if let Some(rec) = &moderation {
-        if matches!(rec.decision, crate::studio::moderation::ModerationDecision::HardFail) {
+        if matches!(
+            rec.decision,
+            crate::studio::moderation::ModerationDecision::HardFail
+        ) {
             let _ = sqlx::query("UPDATE studio_jobs SET status='FAILED', error=COALESCE(error,'blocked_by_moderation') WHERE id=$1")
                 .bind(job_id)
                 .execute(&mut *tx)
@@ -824,7 +1010,9 @@ pub async fn lease_complete(
         let usd = wu_final * crate::pricing::usd_per_wu();
         let credits_final = crate::billing::usd_to_credits_ceil(usd, state.cfg.usd_per_credit);
         if done.ok {
-            let _ = crate::billing::ledger::finalize_for_job(&state.db, res_tx, credits_final, job_id).await;
+            let _ =
+                crate::billing::ledger::finalize_for_job(&state.db, res_tx, credits_final, job_id)
+                    .await;
         } else {
             let _ = crate::billing::ledger::refund_reservation(&state.db, res_tx, job_id).await;
         }
@@ -854,13 +1042,14 @@ pub async fn lease_complete(
     match crate::receipts::load_hmac_key(&state.db, &state.cfg.hmac_active_kid).await {
         Ok(hkey) => {
             let signed = crate::receipts::sign_receipt_body(&body, &hkey);
-            let (input_bytes_i64, output_bytes_i64) = match crate::routes::studio::job_asset_bytes(&state.db, job_id).await {
-                Ok(bytes) => bytes,
-                Err(e) => {
-                    error!(error=?e, ?job_id, "failed to load studio asset bytes");
-                    (0, 0)
-                }
-            };
+            let (input_bytes_i64, output_bytes_i64) =
+                match crate::routes::studio::job_asset_bytes(&state.db, job_id).await {
+                    Ok(bytes) => bytes,
+                    Err(e) => {
+                        error!(error=?e, ?job_id, "failed to load studio asset bytes");
+                        (0, 0)
+                    }
+                };
             let input_bytes = clamp_i64_to_i32(input_bytes_i64);
             let output_bytes = clamp_i64_to_i32(output_bytes_i64);
             let extras = crate::receipts::ReceiptExtras {
@@ -912,7 +1101,11 @@ pub async fn lease_complete(
 }
 
 #[derive(Serialize)]
-pub struct LeaseStatusResp { pub lease_id: Uuid, pub status: String, pub job_status: String }
+pub struct LeaseStatusResp {
+    pub lease_id: Uuid,
+    pub status: String,
+    pub job_status: String,
+}
 
 /// Provider can poll lease/job status to react to cancel promptly.
 pub async fn lease_get(
@@ -937,7 +1130,11 @@ pub async fn lease_get(
     if let Some(r) = row {
         let lease_status: String = r.get("lease_status");
         let job_status: String = r.get("job_status");
-        Ok(Json(LeaseStatusResp { lease_id, status: lease_status, job_status }))
+        Ok(Json(LeaseStatusResp {
+            lease_id,
+            status: lease_status,
+            job_status,
+        }))
     } else {
         Err(ApiError::Anyhow(anyhow::anyhow!("not found")))
     }

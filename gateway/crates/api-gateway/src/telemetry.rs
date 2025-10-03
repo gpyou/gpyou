@@ -15,5 +15,3 @@ pub fn init(service_name: &str) {
 pub fn shutdown() {
     // no-op for console-only
 }
-
-

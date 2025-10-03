@@ -1,6 +1,6 @@
 use axum::{
     extract::FromRequestParts,
-    http::{request::Parts, StatusCode, header},
+    http::{header, request::Parts, StatusCode},
 };
 use std::future::Future;
 
@@ -25,7 +25,9 @@ impl FromRequestParts<crate::routes::AppState> for Admin {
             .map(str::to_owned)
             .unwrap_or_default();
         let allow_dev_override = cfg!(debug_assertions)
-            || std::env::var("ENV").map(|v| v != "production").unwrap_or(false);
+            || std::env::var("ENV")
+                .map(|v| v != "production")
+                .unwrap_or(false);
         let dev_key = state.cfg.dev_override_api_key.clone();
 
         let fut = SessionAuth::from_request_parts(parts, state);

@@ -1,14 +1,23 @@
 use prometheus::{register_int_counter, IntCounter};
-use tracing::{error, info};
 use sqlx::Row;
+use tracing::{error, info};
 
 use crate::routes::AppState;
 
-static JANITOR_DELETED_OBJECTS: once_cell::sync::Lazy<IntCounter> = once_cell::sync::Lazy::new(|| {
-    register_int_counter!("janitor_deleted_objects_total", "Total S3 objects deleted by janitor").unwrap()
-});
+static JANITOR_DELETED_OBJECTS: once_cell::sync::Lazy<IntCounter> =
+    once_cell::sync::Lazy::new(|| {
+        register_int_counter!(
+            "janitor_deleted_objects_total",
+            "Total S3 objects deleted by janitor"
+        )
+        .unwrap()
+    });
 static JANITOR_PURGED_ROWS: once_cell::sync::Lazy<IntCounter> = once_cell::sync::Lazy::new(|| {
-    register_int_counter!("janitor_purged_rows_total", "Total DB rows purged by janitor").unwrap()
+    register_int_counter!(
+        "janitor_purged_rows_total",
+        "Total DB rows purged by janitor"
+    )
+    .unwrap()
 });
 
 pub async fn run_storage_janitor(state: AppState, cancel: tokio_util::sync::CancellationToken) {
@@ -52,6 +61,6 @@ pub async fn sweep_once(state: &AppState) -> anyhow::Result<()> {
             }
         }
     }
-    info!(count=rows.len(), "janitor sweep completed");
+    info!(count = rows.len(), "janitor sweep completed");
     Ok(())
 }

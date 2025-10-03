@@ -5,9 +5,9 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum StudioKind {
-    ImageGenerate,      // txt2img / img2img
-    ImageUpscale,       // 2x/4x, tile-based
-    VideoGenerate,      // text→video (or img→video)
+    ImageGenerate, // txt2img / img2img
+    ImageUpscale,  // 2x/4x, tile-based
+    VideoGenerate, // text→video (or img→video)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -52,5 +52,3 @@ pub struct CreateStudioJobResp {
     pub status: String,
     pub estimate: StudioEstimate,
 }
-
-

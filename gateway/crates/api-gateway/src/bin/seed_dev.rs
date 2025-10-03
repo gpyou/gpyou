@@ -6,7 +6,10 @@ use argon2::{Argon2, PasswordHasher};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use clap::Parser;
-use password_hash::{rand_core::{OsRng, RngCore}, SaltString};
+use password_hash::{
+    rand_core::{OsRng, RngCore},
+    SaltString,
+};
 use sqlx::{postgres::PgPoolOptions, PgPool};
 use uuid::Uuid;
 
@@ -36,15 +39,17 @@ async fn main() -> Result<()> {
     dotenvy::dotenv().ok();
 
     let db_url = env::var("DATABASE_URL").context("DATABASE_URL is required")?;
-    let pool: PgPool = PgPoolOptions::new().max_connections(5).connect(&db_url).await?;
+    let pool: PgPool = PgPoolOptions::new()
+        .max_connections(5)
+        .connect(&db_url)
+        .await?;
 
     // 1) Project (schema has no region_defaults → insert only name)
-    let project_id: Uuid = sqlx::query_scalar::<_, Uuid>(
-        r#"INSERT INTO projects (name) VALUES ($1) RETURNING id"#,
-    )
-    .bind(&project_name)
-    .fetch_one(&pool)
-    .await?;
+    let project_id: Uuid =
+        sqlx::query_scalar::<_, Uuid>(r#"INSERT INTO projects (name) VALUES ($1) RETURNING id"#)
+            .bind(&project_name)
+            .fetch_one(&pool)
+            .await?;
 
     // 2) API Key: Argon2 PHC string → store as bytes because column is BYTEA
     let salt = SaltString::generate(&mut OsRng);
@@ -66,7 +71,7 @@ async fn main() -> Result<()> {
     .bind(project_id)
     .bind(&prefix)
     .bind(phc.as_bytes()) // BYTEA expects &[u8]
-    .bind(&scopes[..])    // text[] expects &[String]
+    .bind(&scopes[..]) // text[] expects &[String]
     .fetch_one(&pool)
     .await?;
 
@@ -94,5 +99,3 @@ async fn main() -> Result<()> {
 
     Ok(())
 }
-
-

@@ -3,8 +3,15 @@ use uuid::Uuid;
 
 #[tokio::test]
 async fn override_precedence_latest_wins() {
-    let db_url = match std::env::var("TEST_DATABASE_URL") { Ok(url) => url, Err(_) => return };
-    let db = PgPoolOptions::new().max_connections(5).connect(&db_url).await.unwrap();
+    let db_url = match std::env::var("TEST_DATABASE_URL") {
+        Ok(url) => url,
+        Err(_) => return,
+    };
+    let db = PgPoolOptions::new()
+        .max_connections(5)
+        .connect(&db_url)
+        .await
+        .unwrap();
     sqlx::migrate!("../../migrations").run(&db).await.unwrap();
 
     let provider_id = Uuid::new_v4();
@@ -37,8 +44,15 @@ async fn override_precedence_latest_wins() {
 
 #[tokio::test]
 async fn ttl_expiry_removes_rows() {
-    let db_url = match std::env::var("TEST_DATABASE_URL") { Ok(url) => url, Err(_) => return };
-    let db = PgPoolOptions::new().max_connections(5).connect(&db_url).await.unwrap();
+    let db_url = match std::env::var("TEST_DATABASE_URL") {
+        Ok(url) => url,
+        Err(_) => return,
+    };
+    let db = PgPoolOptions::new()
+        .max_connections(5)
+        .connect(&db_url)
+        .await
+        .unwrap();
     sqlx::migrate!("../../migrations").run(&db).await.unwrap();
 
     let provider_id = Uuid::new_v4();
@@ -64,14 +78,18 @@ async fn ttl_expiry_removes_rows() {
             )
             DELETE FROM provider_pricing p USING expired e WHERE p.ctid = e.ctid
             RETURNING 1"#,
-    ).fetch_all(&db).await.unwrap();
+    )
+    .fetch_all(&db)
+    .await
+    .unwrap();
     assert!(deleted.len() > 0);
 
     // Ensure no active row in view
     let rows = sqlx::query("SELECT 1 FROM current_provider_pricing WHERE provider=$1 AND model=$2")
         .bind(provider_id.to_string())
         .bind("m2")
-        .fetch_all(&db).await.unwrap();
+        .fetch_all(&db)
+        .await
+        .unwrap();
     assert!(rows.is_empty());
 }
-

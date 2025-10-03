@@ -1,14 +1,18 @@
 use aws_config::Region;
 use aws_credential_types::Credentials;
-use aws_sdk_s3::{Client, config::Builder as S3ConfigBuilder};
+use aws_sdk_s3::{config::Builder as S3ConfigBuilder, Client};
 use std::time::Duration;
 
-use crate::config::Config;
 use super::PresignedUrl;
+use crate::config::Config;
 
 async fn client_from_cfg(cfg: &Config) -> anyhow::Result<Client> {
-    let region = cfg.s3_region.clone().unwrap_or_else(|| "us-east-1".to_string());
-    let mut base_cfg = aws_config::defaults(aws_config::BehaviorVersion::latest()).region(Region::new(region));
+    let region = cfg
+        .s3_region
+        .clone()
+        .unwrap_or_else(|| "us-east-1".to_string());
+    let mut base_cfg =
+        aws_config::defaults(aws_config::BehaviorVersion::latest()).region(Region::new(region));
 
     // Static credentials
     if let (Some(ak), Some(sk)) = (cfg.s3_access_key.clone(), cfg.s3_secret_key.clone()) {
@@ -46,7 +50,9 @@ pub async fn presign_put(
         req = req.metadata("sha256", sha.to_string());
     }
     let presigned = req
-        .presigned(aws_sdk_s3::presigning::PresigningConfig::expires_in(Duration::from_secs(ttl_secs))?)
+        .presigned(aws_sdk_s3::presigning::PresigningConfig::expires_in(
+            Duration::from_secs(ttl_secs),
+        )?)
         .await?;
     let url = presigned.uri().to_string();
     let mut headers = std::collections::HashMap::new();
@@ -54,7 +60,12 @@ pub async fn presign_put(
     if let Some(sha) = sha256_opt {
         headers.insert("x-amz-meta-sha256".into(), sha.to_string());
     }
-    Ok(PresignedUrl { url, headers, bucket: bucket.to_string(), object_key: key.to_string() })
+    Ok(PresignedUrl {
+        url,
+        headers,
+        bucket: bucket.to_string(),
+        object_key: key.to_string(),
+    })
 }
 
 pub async fn presign_get(cfg: &Config, bucket: &str, key: &str) -> anyhow::Result<PresignedUrl> {
@@ -64,19 +75,35 @@ pub async fn presign_get(cfg: &Config, bucket: &str, key: &str) -> anyhow::Resul
         .get_object()
         .bucket(bucket)
         .key(key)
-        .presigned(aws_sdk_s3::presigning::PresigningConfig::expires_in(Duration::from_secs(ttl_secs))?)
+        .presigned(aws_sdk_s3::presigning::PresigningConfig::expires_in(
+            Duration::from_secs(ttl_secs),
+        )?)
         .await?;
     let url = presigned.uri().to_string();
-    Ok(PresignedUrl { url, headers: Default::default(), bucket: bucket.to_string(), object_key: key.to_string() })
+    Ok(PresignedUrl {
+        url,
+        headers: Default::default(),
+        bucket: bucket.to_string(),
+        object_key: key.to_string(),
+    })
 }
 
 pub async fn delete_object(cfg: &Config, bucket: &str, key: &str) -> anyhow::Result<()> {
     let client = client_from_cfg(cfg).await?;
-    let _ = client.delete_object().bucket(bucket).key(key).send().await?;
+    let _ = client
+        .delete_object()
+        .bucket(bucket)
+        .key(key)
+        .send()
+        .await?;
     Ok(())
 }
 
-pub async fn get_object_bytes(cfg: &Config, bucket: &str, key: &str) -> anyhow::Result<bytes::Bytes> {
+pub async fn get_object_bytes(
+    cfg: &Config,
+    bucket: &str,
+    key: &str,
+) -> anyhow::Result<bytes::Bytes> {
     let client = client_from_cfg(cfg).await?;
     let obj = client.get_object().bucket(bucket).key(key).send().await?;
     let data = obj.body.collect().await?.into_bytes();
@@ -113,15 +140,23 @@ pub async fn list_keys_with_suffix(
     let mut continuation: Option<String> = None;
     loop {
         let mut req = client.list_objects_v2().bucket(bucket).prefix(prefix);
-        if let Some(token) = continuation.as_deref() { req = req.continuation_token(token.to_string()); }
+        if let Some(token) = continuation.as_deref() {
+            req = req.continuation_token(token.to_string());
+        }
         let resp = req.send().await?;
         let contents = resp.contents();
         for obj in contents {
             if let Some(k) = obj.key() {
-                if k.ends_with(suffix) { out.push(k.to_string()); }
+                if k.ends_with(suffix) {
+                    out.push(k.to_string());
+                }
             }
         }
-        if resp.is_truncated().unwrap_or(false) { continuation = resp.next_continuation_token().map(|s| s.to_string()); } else { break; }
+        if resp.is_truncated().unwrap_or(false) {
+            continuation = resp.next_continuation_token().map(|s| s.to_string());
+        } else {
+            break;
+        }
     }
     Ok(out)
 }

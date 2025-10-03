@@ -46,7 +46,9 @@ pub struct PublicPricingResponse {
 
 /// GET /v1/pricing → expose effective model+region prices in credits + Studio WU
 /// Cache-Control: public, max-age=60, stale-while-revalidate=60
-pub async fn public_pricing(State(state): State<AppState>) -> (HeaderMap, Json<PublicPricingResponse>) {
+pub async fn public_pricing(
+    State(state): State<AppState>,
+) -> (HeaderMap, Json<PublicPricingResponse>) {
     // 1) Load current provider pricing: (model, region) → list of USD/1k output asks
     let rows = sqlx::query(
         "SELECT model, COALESCE(region,'global') AS region, price_usd_per_1k_output FROM current_provider_pricing",
@@ -70,7 +72,11 @@ pub async fn public_pricing(State(state): State<AppState>) -> (HeaderMap, Json<P
         .into_iter()
         .map(|((model, region), mut vals)| {
             vals.sort_by(|a, b| a.partial_cmp(b).unwrap());
-            let median = if vals.is_empty() { 0.0 } else { vals[vals.len() / 2] };
+            let median = if vals.is_empty() {
+                0.0
+            } else {
+                vals[vals.len() / 2]
+            };
             // Convert to credits and round up
             let raw_credits = median / usd_per_credit;
             let per1k = pricing::round_ceil_credits(raw_credits, cfg_step_per_1k);
@@ -102,9 +108,17 @@ pub async fn public_pricing(State(state): State<AppState>) -> (HeaderMap, Json<P
     let cfg_step_per_wu = pricing::EngineConfig::default().round_step_per_wu;
     let per_wu_usd = pricing::usd_per_wu();
     let per_wu_cr = pricing::round_ceil_credits(per_wu_usd / usd_per_credit, cfg_step_per_wu);
-    let studio_wu = vec![StudioWURate { op: "wu".into(), model_id: None, wu_credits: per_wu_cr }];
+    let studio_wu = vec![StudioWURate {
+        op: "wu".into(),
+        model_id: None,
+        wu_credits: per_wu_cr,
+    }];
 
-    let body = PublicPricingResponse { updated_at: chrono::Utc::now(), models, studio_wu };
+    let body = PublicPricingResponse {
+        updated_at: chrono::Utc::now(),
+        models,
+        studio_wu,
+    };
 
     // 5) Cache headers per spec
     let mut headers = HeaderMap::new();
@@ -136,7 +150,9 @@ pub struct PublicPricingModelsResponse {
 }
 
 /// GET /v1/pricing/models → effective model prices in credits with TTL hints
-pub async fn public_pricing_models(State(state): State<AppState>) -> Json<PublicPricingModelsResponse> {
+pub async fn public_pricing_models(
+    State(state): State<AppState>,
+) -> Json<PublicPricingModelsResponse> {
     // Gather current bids including expiry
     let rows = sqlx::query(
         "SELECT model, COALESCE(region,'global') AS region, price_usd_per_1k_output, expires_at FROM current_provider_pricing",
@@ -146,13 +162,18 @@ pub async fn public_pricing_models(State(state): State<AppState>) -> Json<Public
     .unwrap_or_default();
 
     // Group by (model, region)
-    let mut groups: BTreeMap<(String, String), Vec<(f64, Option<chrono::DateTime<chrono::Utc>>)>> = BTreeMap::new();
+    let mut groups: BTreeMap<(String, String), Vec<(f64, Option<chrono::DateTime<chrono::Utc>>)>> =
+        BTreeMap::new();
     for row in rows {
         let model: String = row.get("model");
         let region: String = row.get("region");
         let price: f64 = row.get("price_usd_per_1k_output");
-        let expires_at: Option<chrono::DateTime<chrono::Utc>> = row.try_get("expires_at").ok().flatten();
-        groups.entry((model, region)).or_default().push((price, expires_at));
+        let expires_at: Option<chrono::DateTime<chrono::Utc>> =
+            row.try_get("expires_at").ok().flatten();
+        groups
+            .entry((model, region))
+            .or_default()
+            .push((price, expires_at));
     }
 
     // Compute median price and the TTL of that median bid
@@ -164,11 +185,20 @@ pub async fn public_pricing_models(State(state): State<AppState>) -> Json<Public
         .map(|((model, region), mut rows)| {
             rows.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
             let mid = if rows.is_empty() { 0 } else { rows.len() / 2 };
-            let (median_price, median_exp) = if rows.is_empty() { (0.0, None) } else { rows[mid].clone() };
+            let (median_price, median_exp) = if rows.is_empty() {
+                (0.0, None)
+            } else {
+                rows[mid].clone()
+            };
             let raw_credits = median_price / usd_per_credit;
             let per1k = pricing::round_ceil_credits(raw_credits, step);
             let ttl_secs = median_exp.map(|t| (t - now).num_seconds().max(0));
-            PublicModelPriceWithTTL { model_id: model, region, per_1k_tokens_credits: per1k, ttl_secs }
+            PublicModelPriceWithTTL {
+                model_id: model,
+                region,
+                per_1k_tokens_credits: per1k,
+                ttl_secs,
+            }
         })
         .collect();
 
@@ -178,11 +208,19 @@ pub async fn public_pricing_models(State(state): State<AppState>) -> Json<Public
             let spec = pricing::for_model(base);
             let raw_credits = spec.usd_per_1k_output / usd_per_credit;
             let per1k = pricing::round_ceil_credits(raw_credits, step);
-            models.push(PublicModelPriceWithTTL { model_id: base.to_string(), region: "global".into(), per_1k_tokens_credits: per1k, ttl_secs: None });
+            models.push(PublicModelPriceWithTTL {
+                model_id: base.to_string(),
+                region: "global".into(),
+                per_1k_tokens_credits: per1k,
+                ttl_secs: None,
+            });
         }
     }
 
-    Json(PublicPricingModelsResponse { updated_at: now, models })
+    Json(PublicPricingModelsResponse {
+        updated_at: now,
+        models,
+    })
 }
 
 // --- Admin overrides ---
@@ -203,7 +241,9 @@ pub struct AdminOverrideCreate {
 }
 
 #[derive(serde::Deserialize, serde::Serialize)]
-pub struct AdminOverrideCreateResp { pub id: Uuid }
+pub struct AdminOverrideCreateResp {
+    pub id: Uuid,
+}
 
 pub async fn admin_override_create(
     State(state): State<AppState>,

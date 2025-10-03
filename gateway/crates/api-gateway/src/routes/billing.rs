@@ -1,10 +1,13 @@
 // crates/api-gateway/src/routes/billing.rs
 use anyhow::anyhow;
-use axum::{extract::{Path, Query, State}, Json};
+use axum::{
+    extract::{Path, Query, State},
+    Json,
+};
 use serde::{Deserialize, Serialize};
+use sqlx::Row;
 use stripe::Client as StripeClient;
 use uuid::Uuid;
-use sqlx::Row;
 
 use super::AppState;
 use crate::types::openai::{ChatCompletionRequest, EmbeddingsRequest};
@@ -189,7 +192,12 @@ pub async fn credits_checkout(
     let web_base = std::env::var("WEB_ORIGIN")
         .ok()
         .or_else(|| std::env::var("CORS_ORIGINS").ok())
-        .and_then(|v| v.split(',').map(|s| s.trim()).find(|s| !s.is_empty()).map(|s| s.to_string()))
+        .and_then(|v| {
+            v.split(',')
+                .map(|s| s.trim())
+                .find(|s| !s.is_empty())
+                .map(|s| s.to_string())
+        })
         .unwrap_or_else(|| "http://localhost:3000".to_string());
     let web_base = web_base.trim_end_matches('/');
     let success_url = format!("{}/dashboard/billing/credits/success", web_base);
@@ -284,16 +292,20 @@ pub async fn credits_summary(
         for r in rows {
             recent.push(TxItem {
                 id: r.get("id"),
-                kind: r.get::<String,_>("kind"),
-                amount: r.get::<i64,_>("amount"),
-                balance_after: r.get::<i64,_>("balance_after"),
-                reference: r.try_get::<String,_>("ref").ok(),
+                kind: r.get::<String, _>("kind"),
+                amount: r.get::<i64, _>("amount"),
+                balance_after: r.get::<i64, _>("balance_after"),
+                reference: r.try_get::<String, _>("ref").ok(),
                 created_at: r.get("created_at"),
             });
         }
     }
 
-    Ok(Json(CreditsSummaryResp { balance_credits: bal_i, balance_usd: bal_usd, recent }))
+    Ok(Json(CreditsSummaryResp {
+        balance_credits: bal_i,
+        balance_usd: bal_usd,
+        recent,
+    }))
 }
 
 pub async fn stripe_webhook(
@@ -337,7 +349,9 @@ pub struct ListQuery {
     pub starting_after: Option<String>,
 }
 
-fn default_limit() -> i64 { 20 }
+fn default_limit() -> i64 {
+    20
+}
 
 #[derive(Serialize)]
 pub struct InvoiceItem {
@@ -368,7 +382,11 @@ async fn stripe_client(state: &AppState) -> Result<StripeClient, ApiError> {
     Ok(StripeClient::new(secret))
 }
 
-async fn stripe_customer_for_user(state: &AppState, user_id: Uuid, client: &StripeClient) -> Result<String, ApiError> {
+async fn stripe_customer_for_user(
+    state: &AppState,
+    user_id: Uuid,
+    client: &StripeClient,
+) -> Result<String, ApiError> {
     // Get user email
     let email: String = sqlx::query_scalar("SELECT email FROM users WHERE id=$1")
         .bind(user_id)
@@ -379,10 +397,17 @@ async fn stripe_customer_for_user(state: &AppState, user_id: Uuid, client: &Stri
     // Try to find existing customer by email
     // GET /customers?email=...&limit=1
     let list: serde_json::Value = client
-        .get(&format!("/customers?email={}&limit=1", urlencoding::encode(&email)))
+        .get(&format!(
+            "/customers?email={}&limit=1",
+            urlencoding::encode(&email)
+        ))
         .await
         .map_err(|e| anyhow!(e.to_string()))?;
-    if let Some(c0) = list.get("data").and_then(|d| d.as_array()).and_then(|a| a.get(0)) {
+    if let Some(c0) = list
+        .get("data")
+        .and_then(|d| d.as_array())
+        .and_then(|a| a.get(0))
+    {
         if let Some(id) = c0.get("id").and_then(|v| v.as_str()) {
             return Ok(id.to_string());
         }
@@ -390,14 +415,26 @@ async fn stripe_customer_for_user(state: &AppState, user_id: Uuid, client: &Stri
 
     // Create a new customer
     #[derive(Serialize)]
-    struct CustCreateParams { email: String, metadata: std::collections::HashMap<String, String> }
+    struct CustCreateParams {
+        email: String,
+        metadata: std::collections::HashMap<String, String>,
+    }
     let mut md = std::collections::HashMap::new();
     md.insert("user_id".to_string(), user_id.to_string());
     let created: serde_json::Value = client
-        .post_form("/customers", &CustCreateParams { email, metadata: md })
+        .post_form(
+            "/customers",
+            &CustCreateParams {
+                email,
+                metadata: md,
+            },
+        )
         .await
         .map_err(|e| anyhow!(e.to_string()))?;
-    let id = created.get("id").and_then(|v| v.as_str()).ok_or_else(|| anyhow!("missing id"))?;
+    let id = created
+        .get("id")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| anyhow!("missing id"))?;
     Ok(id.to_string())
 }
 
@@ -406,31 +443,67 @@ pub async fn invoices_list(
     State(state): State<AppState>,
     SessionAuth(sess): SessionAuth,
     Query(q): Query<ListQuery>,
-)-> Result<Json<InvoiceListResp>, ApiError> {
+) -> Result<Json<InvoiceListResp>, ApiError> {
     let client = stripe_client(&state).await?;
     let customer_id = stripe_customer_for_user(&state, sess.user_id, &client).await?;
 
-    let mut path = format!("/invoices?customer={}&limit={}", urlencoding::encode(&customer_id), q.limit.max(1).min(100));
-    if let Some(sa) = q.starting_after.as_deref() { path.push_str(&format!("&starting_after={}", urlencoding::encode(sa))); }
+    let mut path = format!(
+        "/invoices?customer={}&limit={}",
+        urlencoding::encode(&customer_id),
+        q.limit.max(1).min(100)
+    );
+    if let Some(sa) = q.starting_after.as_deref() {
+        path.push_str(&format!("&starting_after={}", urlencoding::encode(sa)));
+    }
     let list: serde_json::Value = client
         .get(&path)
         .await
         .map_err(|e| anyhow!(e.to_string()))?;
-    let has_more = list.get("has_more").and_then(|v| v.as_bool()).unwrap_or(false);
-    let data: Vec<InvoiceItem> = list.get("data").and_then(|d| d.as_array()).unwrap_or(&vec![]).iter().map(|inv| {
-        InvoiceItem {
-            id: inv.get("id").and_then(|v| v.as_str()).unwrap_or_default().to_string(),
-            number: inv.get("number").and_then(|v| v.as_str()).map(|s| s.to_string()),
-            status: inv.get("status").and_then(|v| v.as_str()).map(|s| s.to_string()),
+    let has_more = list
+        .get("has_more")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let data: Vec<InvoiceItem> = list
+        .get("data")
+        .and_then(|d| d.as_array())
+        .unwrap_or(&vec![])
+        .iter()
+        .map(|inv| InvoiceItem {
+            id: inv
+                .get("id")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default()
+                .to_string(),
+            number: inv
+                .get("number")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string()),
+            status: inv
+                .get("status")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string()),
             amount_due: inv.get("amount_due").and_then(|v| v.as_i64()),
             amount_paid: inv.get("amount_paid").and_then(|v| v.as_i64()),
-            currency: inv.get("currency").and_then(|v| v.as_str()).map(|s| s.to_string()),
+            currency: inv
+                .get("currency")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string()),
             created: inv.get("created").and_then(|v| v.as_i64()),
-            hosted_invoice_url: inv.get("hosted_invoice_url").and_then(|v| v.as_str()).map(|s| s.to_string()),
-            invoice_pdf: inv.get("invoice_pdf").and_then(|v| v.as_str()).map(|s| s.to_string()),
-        }
-    }).collect();
-    Ok(Json(InvoiceListResp { object: "list".to_string(), data, has_more }))
+            hosted_invoice_url: inv
+                .get("hosted_invoice_url")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string()),
+            invoice_pdf: inv
+                .get("invoice_pdf")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string()),
+        })
+        .collect();
+    Ok(Json(InvoiceListResp {
+        object: "list".to_string(),
+        data,
+        has_more,
+    }))
 }
 
 #[derive(Serialize)]
@@ -462,32 +535,54 @@ pub async fn payment_methods_list(
         .get(&format!("/customers/{}", customer_id))
         .await
         .map_err(|e| anyhow!(e.to_string()))?;
-    let default_pm = cust.get("invoice_settings")
+    let default_pm = cust
+        .get("invoice_settings")
         .and_then(|s| s.get("default_payment_method"))
-        .and_then(|pm| pm.get("id")).and_then(|v| v.as_str()).map(|s| s.to_string());
+        .and_then(|pm| pm.get("id"))
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string());
 
     // List card payment methods
     let list: serde_json::Value = client
-        .get(&format!("/customers/{}/payment_methods?type=card", customer_id))
+        .get(&format!(
+            "/customers/{}/payment_methods?type=card",
+            customer_id
+        ))
         .await
         .map_err(|e| anyhow!(e.to_string()))?;
 
-    let data: Vec<PaymentMethodItem> = list.get("data").and_then(|d| d.as_array()).unwrap_or(&vec![]).iter().map(|pm| {
-        let id = pm.get("id").and_then(|v| v.as_str()).unwrap_or_default().to_string();
-        let card = pm.get("card").cloned().unwrap_or(serde_json::Value::Null);
-        let brand = card.get("brand").and_then(|v| v.as_str()).map(|s| s.to_string());
-        let last4 = card.get("last4").and_then(|v| v.as_str()).map(|s| s.to_string());
-        let exp_month = card.get("exp_month").and_then(|v| v.as_i64());
-        let exp_year = card.get("exp_year").and_then(|v| v.as_i64());
-        PaymentMethodItem {
-            id: id.clone(),
-            brand,
-            last4,
-            exp_month,
-            exp_year,
-            is_default: default_pm.as_deref() == Some(id.as_str()),
-        }
-    }).collect();
+    let data: Vec<PaymentMethodItem> = list
+        .get("data")
+        .and_then(|d| d.as_array())
+        .unwrap_or(&vec![])
+        .iter()
+        .map(|pm| {
+            let id = pm
+                .get("id")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default()
+                .to_string();
+            let card = pm.get("card").cloned().unwrap_or(serde_json::Value::Null);
+            let brand = card
+                .get("brand")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string());
+            let last4 = card
+                .get("last4")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string());
+            let exp_month = card.get("exp_month").and_then(|v| v.as_i64());
+            let exp_year = card.get("exp_year").and_then(|v| v.as_i64());
+            PaymentMethodItem {
+                id: id.clone(),
+                brand,
+                last4,
+                exp_month,
+                exp_year,
+                is_default: default_pm.as_deref() == Some(id.as_str()),
+            }
+        })
+        .collect();
     Ok(Json(PaymentMethodsResp { data }))
 }
 
@@ -500,9 +595,15 @@ pub async fn payment_method_set_default(
     let client = stripe_client(&state).await?;
     let customer_id = stripe_customer_for_user(&state, sess.user_id, &client).await?;
     #[derive(Serialize)]
-    struct Update { #[serde(rename = "invoice_settings[default_payment_method]")] default_pm: String }
+    struct Update {
+        #[serde(rename = "invoice_settings[default_payment_method]")]
+        default_pm: String,
+    }
     let _cust: serde_json::Value = client
-        .post_form(&format!("/customers/{}", customer_id), &Update { default_pm: id })
+        .post_form(
+            &format!("/customers/{}", customer_id),
+            &Update { default_pm: id },
+        )
         .await
         .map_err(|e| anyhow!(e.to_string()))?;
     Ok(Json(serde_json::json!({"status":"ok"})))
@@ -525,7 +626,9 @@ pub async fn payment_method_detach(
 }
 
 #[derive(Serialize)]
-pub struct PortalResp { pub url: String }
+pub struct PortalResp {
+    pub url: String,
+}
 
 /// POST /v1/billing/customer_portal → { url }
 pub async fn customer_portal(
@@ -539,23 +642,44 @@ pub async fn customer_portal(
     let web_base = std::env::var("WEB_ORIGIN")
         .ok()
         .or_else(|| std::env::var("CORS_ORIGINS").ok())
-        .and_then(|v| v.split(',').map(|s| s.trim()).find(|s| !s.is_empty()).map(|s| s.to_string()))
+        .and_then(|v| {
+            v.split(',')
+                .map(|s| s.trim())
+                .find(|s| !s.is_empty())
+                .map(|s| s.to_string())
+        })
         .unwrap_or_else(|| "http://localhost:3000".to_string());
     let web_base = web_base.trim_end_matches('/').to_string();
     let return_url = format!("{}/dashboard/billing", web_base);
 
     #[derive(Serialize)]
-    struct PortalParams<'a> { customer: &'a str, return_url: &'a str }
+    struct PortalParams<'a> {
+        customer: &'a str,
+        return_url: &'a str,
+    }
     let out: serde_json::Value = client
-        .post_form("/billing_portal/sessions", &PortalParams { customer: &customer_id, return_url: &return_url })
+        .post_form(
+            "/billing_portal/sessions",
+            &PortalParams {
+                customer: &customer_id,
+                return_url: &return_url,
+            },
+        )
         .await
         .map_err(|e| anyhow!(e.to_string()))?;
-    let url = out.get("url").and_then(|v| v.as_str()).ok_or_else(|| anyhow!("missing url"))?;
-    Ok(Json(PortalResp { url: url.to_string() }))
+    let url = out
+        .get("url")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| anyhow!("missing url"))?;
+    Ok(Json(PortalResp {
+        url: url.to_string(),
+    }))
 }
 
 #[derive(Serialize)]
-pub struct SetupIntentResp { pub client_secret: String }
+pub struct SetupIntentResp {
+    pub client_secret: String,
+}
 
 /// POST /v1/billing/setup_intent → { client_secret }
 pub async fn setup_intent(
@@ -574,25 +698,39 @@ pub async fn setup_intent(
     }
 
     let out: serde_json::Value = client
-        .post_form("/setup_intents", &Params { customer: &customer_id, usage: "off_session", payment_method_types: "card" })
+        .post_form(
+            "/setup_intents",
+            &Params {
+                customer: &customer_id,
+                usage: "off_session",
+                payment_method_types: "card",
+            },
+        )
         .await
         .map_err(|e| anyhow!(e.to_string()))?;
-    let secret = out.get("client_secret").and_then(|v| v.as_str()).ok_or_else(|| anyhow!("missing client_secret"))?;
-    Ok(Json(SetupIntentResp { client_secret: secret.to_string() }))
+    let secret = out
+        .get("client_secret")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| anyhow!("missing client_secret"))?;
+    Ok(Json(SetupIntentResp {
+        client_secret: secret.to_string(),
+    }))
 }
 
 // ---------- Credits transactions feed ----------
 
 #[derive(Deserialize)]
 pub struct TxListQuery {
-    #[serde(default = "default_limit")] pub limit: i64,
+    #[serde(default = "default_limit")]
+    pub limit: i64,
     pub cursor: Option<String>, // format: "<created_ms>:<uuid>"
 }
 
 #[derive(Serialize)]
 pub struct TxListItem {
     pub id: Uuid,
-    #[serde(rename = "type")] pub type_: String,
+    #[serde(rename = "type")]
+    pub type_: String,
     pub amount_credits: i64,
     pub amount_usd: f64,
     pub balance_after: i64,
@@ -606,7 +744,8 @@ pub struct TxListResp {
     pub object: String,
     pub data: Vec<TxListItem>,
     pub has_more: bool,
-    #[serde(skip_serializing_if = "Option::is_none")] pub next_cursor: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
 }
 
 fn map_kind_to_type(kind: &str, amount: i64) -> String {
@@ -615,7 +754,13 @@ fn map_kind_to_type(kind: &str, amount: i64) -> String {
         "debit_studio" => "usage_debit".to_string(),
         "refund" => "refund".to_string(),
         "grant" => "rebate_credit".to_string(),
-        "adjustment" => if amount >= 0 { "rebate_credit".to_string() } else { "usage_debit".to_string() },
+        "adjustment" => {
+            if amount >= 0 {
+                "rebate_credit".to_string()
+            } else {
+                "usage_debit".to_string()
+            }
+        }
         other => other.to_string(),
     }
 }
@@ -633,24 +778,35 @@ pub async fn credits_transactions(
         .await
         .map_err(|e| anyhow!(e))?;
     let Some(account_id): Option<Uuid> = row.map(|r| r.get("id")) else {
-        return Ok(Json(TxListResp { object: "list".into(), data: vec![], has_more: false, next_cursor: None }));
+        return Ok(Json(TxListResp {
+            object: "list".into(),
+            data: vec![],
+            has_more: false,
+            next_cursor: None,
+        }));
     };
 
     // Parse cursor
-    let (cursor_ts, cursor_id): (Option<chrono::DateTime<chrono::Utc>>, Option<Uuid>) = if let Some(cur) = q.cursor.as_ref() {
-        let mut parts = cur.splitn(2, ':');
-        let t_str = parts.next();
-        let id_str = parts.next();
-        match (t_str.and_then(|s| s.parse::<i64>().ok()), id_str.and_then(|s| Uuid::parse_str(s).ok())) {
-            (Some(ms), Some(uid)) => {
-                let ts = chrono::DateTime::<chrono::Utc>::from_timestamp_millis(ms)
-                    .or_else(|| chrono::DateTime::<chrono::Utc>::from_timestamp(0, 0))
-                    .unwrap();
-                (Some(ts), Some(uid))
+    let (cursor_ts, cursor_id): (Option<chrono::DateTime<chrono::Utc>>, Option<Uuid>) =
+        if let Some(cur) = q.cursor.as_ref() {
+            let mut parts = cur.splitn(2, ':');
+            let t_str = parts.next();
+            let id_str = parts.next();
+            match (
+                t_str.and_then(|s| s.parse::<i64>().ok()),
+                id_str.and_then(|s| Uuid::parse_str(s).ok()),
+            ) {
+                (Some(ms), Some(uid)) => {
+                    let ts = chrono::DateTime::<chrono::Utc>::from_timestamp_millis(ms)
+                        .or_else(|| chrono::DateTime::<chrono::Utc>::from_timestamp(0, 0))
+                        .unwrap();
+                    (Some(ts), Some(uid))
+                }
+                _ => (None, None),
             }
-            _ => (None, None),
-        }
-    } else { (None, None) };
+        } else {
+            (None, None)
+        };
 
     let limit = q.limit.max(1).min(100) as i64;
 
@@ -710,6 +866,13 @@ pub async fn credits_transactions(
     }
 
     let has_more = data.len() as i64 == limit;
-    let next_cursor = data.last().map(|last| format!("{}:{}", last.created, last.id));
-    Ok(Json(TxListResp { object: "list".into(), data, has_more, next_cursor }))
+    let next_cursor = data
+        .last()
+        .map(|last| format!("{}:{}", last.created, last.id));
+    Ok(Json(TxListResp {
+        object: "list".into(),
+        data,
+        has_more,
+        next_cursor,
+    }))
 }

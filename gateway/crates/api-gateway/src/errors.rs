@@ -23,7 +23,9 @@ pub enum ApiError {
 }
 
 #[derive(Serialize)]
-struct ErrorBody { error: String }
+struct ErrorBody {
+    error: String,
+}
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> axum::response::Response {
@@ -36,7 +38,9 @@ impl IntoResponse for ApiError {
             ApiError::PayloadTooLarge(_) => StatusCode::PAYLOAD_TOO_LARGE,
             ApiError::Anyhow(_) => StatusCode::INTERNAL_SERVER_ERROR,
         };
-        let body = Json(ErrorBody { error: self.to_string() });
+        let body = Json(ErrorBody {
+            error: self.to_string(),
+        });
         (status, body).into_response()
     }
 }

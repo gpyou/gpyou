@@ -5,7 +5,9 @@ pub mod ledger;
 
 /// Convert USD dollars to whole credits using the configured USD-per-credit rate, rounding up.
 pub fn usd_to_credits_ceil(usd: f64, usd_per_credit: f64) -> i64 {
-    if usd_per_credit <= 0.0 { return 0; }
+    if usd_per_credit <= 0.0 {
+        return 0;
+    }
     let credits = (usd / usd_per_credit).ceil();
     credits as i64
 }
@@ -34,10 +36,26 @@ pub fn load_credit_packs() -> Vec<CreditPack> {
     }
     // Defaults: 1 credit = $1
     vec![
-        CreditPack { id: "p10".into(), usd_cents: 1_000, credits: 10 },
-        CreditPack { id: "p25".into(), usd_cents: 2_500, credits: 25 },
-        CreditPack { id: "p50".into(), usd_cents: 5_000, credits: 50 },
-        CreditPack { id: "p100".into(), usd_cents: 10_000, credits: 100 },
+        CreditPack {
+            id: "p10".into(),
+            usd_cents: 1_000,
+            credits: 10,
+        },
+        CreditPack {
+            id: "p25".into(),
+            usd_cents: 2_500,
+            credits: 25,
+        },
+        CreditPack {
+            id: "p50".into(),
+            usd_cents: 5_000,
+            credits: 50,
+        },
+        CreditPack {
+            id: "p100".into(),
+            usd_cents: 10_000,
+            credits: 100,
+        },
     ]
 }
 

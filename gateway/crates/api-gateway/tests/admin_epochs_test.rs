@@ -1,8 +1,18 @@
 use std::{collections::HashMap, net::SocketAddr, sync::Arc};
 
 use aggregator_core::{Manifest, ManifestCounts, ManifestTotals};
-use api_gateway::{auth::{ApiAuth, ApiPrincipal}, config::Config, routes::{self, admin_epochs}, ws::ProviderHub};
-use axum::{extract::{Path as AxumPath, Path}, http::{Response, StatusCode}, routing::get, Router};
+use api_gateway::{
+    auth::{ApiAuth, ApiPrincipal},
+    config::Config,
+    routes::{self, admin_epochs},
+    ws::ProviderHub,
+};
+use axum::{
+    extract::{Path as AxumPath, Path},
+    http::{Response, StatusCode},
+    routing::get,
+    Router,
+};
 use bytes::Bytes;
 use tokio::net::TcpListener;
 use uuid::Uuid;
@@ -38,7 +48,9 @@ async fn stub_get(
 }
 
 async fn spawn_stub(objects: HashMap<String, Bytes>) -> (String, tokio::task::JoinHandle<()>) {
-    let state = StubS3 { objects: Arc::new(objects) };
+    let state = StubS3 {
+        objects: Arc::new(objects),
+    };
     let app = Router::new()
         .route("/{bucket}/{*key}", get(stub_get))
         .with_state(state);
@@ -92,8 +104,16 @@ fn sample_manifest(epoch: u64, proofs_base: &str) -> Manifest {
         to: "2024-06-17T00:00:00Z".into(),
         generated_at: "2024-06-18T00:00:00Z".into(),
         generator_version: "0.1.0".into(),
-        counts: ManifestCounts { accounts: 2, receipts: 4, quarantined: 0 },
-        totals_wei: ManifestTotals { gross: "1000".into(), quarantined: "0".into(), net: "1000".into() },
+        counts: ManifestCounts {
+            accounts: 2,
+            receipts: 4,
+            quarantined: 0,
+        },
+        totals_wei: ManifestTotals {
+            gross: "1000".into(),
+            quarantined: "0".into(),
+            net: "1000".into(),
+        },
         proofs_base_uri: proofs_base.into(),
     }
 }
@@ -168,7 +188,11 @@ async fn epoch_contract_happy_path() {
     assert_eq!(body.root, manifest.merkle_root);
     assert_eq!(body.manifest.proofs_base_uri, proofs_base);
 
-    let body_json = serde_json::to_value(&body).expect("serialize contract").as_object().unwrap().clone();
+    let body_json = serde_json::to_value(&body)
+        .expect("serialize contract")
+        .as_object()
+        .unwrap()
+        .clone();
     let artifacts_json = body_json
         .get("artifacts")
         .and_then(|v| v.as_object())
@@ -181,13 +205,22 @@ async fn epoch_contract_happy_path() {
         .get("signed")
         .and_then(|v| v.as_str())
         .expect("signed url");
-    assert!(signed.starts_with(&format!("{}/epochs-bucket/epochs/42/manifest.json?", endpoint)));
+    assert!(signed.starts_with(&format!(
+        "{}/epochs-bucket/epochs/42/manifest.json?",
+        endpoint
+    )));
     let canonical = manifest_json
         .get("canonical")
         .and_then(|v| v.as_str())
         .expect("canonical");
-    assert_eq!(canonical, "https://cdn.example.com/artifacts/epochs/42/manifest.json");
-    assert_eq!(manifest_json.get("sha256").and_then(|v| v.as_str()), Some("abc123"));
+    assert_eq!(
+        canonical,
+        "https://cdn.example.com/artifacts/epochs/42/manifest.json"
+    );
+    assert_eq!(
+        manifest_json.get("sha256").and_then(|v| v.as_str()),
+        Some("abc123")
+    );
     assert_eq!(
         manifest_json.get("bytes").and_then(|v| v.as_u64()),
         Some(manifest_bytes.len() as u64)

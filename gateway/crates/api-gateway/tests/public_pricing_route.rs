@@ -24,15 +24,28 @@ async fn public_pricing_sets_cache_headers_and_rounds() {
         .unwrap();
     let redis = app_redis::connect("redis://127.0.0.1:0/").await.unwrap();
     let http = reqwest::Client::new();
-    let ws = api_gateway::ws::ProviderHub::new(redis.clone(), redis::Client::open("redis://127.0.0.1:0/").unwrap());
+    let ws = api_gateway::ws::ProviderHub::new(
+        redis.clone(),
+        redis::Client::open("redis://127.0.0.1:0/").unwrap(),
+    );
     let epoch_storage = cfg.epoch_storage();
-    let state = AppState { db, cfg, http, redis, ws, epoch_storage };
+    let state = AppState {
+        db,
+        cfg,
+        http,
+        redis,
+        ws,
+        epoch_storage,
+    };
 
     let (headers, axum::Json(body)) = pricing::public_pricing(axum::extract::State(state)).await;
 
     // Cache-Control should be set per spec
     let cc = headers.get(axum::http::header::CACHE_CONTROL).unwrap();
-    assert_eq!(cc.to_str().unwrap(), "public, max-age=60, stale-while-revalidate=60");
+    assert_eq!(
+        cc.to_str().unwrap(),
+        "public, max-age=60, stale-while-revalidate=60"
+    );
 
     // Fallback returns at least nano/small/large entries; check rounding of nano
     let body_json = serde_json::to_value(&body).expect("serialize response");

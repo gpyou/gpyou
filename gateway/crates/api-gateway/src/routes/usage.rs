@@ -1,5 +1,8 @@
 // crates/api-gateway/src/routes/usage.rs
-use axum::{extract::{Query, State}, Json};
+use axum::{
+    extract::{Query, State},
+    Json,
+};
 use serde::{Deserialize, Serialize};
 use sqlx::Row;
 
@@ -14,7 +17,7 @@ pub struct DailyParams {
 
 #[derive(Serialize)]
 pub struct DailyRow {
-    pub day: String,           // YYYY-MM-DD
+    pub day: String, // YYYY-MM-DD
     pub requests: i64,
     pub prompt_tokens: i64,
     pub output_tokens: i64,
@@ -51,16 +54,17 @@ pub async fn daily(
     .await
     .map_err(|e| crate::errors::ApiError::Anyhow(e.into()))?;
 
-    let out = rows.into_iter().map(|r| DailyRow {
-        day: r.get::<String, _>("day"),
-        requests: r.get::<i64, _>("requests"),
-        prompt_tokens: r.get::<i64, _>("prompt_tokens"),
-        output_tokens: r.get::<i64, _>("output_tokens"),
-        total_tokens: r.get::<i64, _>("total_tokens"),
-        price_usd: r.get::<f64, _>("price_usd"),
-    }).collect();
+    let out = rows
+        .into_iter()
+        .map(|r| DailyRow {
+            day: r.get::<String, _>("day"),
+            requests: r.get::<i64, _>("requests"),
+            prompt_tokens: r.get::<i64, _>("prompt_tokens"),
+            output_tokens: r.get::<i64, _>("output_tokens"),
+            total_tokens: r.get::<i64, _>("total_tokens"),
+            price_usd: r.get::<f64, _>("price_usd"),
+        })
+        .collect();
 
     Ok(Json(out))
 }
-
-

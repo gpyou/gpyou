@@ -122,12 +122,15 @@ pub async fn upsert_pricing(
 
         // Resolve pricing in USD, accepting either USD fields or credits
         let (p_prompt_usd, p_output_usd, p_wu_usd) = {
-            if let (Some(c_tok), Some(c_wu)) = (
-                rate.price_per_1k_tokens_credits,
-                rate.price_per_wu_credits,
-            ) {
+            if let (Some(c_tok), Some(c_wu)) =
+                (rate.price_per_1k_tokens_credits, rate.price_per_wu_credits)
+            {
                 let usd_per_credit = state.cfg.usd_per_credit;
-                (c_tok * usd_per_credit, c_tok * usd_per_credit, c_wu * usd_per_credit)
+                (
+                    c_tok * usd_per_credit,
+                    c_tok * usd_per_credit,
+                    c_wu * usd_per_credit,
+                )
             } else {
                 (
                     rate.price_usd_per_1k_prompt.unwrap_or(0.0),
@@ -249,12 +252,15 @@ pub async fn quote(
         ask.price_usd_per_wu,
     ) {
         (p, o, w)
-    } else if let (Some(c_tok), Some(c_wu)) = (
-        ask.price_per_1k_tokens_credits,
-        ask.price_per_wu_credits,
-    ) {
+    } else if let (Some(c_tok), Some(c_wu)) =
+        (ask.price_per_1k_tokens_credits, ask.price_per_wu_credits)
+    {
         let usd_per_credit = state.cfg.usd_per_credit;
-        (c_tok * usd_per_credit, c_tok * usd_per_credit, c_wu * usd_per_credit)
+        (
+            c_tok * usd_per_credit,
+            c_tok * usd_per_credit,
+            c_wu * usd_per_credit,
+        )
     } else {
         return Err(ApiError::Anyhow(anyhow::anyhow!("invalid pricing object")));
     };
@@ -361,7 +367,7 @@ pub async fn get_pricing(
             let region: String = r.get::<String, _>("region");
             let ttl_secs = r.try_get::<Option<i64>, _>("ttl_secs").ok().flatten();
             let expires_at = r
-                .try_get::<Option<chrono::DateTime<chrono::Utc>>,_>("expires_at")
+                .try_get::<Option<chrono::DateTime<chrono::Utc>>, _>("expires_at")
                 .ok()
                 .flatten();
 
@@ -387,8 +393,12 @@ pub async fn upsert_pricing_internal(
     ProviderAuth(p): ProviderAuth,
     axum::extract::Path(provider_id): axum::extract::Path<Uuid>,
     Json(payload): Json<Vec<ProviderRate>>,
-    ) -> Result<Json<serde_json::Value>, ApiError> {
-    if p.provider_id != provider_id { return Err(ApiError::Anyhow(anyhow::anyhow!("forbidden: provider mismatch"))); }
+) -> Result<Json<serde_json::Value>, ApiError> {
+    if p.provider_id != provider_id {
+        return Err(ApiError::Anyhow(anyhow::anyhow!(
+            "forbidden: provider mismatch"
+        )));
+    }
     upsert_pricing(State(state), ProviderAuth(p), Json(payload)).await
 }
 
@@ -396,11 +406,23 @@ pub async fn get_pricing_internal(
     State(state): State<AppState>,
     ProviderAuth(p): ProviderAuth,
     axum::extract::Path(provider_id): axum::extract::Path<Uuid>,
-    ) -> Result<Json<Vec<ProviderPricingView>>, ApiError> {
-    if p.provider_id != provider_id { return Err(ApiError::Anyhow(anyhow::anyhow!("forbidden: provider mismatch"))); }
+) -> Result<Json<Vec<ProviderPricingView>>, ApiError> {
+    if p.provider_id != provider_id {
+        return Err(ApiError::Anyhow(anyhow::anyhow!(
+            "forbidden: provider mismatch"
+        )));
+    }
     // Reuse existing get_pricing via ProvOrAdmin::Provider
     let prov = ProvOrAdmin::Provider(provider_id);
-    get_pricing(State(state), prov, Query(GetPricingQuery{ provider: None, model: None})).await
+    get_pricing(
+        State(state),
+        prov,
+        Query(GetPricingQuery {
+            provider: None,
+            model: None,
+        }),
+    )
+    .await
 }
 
 // Back-compat: a simple internal ingestion endpoint matching the acceptance test shape.
@@ -419,7 +441,11 @@ pub struct SimpleIngestReq {
     pub model: String,
     #[serde(default)]
     pub region: Option<String>,
-    #[serde(default, alias = "price_per_1k_tokens", alias = "price_usd_per_1k_tokens")]
+    #[serde(
+        default,
+        alias = "price_per_1k_tokens",
+        alias = "price_usd_per_1k_tokens"
+    )]
     pub price_per_1k_tokens: Option<f64>,
     #[serde(default, alias = "price_per_wu", alias = "price_usd_per_wu")]
     pub price_per_wu: Option<f64>,
@@ -433,7 +459,9 @@ pub async fn upsert_pricing_compat_single(
     Json(req): Json<SimpleIngestReq>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     if !state.cfg.pricing_dynamic {
-        return Err(ApiError::Anyhow(anyhow::anyhow!("dynamic pricing disabled")));
+        return Err(ApiError::Anyhow(anyhow::anyhow!(
+            "dynamic pricing disabled"
+        )));
     }
     match prov_or_admin {
         ProvOrAdmin::Provider(provider_id) => {

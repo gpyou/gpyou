@@ -308,7 +308,9 @@ pub struct ProviderBid {
 }
 
 #[derive(Clone, Debug, serde::Serialize)]
-pub struct PricingSnapshot { pub bids: Vec<ProviderBid> }
+pub struct PricingSnapshot {
+    pub bids: Vec<ProviderBid>,
+}
 
 /// Load active provider bids and apply the latest matching override (if any).
 pub async fn load_provider_pricing_snapshot(db: &Db) -> PricingSnapshot {
@@ -357,8 +359,16 @@ pub async fn load_provider_pricing_snapshot(db: &Db) -> PricingSnapshot {
                 p_prompt *= mult;
                 p_output *= mult;
                 p_wu *= mult;
-                if let Some(f) = floor { p_prompt = p_prompt.max(f); p_output = p_output.max(f); p_wu = p_wu.max(f); }
-                if let Some(c) = ceil { p_prompt = p_prompt.min(c); p_output = p_output.min(c); p_wu = p_wu.min(c); }
+                if let Some(f) = floor {
+                    p_prompt = p_prompt.max(f);
+                    p_output = p_output.max(f);
+                    p_wu = p_wu.max(f);
+                }
+                if let Some(c) = ceil {
+                    p_prompt = p_prompt.min(c);
+                    p_output = p_output.min(c);
+                    p_wu = p_wu.min(c);
+                }
             }
         }
 
@@ -374,7 +384,8 @@ pub async fn load_provider_pricing_snapshot(db: &Db) -> PricingSnapshot {
     }
 
     // Update gauge: active bids per model/region
-    let mut counts: std::collections::HashMap<(String, String), i64> = std::collections::HashMap::new();
+    let mut counts: std::collections::HashMap<(String, String), i64> =
+        std::collections::HashMap::new();
     for b in &bids {
         let k = (b.model.clone(), b.region.clone());
         *counts.entry(k).or_insert(0) += 1;
@@ -389,7 +400,10 @@ pub async fn load_provider_pricing_snapshot(db: &Db) -> PricingSnapshot {
 }
 
 /// Background maintenance for provider pricing: expire TTL rows + refresh active gauge.
-pub async fn run_provider_pricing_maintenance(state: crate::routes::AppState, cancel: tokio_util::sync::CancellationToken) {
+pub async fn run_provider_pricing_maintenance(
+    state: crate::routes::AppState,
+    cancel: tokio_util::sync::CancellationToken,
+) {
     use std::time::Duration;
     let db = state.db.clone();
     loop {

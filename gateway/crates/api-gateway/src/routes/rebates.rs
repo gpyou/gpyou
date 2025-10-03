@@ -1,13 +1,18 @@
-use axum::{extract::{Query, State}, Json};
+use axum::{
+    extract::{Query, State},
+    Json,
+};
 use serde::{Deserialize, Serialize};
 use sqlx::Row;
 use uuid::Uuid;
 
 use super::AppState;
-use crate::errors::ApiError;
 use crate::auth::SessionAuth;
+use crate::errors::ApiError;
 
-fn weekly_epoch(unix: i64) -> u64 { (unix.max(0) as u64) / 604_800 }
+fn weekly_epoch(unix: i64) -> u64 {
+    (unix.max(0) as u64) / 604_800
+}
 fn epoch_bounds(epoch: u64) -> (i64, i64) {
     let start = (epoch * 604_800) as i64;
     let end = ((epoch + 1) * 604_800) as i64;
@@ -15,7 +20,10 @@ fn epoch_bounds(epoch: u64) -> (i64, i64) {
 }
 
 fn env_parse_f64(key: &str, default: f64) -> f64 {
-    std::env::var(key).ok().and_then(|v| v.parse::<f64>().ok()).unwrap_or(default)
+    std::env::var(key)
+        .ok()
+        .and_then(|v| v.parse::<f64>().ok())
+        .unwrap_or(default)
 }
 
 #[derive(Serialize)]
@@ -36,8 +44,10 @@ pub async fn rebates_summary(
     let now = chrono::Utc::now().timestamp();
     let epoch = weekly_epoch(now);
     let (s, e) = epoch_bounds(epoch);
-    let start_ts = chrono::DateTime::<chrono::Utc>::from_timestamp(s, 0).ok_or_else(|| anyhow::anyhow!("bad start"))?;
-    let end_ts = chrono::DateTime::<chrono::Utc>::from_timestamp(e, 0).ok_or_else(|| anyhow::anyhow!("bad end"))?;
+    let start_ts = chrono::DateTime::<chrono::Utc>::from_timestamp(s, 0)
+        .ok_or_else(|| anyhow::anyhow!("bad start"))?;
+    let end_ts = chrono::DateTime::<chrono::Utc>::from_timestamp(e, 0)
+        .ok_or_else(|| anyhow::anyhow!("bad end"))?;
 
     // Try summary cache; else compute ad hoc
     let row_opt = sqlx::query(
@@ -50,10 +60,10 @@ pub async fn rebates_summary(
 
     let (rebate_pool_emitted_gpy, usd_spend_usd, r_cap, r_eff) = if let Some(r) = row_opt {
         (
-            r.get::<f64,_>(0),
-            r.get::<f64,_>(1),
-            r.get::<f64,_>(2),
-            r.get::<f64,_>(3),
+            r.get::<f64, _>(0),
+            r.get::<f64, _>(1),
+            r.get::<f64, _>(2),
+            r.get::<f64, _>(3),
         )
     } else {
         // Compute from receipts and emission schedule
@@ -70,11 +80,18 @@ pub async fn rebates_summary(
         let r_pool = env_parse_f64("REBATE_POOL_GPY", 100_000_000.0);
         let hl_weeks = env_parse_f64("REBATE_HALFLIFE_WEEKS", 104.0);
         let d_r = (2.0f64).ln() / hl_weeks.max(1.0);
-        let genesis = std::env::var("REBATE_GENESIS_EPOCH").ok().and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
+        let genesis = std::env::var("REBATE_GENESIS_EPOCH")
+            .ok()
+            .and_then(|v| v.parse::<u64>().ok())
+            .unwrap_or(0);
         let t = epoch.saturating_sub(genesis) as f64;
         let e_rebate = r_pool * (1.0 - (-d_r).exp()) * (-(d_r * t)).exp();
-        let r_cap = 2.0 * (-( (2.0f64).ln() / 52.0 * t)).exp();
-        let r_eff = if usd_spend_usd <= 0.0 { 0.0 } else { (e_rebate / usd_spend_usd).min(r_cap) };
+        let r_cap = 2.0 * (-((2.0f64).ln() / 52.0 * t)).exp();
+        let r_eff = if usd_spend_usd <= 0.0 {
+            0.0
+        } else {
+            (e_rebate / usd_spend_usd).min(r_cap)
+        };
         (e_rebate, usd_spend_usd, r_cap, r_eff)
     };
 
@@ -101,13 +118,31 @@ pub async fn rebates_summary(
 }
 
 #[derive(Deserialize)]
-pub struct HistoryQuery { #[serde(default = "default_limit")] pub limit: i64, pub cursor: Option<String> }
-fn default_limit() -> i64 { 20 }
+pub struct HistoryQuery {
+    #[serde(default = "default_limit")]
+    pub limit: i64,
+    pub cursor: Option<String>,
+}
+fn default_limit() -> i64 {
+    20
+}
 
 #[derive(Serialize)]
-pub struct RebateTxItem { pub id: Uuid, pub epoch: i64, pub kind: String, pub amount_gpy: f64, pub usd_reference: Option<f64>, pub created: i64 }
+pub struct RebateTxItem {
+    pub id: Uuid,
+    pub epoch: i64,
+    pub kind: String,
+    pub amount_gpy: f64,
+    pub usd_reference: Option<f64>,
+    pub created: i64,
+}
 #[derive(Serialize)]
-pub struct RebateHistoryResp { pub object: String, pub data: Vec<RebateTxItem>, pub has_more: bool, pub next_cursor: Option<String> }
+pub struct RebateHistoryResp {
+    pub object: String,
+    pub data: Vec<RebateTxItem>,
+    pub has_more: bool,
+    pub next_cursor: Option<String>,
+}
 
 pub async fn rebates_history(
     State(state): State<AppState>,
@@ -115,11 +150,14 @@ pub async fn rebates_history(
     Query(q): Query<HistoryQuery>,
 ) -> Result<Json<RebateHistoryResp>, ApiError> {
     // Resolve account id (ensure exists)
-    let account_id: Uuid = match sqlx::query_scalar("SELECT id FROM rebate_accounts WHERE user_id=$1")
-        .bind(sess.user_id)
-        .fetch_optional(&state.db)
-        .await
-        .map_err(|e| ApiError::Anyhow(e.into()))? {
+    let account_id: Uuid = match sqlx::query_scalar(
+        "SELECT id FROM rebate_accounts WHERE user_id=$1",
+    )
+    .bind(sess.user_id)
+    .fetch_optional(&state.db)
+    .await
+    .map_err(|e| ApiError::Anyhow(e.into()))?
+    {
         Some(id) => id,
         None => {
             let _ = sqlx::query("INSERT INTO rebate_accounts (user_id) VALUES ($1) ON CONFLICT (user_id) DO NOTHING")
@@ -135,20 +173,26 @@ pub async fn rebates_history(
     };
 
     // Parse cursor
-    let (cursor_ts, cursor_id): (Option<chrono::DateTime<chrono::Utc>>, Option<Uuid>) = if let Some(cur) = q.cursor.as_ref() {
-        let mut parts = cur.splitn(2, ':');
-        let t_str = parts.next();
-        let id_str = parts.next();
-        match (t_str.and_then(|s| s.parse::<i64>().ok()), id_str.and_then(|s| Uuid::parse_str(s).ok())) {
-            (Some(ms), Some(uid)) => {
-                let ts = chrono::DateTime::<chrono::Utc>::from_timestamp_millis(ms)
-                    .or_else(|| chrono::DateTime::<chrono::Utc>::from_timestamp(0, 0))
-                    .unwrap();
-                (Some(ts), Some(uid))
+    let (cursor_ts, cursor_id): (Option<chrono::DateTime<chrono::Utc>>, Option<Uuid>) =
+        if let Some(cur) = q.cursor.as_ref() {
+            let mut parts = cur.splitn(2, ':');
+            let t_str = parts.next();
+            let id_str = parts.next();
+            match (
+                t_str.and_then(|s| s.parse::<i64>().ok()),
+                id_str.and_then(|s| Uuid::parse_str(s).ok()),
+            ) {
+                (Some(ms), Some(uid)) => {
+                    let ts = chrono::DateTime::<chrono::Utc>::from_timestamp_millis(ms)
+                        .or_else(|| chrono::DateTime::<chrono::Utc>::from_timestamp(0, 0))
+                        .unwrap();
+                    (Some(ts), Some(uid))
+                }
+                _ => (None, None),
             }
-            _ => (None, None),
-        }
-    } else { (None, None) };
+        } else {
+            (None, None)
+        };
 
     let limit = q.limit.max(1).min(100);
     let rows = if let (Some(ts), Some(uid)) = (cursor_ts, cursor_id) {
@@ -185,14 +229,27 @@ pub async fn rebates_history(
         let id: Uuid = r.get("id");
         let epoch: i64 = r.get("epoch");
         let kind: String = r.get("kind");
-        let amt: f64 = r.get::<f64,_>("amount_gpy");
+        let amt: f64 = r.get::<f64, _>("amount_gpy");
         let usd_ref: Option<f64> = r.try_get("usd_reference").ok();
         let created_at: chrono::DateTime<chrono::Utc> = r.get("created_at");
         let created = created_at.timestamp_millis();
-        data.push(RebateTxItem { id, epoch, kind, amount_gpy: amt, usd_reference: usd_ref, created });
+        data.push(RebateTxItem {
+            id,
+            epoch,
+            kind,
+            amount_gpy: amt,
+            usd_reference: usd_ref,
+            created,
+        });
     }
     let has_more = data.len() as i64 == limit;
-    let next_cursor = data.last().map(|last| format!("{}:{}", last.created, last.id));
-    Ok(Json(RebateHistoryResp { object: "list".into(), data, has_more, next_cursor }))
+    let next_cursor = data
+        .last()
+        .map(|last| format!("{}:{}", last.created, last.id));
+    Ok(Json(RebateHistoryResp {
+        object: "list".into(),
+        data,
+        has_more,
+        next_cursor,
+    }))
 }
-

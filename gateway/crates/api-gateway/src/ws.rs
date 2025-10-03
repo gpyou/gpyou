@@ -201,7 +201,6 @@ pub async fn run_provider_ws(
 }
 
 async fn recover_provider_leases(state: &AppState, provider_id: Uuid, reason: &str) {
-
     // 1) expire provider's active LLM leases
     let rows = sqlx::query(
         "UPDATE llm_leases SET status='EXPIRED', ended_at=now()\n         WHERE provider_id=$1 AND status IN ('ASSIGNED','RUNNING')\n         RETURNING job_id"

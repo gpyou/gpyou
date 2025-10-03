@@ -1,4 +1,7 @@
-use axum::{extract::{Path, State}, Json};
+use axum::{
+    extract::{Path, State},
+    Json,
+};
 use serde::Deserialize;
 use sqlx::Row;
 use uuid::Uuid;
@@ -22,20 +25,28 @@ pub struct LeaseSpec {
 }
 
 #[derive(serde::Serialize)]
-pub struct LeaseCreateResp { pub lease_ids: Vec<Uuid> }
+pub struct LeaseCreateResp {
+    pub lease_ids: Vec<Uuid>,
+}
 
 pub async fn lease_create(
     State(state): State<AppState>,
     Json(req): Json<LeaseCreateReq>,
 ) -> Result<Json<LeaseCreateResp>, ApiError> {
-    let mut tx = state.db.begin().await.map_err(|e| ApiError::Anyhow(e.into()))?;
-
-    // Mark job ASSIGNED and dequeued_at
-    sqlx::query("UPDATE llm_jobs SET status='ASSIGNED', dequeued_at=now(), updated_at=now() WHERE id=$1")
-        .bind(req.job_id)
-        .execute(&mut *tx)
+    let mut tx = state
+        .db
+        .begin()
         .await
         .map_err(|e| ApiError::Anyhow(e.into()))?;
+
+    // Mark job ASSIGNED and dequeued_at
+    sqlx::query(
+        "UPDATE llm_jobs SET status='ASSIGNED', dequeued_at=now(), updated_at=now() WHERE id=$1",
+    )
+    .bind(req.job_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| ApiError::Anyhow(e.into()))?;
 
     let mut ids = Vec::with_capacity(req.leases.len());
     for ls in req.leases.iter().cloned() {
@@ -65,14 +76,20 @@ pub async fn lease_create(
 
 // POST /internal/gateway/lease/:id/ack
 #[derive(Deserialize)]
-pub struct LeaseAckReq { pub extend_ttl_seconds: Option<i32> }
+pub struct LeaseAckReq {
+    pub extend_ttl_seconds: Option<i32>,
+}
 
 pub async fn lease_ack(
     State(state): State<AppState>,
     Path(lease_id): Path<Uuid>,
     Json(req): Json<LeaseAckReq>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let mut tx = state.db.begin().await.map_err(|e| ApiError::Anyhow(e.into()))?;
+    let mut tx = state
+        .db
+        .begin()
+        .await
+        .map_err(|e| ApiError::Anyhow(e.into()))?;
     // Fetch lease context including leased_at and job model/region to record ack latency
     let row = sqlx::query(
         "SELECT l.job_id, l.leased_at, l.provider_id, l.relay_id, j.model, j.region FROM llm_leases l LEFT JOIN llm_jobs j ON j.id=l.job_id WHERE l.id=$1"
@@ -81,23 +98,28 @@ pub async fn lease_ack(
     .fetch_optional(&mut *tx)
     .await
     .map_err(|e| ApiError::Anyhow(e.into()))?;
-    let Some(r) = row else { return Err(ApiError::Anyhow(anyhow::anyhow!("not found"))); };
+    let Some(r) = row else {
+        return Err(ApiError::Anyhow(anyhow::anyhow!("not found")));
+    };
     let job_id: Uuid = r.get("job_id");
-    let leased_at: Option<chrono::DateTime<chrono::Utc>> = r.get::<Option<chrono::DateTime<chrono::Utc>>, _>("leased_at");
+    let leased_at: Option<chrono::DateTime<chrono::Utc>> =
+        r.get::<Option<chrono::DateTime<chrono::Utc>>, _>("leased_at");
     let model: Option<String> = r.get::<Option<String>, _>("model");
     let region: Option<String> = r.get::<Option<String>, _>("region");
     let provider_id_opt: Option<Uuid> = r.get::<Option<Uuid>, _>("provider_id");
     let relay_id_opt: Option<String> = r.get::<Option<String>, _>("relay_id");
 
     // Mark lease RUNNING; optionally extend TTL
-    if let Some(s) = req.extend_ttl_seconds { 
+    if let Some(s) = req.extend_ttl_seconds {
         sqlx::query("UPDATE llm_leases SET status='RUNNING', acked_at=now(), lease_expires_at = now() + make_interval(secs => $2) WHERE id=$1")
             .bind(lease_id).bind(s.max(1) as i64)
             .execute(&mut *tx).await.map_err(|e| ApiError::Anyhow(e.into()))?;
     } else {
         sqlx::query("UPDATE llm_leases SET status='RUNNING', acked_at=now() WHERE id=$1")
             .bind(lease_id)
-            .execute(&mut *tx).await.map_err(|e| ApiError::Anyhow(e.into()))?;
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| ApiError::Anyhow(e.into()))?;
     }
 
     // Observe ACK latency if we have leased_at
@@ -105,7 +127,9 @@ pub async fn lease_ack(
         let ack_lat_ms = (chrono::Utc::now() - la).num_milliseconds();
         let model_label = model.as_deref().unwrap_or("");
         let region_label = region.as_deref().unwrap_or("");
-        let provider_label = provider_id_opt.map(|p| p.to_string()).unwrap_or_else(|| "".to_string());
+        let provider_label = provider_id_opt
+            .map(|p| p.to_string())
+            .unwrap_or_else(|| "".to_string());
         let relay_label = relay_id_opt.unwrap_or_else(|| "".to_string());
         crate::metrics::GPY_ACK_LATENCY_MS
             .with_label_values(&[model_label, region_label, &provider_label, &relay_label])
@@ -125,7 +149,11 @@ pub async fn lease_winner(
     State(state): State<AppState>,
     Path(lease_id): Path<Uuid>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let mut tx = state.db.begin().await.map_err(|e| ApiError::Anyhow(e.into()))?;
+    let mut tx = state
+        .db
+        .begin()
+        .await
+        .map_err(|e| ApiError::Anyhow(e.into()))?;
 
     // Resolve job
     let row = sqlx::query("SELECT job_id FROM llm_leases WHERE id=$1")
@@ -133,13 +161,18 @@ pub async fn lease_winner(
         .fetch_optional(&mut *tx)
         .await
         .map_err(|e| ApiError::Anyhow(e.into()))?;
-    let Some(r) = row else { return Err(ApiError::Anyhow(anyhow::anyhow!("not found"))); };
+    let Some(r) = row else {
+        return Err(ApiError::Anyhow(anyhow::anyhow!("not found")));
+    };
     let job_id: Uuid = r.get("job_id");
 
     // Set winner and cancel others (best effort). Unique partial index enforces one winner.
-    let _ = sqlx::query("UPDATE llm_leases SET is_winner=true, status='WINNER', winner_at=now() WHERE id=$1")
-        .bind(lease_id)
-        .execute(&mut *tx).await;
+    let _ = sqlx::query(
+        "UPDATE llm_leases SET is_winner=true, status='WINNER', winner_at=now() WHERE id=$1",
+    )
+    .bind(lease_id)
+    .execute(&mut *tx)
+    .await;
     // Attempt to cancel other active leases and record how many were affected
     if let Ok(res) = sqlx::query("UPDATE llm_leases SET status='CANCELED', ended_at=now() WHERE job_id=$1 AND id<>$2 AND status IN ('ASSIGNED','RUNNING')")
         .bind(job_id).bind(lease_id)
@@ -197,7 +230,11 @@ pub async fn lease_end(
     Path(lease_id): Path<Uuid>,
     Json(body): Json<LeaseEndReq>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    let mut tx = state.db.begin().await.map_err(|e| ApiError::Anyhow(e.into()))?;
+    let mut tx = state
+        .db
+        .begin()
+        .await
+        .map_err(|e| ApiError::Anyhow(e.into()))?;
 
     // Load lease context
     let row = sqlx::query("SELECT job_id, is_winner FROM llm_leases WHERE id=$1")
@@ -205,7 +242,9 @@ pub async fn lease_end(
         .fetch_optional(&mut *tx)
         .await
         .map_err(|e| ApiError::Anyhow(e.into()))?;
-    let Some(r) = row else { return Err(ApiError::Anyhow(anyhow::anyhow!("not found"))); };
+    let Some(r) = row else {
+        return Err(ApiError::Anyhow(anyhow::anyhow!("not found")));
+    };
     let job_id: Uuid = r.get("job_id");
     let is_winner: bool = r.get("is_winner");
 
@@ -215,7 +254,10 @@ pub async fn lease_end(
         .fetch_optional(&mut *tx)
         .await
         .ok();
-    let (job_model_opt, job_created_at_opt): (Option<String>, Option<chrono::DateTime<chrono::Utc>>) = match job_row_opt {
+    let (job_model_opt, job_created_at_opt): (
+        Option<String>,
+        Option<chrono::DateTime<chrono::Utc>>,
+    ) = match job_row_opt {
         Some(Some(jr)) => {
             let m: Option<String> = jr.try_get("model").ok();
             let c: Option<chrono::DateTime<chrono::Utc>> = jr.try_get("created_at").ok();
@@ -244,7 +286,9 @@ pub async fn lease_end(
         .map_err(|e| ApiError::Anyhow(e.into()))?;
 
     // Metrics: lease finalization
-    crate::metrics::GPY_LLM_LEASES_TOTAL.with_label_values(&[&st]).inc();
+    crate::metrics::GPY_LLM_LEASES_TOTAL
+        .with_label_values(&[&st])
+        .inc();
 
     if is_winner {
         // Winner completed/failed → finalize job
@@ -257,10 +301,15 @@ pub async fn lease_end(
                     .await
                     .ok();
                 let region = state.cfg.region.as_deref().unwrap_or("");
-                crate::metrics::GPY_LLM_JOBS_TOTAL.with_label_values(&["COMPLETED", "", region]).inc();
+                crate::metrics::GPY_LLM_JOBS_TOTAL
+                    .with_label_values(&["COMPLETED", "", region])
+                    .inc();
                 // Observe end-to-end latency (created_at -> now) when available
-                if let (Some(model), Some(created_at)) = (job_model_opt.as_deref(), job_created_at_opt) {
-                    let secs = (chrono::Utc::now() - created_at).num_milliseconds().max(0) as f64 / 1000.0;
+                if let (Some(model), Some(created_at)) =
+                    (job_model_opt.as_deref(), job_created_at_opt)
+                {
+                    let secs =
+                        (chrono::Utc::now() - created_at).num_milliseconds().max(0) as f64 / 1000.0;
                     crate::metrics::GPY_LLM_JOB_LATENCY_SECONDS
                         .with_label_values(&[model, region])
                         .observe(secs);
@@ -275,9 +324,14 @@ pub async fn lease_end(
                     .await
                     .ok();
                 let region = state.cfg.region.as_deref().unwrap_or("");
-                crate::metrics::GPY_LLM_JOBS_TOTAL.with_label_values(&["FAILED", "", region]).inc();
-                if let (Some(model), Some(created_at)) = (job_model_opt.as_deref(), job_created_at_opt) {
-                    let secs = (chrono::Utc::now() - created_at).num_milliseconds().max(0) as f64 / 1000.0;
+                crate::metrics::GPY_LLM_JOBS_TOTAL
+                    .with_label_values(&["FAILED", "", region])
+                    .inc();
+                if let (Some(model), Some(created_at)) =
+                    (job_model_opt.as_deref(), job_created_at_opt)
+                {
+                    let secs =
+                        (chrono::Utc::now() - created_at).num_milliseconds().max(0) as f64 / 1000.0;
                     crate::metrics::GPY_LLM_JOB_LATENCY_SECONDS
                         .with_label_values(&[model, region])
                         .observe(secs);
@@ -290,9 +344,14 @@ pub async fn lease_end(
                     .await
                     .ok();
                 let region = state.cfg.region.as_deref().unwrap_or("");
-                crate::metrics::GPY_LLM_JOBS_TOTAL.with_label_values(&["CANCELED", "", region]).inc();
-                if let (Some(model), Some(created_at)) = (job_model_opt.as_deref(), job_created_at_opt) {
-                    let secs = (chrono::Utc::now() - created_at).num_milliseconds().max(0) as f64 / 1000.0;
+                crate::metrics::GPY_LLM_JOBS_TOTAL
+                    .with_label_values(&["CANCELED", "", region])
+                    .inc();
+                if let (Some(model), Some(created_at)) =
+                    (job_model_opt.as_deref(), job_created_at_opt)
+                {
+                    let secs =
+                        (chrono::Utc::now() - created_at).num_milliseconds().max(0) as f64 / 1000.0;
                     crate::metrics::GPY_LLM_JOB_LATENCY_SECONDS
                         .with_label_values(&[model, region])
                         .observe(secs);
@@ -305,9 +364,14 @@ pub async fn lease_end(
                     .await
                     .ok();
                 let region = state.cfg.region.as_deref().unwrap_or("");
-                crate::metrics::GPY_LLM_JOBS_TOTAL.with_label_values(&["EXPIRED", "", region]).inc();
-                if let (Some(model), Some(created_at)) = (job_model_opt.as_deref(), job_created_at_opt) {
-                    let secs = (chrono::Utc::now() - created_at).num_milliseconds().max(0) as f64 / 1000.0;
+                crate::metrics::GPY_LLM_JOBS_TOTAL
+                    .with_label_values(&["EXPIRED", "", region])
+                    .inc();
+                if let (Some(model), Some(created_at)) =
+                    (job_model_opt.as_deref(), job_created_at_opt)
+                {
+                    let secs =
+                        (chrono::Utc::now() - created_at).num_milliseconds().max(0) as f64 / 1000.0;
                     crate::metrics::GPY_LLM_JOB_LATENCY_SECONDS
                         .with_label_values(&[model, region])
                         .observe(secs);
@@ -341,15 +405,18 @@ pub async fn studio_progress(
         .fetch_optional(&state.db)
         .await
         .map_err(|e| ApiError::Anyhow(e.into()))?;
-    let Some(r) = row else { return Err(ApiError::Anyhow(anyhow::anyhow!("lease not found"))); };
+    let Some(r) = row else {
+        return Err(ApiError::Anyhow(anyhow::anyhow!("lease not found")));
+    };
     let job_id: Uuid = r.get("job_id");
 
     // Update last_progress + progress_note (best effort)
-    let _ = sqlx::query("UPDATE studio_leases SET last_progress=now(), progress_note=$2 WHERE id=$1")
-        .bind(lease_id)
-        .bind(pg.message.as_deref())
-        .execute(&state.db)
-        .await;
+    let _ =
+        sqlx::query("UPDATE studio_leases SET last_progress=now(), progress_note=$2 WHERE id=$1")
+            .bind(lease_id)
+            .bind(pg.message.as_deref())
+            .execute(&state.db)
+            .await;
 
     // Fan-out to SSE subscribers
     studio_events::publish_progress(

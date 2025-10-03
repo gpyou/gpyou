@@ -44,4 +44,3 @@ pub async fn expire_studio_leases(state: AppState, cancel: CancellationToken) {
     }
     info!("studio lease expiry task stopped");
 }
-

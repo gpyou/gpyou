@@ -1,6 +1,6 @@
-use std::collections::HashMap;
 use bytes::Bytes;
 use once_cell::sync::Lazy;
+use std::collections::HashMap;
 use tokio::sync::{broadcast, RwLock};
 use tracing::debug;
 use uuid::Uuid;
@@ -86,4 +86,3 @@ pub fn close(job_id: Uuid) {
         debug!(?job_id, "studio events hub closed");
     });
 }
-

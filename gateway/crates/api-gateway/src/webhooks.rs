@@ -1,12 +1,12 @@
 // crates/api-gateway/src/webhooks.rs
-use std::{time::Duration};
 use anyhow::Result;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
+use sqlx::Row;
+use std::time::Duration;
 use tokio::time::sleep;
 use tracing::{error, info};
 use uuid::Uuid;
-use sqlx::Row;
 
 use crate::routes::AppState;
 
@@ -25,7 +25,10 @@ pub async fn enqueue_receipt(db: &crate::db::Db, receipt_id: Uuid) -> Result<()>
 }
 
 /// Dispatcher: polls pending deliveries and POSTs to project.webhook_url
-pub async fn run_dispatcher(state: AppState, cancel: tokio_util::sync::CancellationToken) -> Result<()> {
+pub async fn run_dispatcher(
+    state: AppState,
+    cancel: tokio_util::sync::CancellationToken,
+) -> Result<()> {
     // small worker pool
     let concurrency = 4usize;
 
@@ -167,7 +170,13 @@ async fn deliver_one(state: &AppState, item: DeliveryItem) -> Result<()> {
                 .await?;
         }
         Ok(resp) => {
-            backoff(&state.db, item.delivery_id, Some(resp.status().as_u16() as i32), "http error").await?;
+            backoff(
+                &state.db,
+                item.delivery_id,
+                Some(resp.status().as_u16() as i32),
+                "http error",
+            )
+            .await?;
         }
         Err(e) => {
             backoff(&state.db, item.delivery_id, None, &format!("reqwest: {e}")).await?;
@@ -176,11 +185,18 @@ async fn deliver_one(state: &AppState, item: DeliveryItem) -> Result<()> {
     Ok(())
 }
 
-async fn backoff(db: &crate::db::Db, delivery_id: Uuid, http: Option<i32>, msg: &str) -> Result<()> {
-    let (attempt,): (i32,) = sqlx::query_as("UPDATE webhook_deliveries SET attempt = attempt + 1 WHERE id=$1 RETURNING attempt")
-        .bind(delivery_id)
-        .fetch_one(db)
-        .await?;
+async fn backoff(
+    db: &crate::db::Db,
+    delivery_id: Uuid,
+    http: Option<i32>,
+    msg: &str,
+) -> Result<()> {
+    let (attempt,): (i32,) = sqlx::query_as(
+        "UPDATE webhook_deliveries SET attempt = attempt + 1 WHERE id=$1 RETURNING attempt",
+    )
+    .bind(delivery_id)
+    .fetch_one(db)
+    .await?;
     // Exponential backoff: 2^attempt minutes, capped at 60
     let delay_min = (1 << attempt.min(5)) as i64; // 2,4,8,16,32 => cap at 32
     sqlx::query("UPDATE webhook_deliveries SET status='pending', http_code=$2, last_error=$3, next_attempt_at=now() + ($4 || ' minutes')::interval WHERE id=$1")
@@ -192,4 +208,3 @@ async fn backoff(db: &crate::db::Db, delivery_id: Uuid, http: Option<i32>, msg: 
         .await?;
     Ok(())
 }
-

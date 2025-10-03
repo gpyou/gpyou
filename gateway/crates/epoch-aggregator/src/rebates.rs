@@ -3,16 +3,28 @@ use sqlx::{PgPool, Row};
 
 use crate::db::Window;
 
-pub fn compute_rates(t_weeks: f64, total_usd: f64, r_pool_gpy: f64, hl_weeks: f64) -> (f64, f64, f64) {
+pub fn compute_rates(
+    t_weeks: f64,
+    total_usd: f64,
+    r_pool_gpy: f64,
+    hl_weeks: f64,
+) -> (f64, f64, f64) {
     let d_r = (2.0f64).ln() / hl_weeks.max(1.0);
     let e_rebate = r_pool_gpy * (1.0 - (-d_r).exp()) * (-(d_r * t_weeks)).exp();
-    let r_cap = 2.0 * (-( (2.0f64).ln() / 52.0 * t_weeks)).exp();
-    let r_eff = if total_usd <= 0.0 { 0.0 } else { (e_rebate / total_usd).min(r_cap) };
+    let r_cap = 2.0 * (-((2.0f64).ln() / 52.0 * t_weeks)).exp();
+    let r_eff = if total_usd <= 0.0 {
+        0.0
+    } else {
+        (e_rebate / total_usd).min(r_cap)
+    };
     (e_rebate, r_cap, r_eff)
 }
 
 fn env_f64(key: &str, default: f64) -> f64 {
-    std::env::var(key).ok().and_then(|v| v.parse::<f64>().ok()).unwrap_or(default)
+    std::env::var(key)
+        .ok()
+        .and_then(|v| v.parse::<f64>().ok())
+        .unwrap_or(default)
 }
 
 pub async fn compute_and_write(pool: &PgPool, epoch: u64, window: &Window) -> Result<()> {
@@ -29,7 +41,10 @@ pub async fn compute_and_write(pool: &PgPool, epoch: u64, window: &Window) -> Re
     // Emission schedule
     let r_pool = env_f64("REBATE_POOL_GPY", 100_000_000.0);
     let hl_weeks = env_f64("REBATE_HALFLIFE_WEEKS", 104.0);
-    let genesis = std::env::var("REBATE_GENESIS_EPOCH").ok().and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
+    let genesis = std::env::var("REBATE_GENESIS_EPOCH")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(0);
     let t = epoch.saturating_sub(genesis) as f64;
     let (e_rebate, r_cap, r_eff) = compute_rates(t, total_usd, r_pool, hl_weeks);
 
@@ -69,21 +84,28 @@ pub async fn compute_and_write(pool: &PgPool, epoch: u64, window: &Window) -> Re
 
     for r in rows {
         let user_id: uuid::Uuid = r.get("user_id");
-        let credits_i: i64 = r.get::<i64,_>("credits");
-        if credits_i <= 0 { continue; }
+        let credits_i: i64 = r.get::<i64, _>("credits");
+        if credits_i <= 0 {
+            continue;
+        }
         let usd_spend = (credits_i as f64) * usd_per_credit;
-        if usd_spend <= 0.0 { continue; }
+        if usd_spend <= 0.0 {
+            continue;
+        }
         let grant_gpy = r_eff * usd_spend;
 
         // Ensure rebate account
-        let _ = sqlx::query("INSERT INTO rebate_accounts (user_id) VALUES ($1) ON CONFLICT (user_id) DO NOTHING")
-            .bind(user_id)
-            .execute(pool)
-            .await;
-        let account_id: uuid::Uuid = sqlx::query_scalar("SELECT id FROM rebate_accounts WHERE user_id=$1")
-            .bind(user_id)
-            .fetch_one(pool)
-            .await?;
+        let _ = sqlx::query(
+            "INSERT INTO rebate_accounts (user_id) VALUES ($1) ON CONFLICT (user_id) DO NOTHING",
+        )
+        .bind(user_id)
+        .execute(pool)
+        .await;
+        let account_id: uuid::Uuid =
+            sqlx::query_scalar("SELECT id FROM rebate_accounts WHERE user_id=$1")
+                .bind(user_id)
+                .fetch_one(pool)
+                .await?;
 
         // Upsert grant for epoch
         let _ = sqlx::query(

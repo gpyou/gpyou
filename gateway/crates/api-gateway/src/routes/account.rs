@@ -175,7 +175,13 @@ async fn mark_session_mfa(state: &AppState, token: &str, user_id: Uuid, session_
             .fetch_one(&state.db)
             .await
             .unwrap_or(false);
-        let val = format!("{}:{}:{}:{}", user_id, 1, session_id, if is_admin { 1 } else { 0 });
+        let val = format!(
+            "{}:{}:{}:{}",
+            user_id,
+            1,
+            session_id,
+            if is_admin { 1 } else { 0 }
+        );
         if let Ok(ttl) = conn.ttl::<_, i64>(&key).await {
             if ttl > 0 {
                 let _: Result<(), _> = conn.set_ex(&key, val, ttl as u64).await;

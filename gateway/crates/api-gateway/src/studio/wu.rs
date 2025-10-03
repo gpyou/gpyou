@@ -19,9 +19,13 @@ pub fn estimate_wu(spec: &StudioJobSpec) -> f64 {
     let steps_factor = steps / 30.0;
 
     let m = spec.model.to_lowercase();
-    let mut coeff = if m.contains("flux") { 1.3 }
-    else if m.contains("svd") || m.contains("video") { 1.6 }
-    else { 1.0 }; // default SDXL-like
+    let mut coeff = if m.contains("flux") {
+        1.3
+    } else if m.contains("svd") || m.contains("video") {
+        1.6
+    } else {
+        1.0
+    }; // default SDXL-like
 
     // Upscale tweak
     if matches!(spec.kind, StudioKind::ImageUpscale) {
@@ -41,5 +45,3 @@ pub fn estimate_wu(spec: &StudioJobSpec) -> f64 {
     // round to micro-WU
     (wu * 1_000_000.0).round() / 1_000_000.0
 }
-
-

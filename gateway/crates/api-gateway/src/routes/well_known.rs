@@ -19,7 +19,9 @@ pub struct SignersResp {
 
 pub async fn gpy_signers(State(state): State<AppState>) -> Json<SignersResp> {
     let mut list = Vec::new();
-    if let (Some(kid), Some(ref sk_hex)) = (&state.cfg.gpy_eip712_kid, &state.cfg.gpy_eip712_privkey) {
+    if let (Some(kid), Some(ref sk_hex)) =
+        (&state.cfg.gpy_eip712_kid, &state.cfg.gpy_eip712_privkey)
+    {
         if let Ok(signer) = crate::crypto::eip712::Eip712Signer::from_hex_privkey(*kid, sk_hex) {
             let addr_hex = crate::crypto::eip712::hex_encode_lower(&signer.address);
             list.push(SignerEntry {
@@ -31,5 +33,8 @@ pub async fn gpy_signers(State(state): State<AppState>) -> Json<SignersResp> {
         }
     }
 
-    Json(SignersResp { version: 1, signers: list })
+    Json(SignersResp {
+        version: 1,
+        signers: list,
+    })
 }

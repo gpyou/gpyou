@@ -5,10 +5,10 @@ use axum::{
     middleware::Next,
     response::Response,
 };
+use sqlx::Row;
 use stripe::{EventObject, EventType, Expandable, ListCheckoutSessions, Webhook};
 use tracing::{error, info, warn};
 use uuid::Uuid;
-use sqlx::Row;
 
 use super::AppState;
 use crate::errors::ApiError;
@@ -74,12 +74,16 @@ pub async fn stripe_webhook(
                         Expandable::Id(id) => id.to_string(),
                         Expandable::Object(pi) => pi.id.to_string(),
                     };
-                    if let Err(e) = upsert_payment_intent_mapping(&state, session.id.as_ref(), &pi_id).await {
+                    if let Err(e) =
+                        upsert_payment_intent_mapping(&state, session.id.as_ref(), &pi_id).await
+                    {
                         error!(error=?e, checkout_session=%session.id, payment_intent=%pi_id, "failed to persist PI mapping");
                     }
                 }
 
-                if let Err(e) = credit_user_idempotent(&state, session.id.as_ref(), event.id.as_str()).await {
+                if let Err(e) =
+                    credit_user_idempotent(&state, session.id.as_ref(), event.id.as_str()).await
+                {
                     error!(error=?e, session_id=%session.id, "failed to credit user");
                     return StatusCode::INTERNAL_SERVER_ERROR;
                 }
@@ -90,7 +94,9 @@ pub async fn stripe_webhook(
                 // Try resolve from DB first (if we saw checkout session already)
                 match db_checkout_session_id_for_payment_intent(&state, &pi.id).await {
                     Ok(Some(cs_id)) => {
-                        if let Err(e) = credit_user_idempotent(&state, cs_id.as_str(), event.id.as_str()).await {
+                        if let Err(e) =
+                            credit_user_idempotent(&state, cs_id.as_str(), event.id.as_str()).await
+                        {
                             error!(error=?e, payment_intent=%pi.id, checkout_session=%cs_id, "failed to credit user");
                             return StatusCode::INTERNAL_SERVER_ERROR;
                         }
@@ -104,7 +110,9 @@ pub async fn stripe_webhook(
 
                 match checkout_session_id_for_payment_intent(&state, &pi.id).await {
                     Ok(Some(cs_id)) => {
-                        if let Err(e) = credit_user_idempotent(&state, cs_id.as_str(), event.id.as_str()).await {
+                        if let Err(e) =
+                            credit_user_idempotent(&state, cs_id.as_str(), event.id.as_str()).await
+                        {
                             error!(error=?e, payment_intent=%pi.id, checkout_session=%cs_id, "failed to credit user");
                             return StatusCode::INTERNAL_SERVER_ERROR;
                         }
@@ -160,7 +168,9 @@ pub async fn stripe_webhook(
                             Expandable::Id(id) => id.to_string(),
                             Expandable::Object(pi) => pi.id.to_string(),
                         };
-                        if let Err(e) = upsert_payment_intent_mapping(&state, cs.id.as_ref(), &pi_id).await {
+                        if let Err(e) =
+                            upsert_payment_intent_mapping(&state, cs.id.as_ref(), &pi_id).await
+                        {
                             error!(error=?e, checkout_session=%cs.id, payment_intent=%pi_id, "failed to persist PI mapping (failed event)");
                         }
                     }
@@ -185,7 +195,10 @@ pub async fn stripe_webhook(
                     };
                     match db_checkout_session_id_for_payment_intent(&state, &pi_id).await {
                         Ok(Some(cs_id)) => {
-                            if let Err(e) = refund_user_idempotent(&state, cs_id.as_str(), event.id.as_str()).await {
+                            if let Err(e) =
+                                refund_user_idempotent(&state, cs_id.as_str(), event.id.as_str())
+                                    .await
+                            {
                                 error!(error=?e, checkout_session=%cs_id, "failed to refund user");
                                 return StatusCode::INTERNAL_SERVER_ERROR;
                             }
@@ -194,7 +207,13 @@ pub async fn stripe_webhook(
                             // Fallback: best-effort via Stripe lookup
                             match checkout_session_id_for_payment_intent(&state, &pi_id).await {
                                 Ok(Some(cs_id)) => {
-                                    if let Err(e) = refund_user_idempotent(&state, cs_id.as_str(), event.id.as_str()).await {
+                                    if let Err(e) = refund_user_idempotent(
+                                        &state,
+                                        cs_id.as_str(),
+                                        event.id.as_str(),
+                                    )
+                                    .await
+                                    {
                                         error!(error=?e, checkout_session=%cs_id, "failed to refund user (lookup)");
                                         return StatusCode::INTERNAL_SERVER_ERROR;
                                     }
@@ -275,12 +294,16 @@ pub async fn internal_webhook(
     // If direct session id provided
     if let Some(cs_id) = v.get("stripe_session_id").and_then(|s| s.as_str()) {
         // Use idempotency key derived from session id (internal)
-        credit_session_direct(&state, cs_id, &format!("internal:session:{}", cs_id)).await
+        credit_session_direct(&state, cs_id, &format!("internal:session:{}", cs_id))
+            .await
             .map_err(|e| ApiError::Anyhow(e.into()))?;
         return Ok(());
     }
     // Try Stripe-like event
-    let event_id = v.get("id").and_then(|s| s.as_str()).unwrap_or("internal_evt");
+    let event_id = v
+        .get("id")
+        .and_then(|s| s.as_str())
+        .unwrap_or("internal_evt");
     let ty = v.get("type").and_then(|s| s.as_str()).unwrap_or("");
     if ty == "checkout.session.completed" {
         if let Some(cs_id) = v
@@ -299,7 +322,11 @@ pub async fn internal_webhook(
     Ok(())
 }
 
-async fn credit_session_direct(state: &AppState, stripe_session_id: &str, idem: &str) -> anyhow::Result<()> {
+async fn credit_session_direct(
+    state: &AppState,
+    stripe_session_id: &str,
+    idem: &str,
+) -> anyhow::Result<()> {
     if let Some((user_id, credits)) = sqlx::query_as::<_, (Uuid, f64)>(
         "UPDATE credit_purchases SET status='paid' WHERE stripe_session_id=$1 AND status='pending' RETURNING user_id, credits::float8",
     )
@@ -322,7 +349,11 @@ async fn credit_session_direct(state: &AppState, stripe_session_id: &str, idem: 
     Ok(())
 }
 
-async fn credit_user_idempotent(state: &AppState, stripe_session_id: &str, event_id: &str) -> anyhow::Result<()> {
+async fn credit_user_idempotent(
+    state: &AppState,
+    stripe_session_id: &str,
+    event_id: &str,
+) -> anyhow::Result<()> {
     if let Some((user_id, credits)) = sqlx::query_as::<_, (Uuid, f64)>(
         "UPDATE credit_purchases SET status='paid' WHERE stripe_session_id=$1 AND status='pending' RETURNING user_id, credits::float8",
     )
@@ -345,7 +376,11 @@ async fn credit_user_idempotent(state: &AppState, stripe_session_id: &str, event
     Ok(())
 }
 
-async fn refund_user_idempotent(state: &AppState, stripe_session_id: &str, event_id: &str) -> anyhow::Result<()> {
+async fn refund_user_idempotent(
+    state: &AppState,
+    stripe_session_id: &str,
+    event_id: &str,
+) -> anyhow::Result<()> {
     // Use original purchase record credits; treat refund as full reversal
     let row = sqlx::query(
         "SELECT user_id, credits::float8 FROM credit_purchases WHERE stripe_session_id=$1 LIMIT 1",
@@ -397,11 +432,7 @@ async fn checkout_session_id_for_payment_intent(
         .await
         .map_err(|e| anyhow::anyhow!(e.to_string()))?;
 
-    Ok(list
-        .data
-        .into_iter()
-        .next()
-        .map(|cs| cs.id.to_string()))
+    Ok(list.data.into_iter().next().map(|cs| cs.id.to_string()))
 }
 
 async fn upsert_payment_intent_mapping(

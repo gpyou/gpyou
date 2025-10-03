@@ -1,16 +1,16 @@
 use crate::{db::Db, redis::RedisPool};
 use anyhow::Result;
-use argon2::{Argon2, PasswordHash, PasswordVerifier, PasswordHasher};
+use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier};
 use axum::{
     extract::FromRequestParts,
     http::{header, request::Parts, StatusCode},
 };
+use password_hash::{rand_core::OsRng, SaltString};
 use redis::AsyncCommands;
 use sqlx::Row;
 use std::future::Future;
-use uuid::Uuid;
 use tracing::warn;
-use password_hash::{SaltString, rand_core::OsRng};
+use uuid::Uuid;
 
 #[derive(Clone, Debug)]
 pub struct ApiPrincipal {
@@ -25,7 +25,11 @@ pub struct ApiPrincipal {
 }
 
 /// Verify against DB/Redis cache
-pub async fn verify_api_key(db: &Db, cache: &RedisPool, presented: &str) -> Result<Option<ApiPrincipal>> {
+pub async fn verify_api_key(
+    db: &Db,
+    cache: &RedisPool,
+    presented: &str,
+) -> Result<Option<ApiPrincipal>> {
     // 🔄 Prefix policy: first 8 chars (matches seed_dev)
     let prefix = presented.chars().take(8).collect::<String>();
     let cache_key = format!("api_key:{prefix}");
@@ -42,17 +46,37 @@ pub async fn verify_api_key(db: &Db, cache: &RedisPool, presented: &str) -> Resu
                     parts[3].parse::<u64>(),
                 ) {
                     if let Ok(parsed) = PasswordHash::new(parts[4]) {
-                        if Argon2::default().verify_password(presented.as_bytes(), &parsed).is_ok() {
-                            return Ok(Some(ApiPrincipal { project_id, api_key_id: id, rl_refill: refill, rl_burst: burst, prefix }));
+                        if Argon2::default()
+                            .verify_password(presented.as_bytes(), &parsed)
+                            .is_ok()
+                        {
+                            return Ok(Some(ApiPrincipal {
+                                project_id,
+                                api_key_id: id,
+                                rl_refill: refill,
+                                rl_burst: burst,
+                                prefix,
+                            }));
                         }
                     }
                 }
             } else if parts.len() == 3 {
                 // Back-compat for old cache entries
-                if let (Ok(project_id), Ok(id)) = (Uuid::parse_str(parts[0]), Uuid::parse_str(parts[1])) {
+                if let (Ok(project_id), Ok(id)) =
+                    (Uuid::parse_str(parts[0]), Uuid::parse_str(parts[1]))
+                {
                     if let Ok(parsed) = PasswordHash::new(parts[2]) {
-                        if Argon2::default().verify_password(presented.as_bytes(), &parsed).is_ok() {
-                            return Ok(Some(ApiPrincipal { project_id, api_key_id: id, rl_refill: 1, rl_burst: 60, prefix }));
+                        if Argon2::default()
+                            .verify_password(presented.as_bytes(), &parsed)
+                            .is_ok()
+                        {
+                            return Ok(Some(ApiPrincipal {
+                                project_id,
+                                api_key_id: id,
+                                rl_refill: 1,
+                                rl_burst: 60,
+                                prefix,
+                            }));
                         }
                     }
                 }
@@ -68,7 +92,9 @@ pub async fn verify_api_key(db: &Db, cache: &RedisPool, presented: &str) -> Resu
     if let Some(row) = row {
         // Disabled keys are rejected
         let disabled_at: Option<chrono::DateTime<chrono::Utc>> = row.get("disabled_at");
-        if disabled_at.is_some() { return Ok(None); }
+        if disabled_at.is_some() {
+            return Ok(None);
+        }
 
         let id: Uuid = row.get("id");
         let project_id: Uuid = row.get("project_id");
@@ -77,14 +103,23 @@ pub async fn verify_api_key(db: &Db, cache: &RedisPool, presented: &str) -> Resu
         let rl_burst_db: i64 = row.get("rl_burst");
         let hash = String::from_utf8_lossy(&hash_bytes);
         if let Ok(parsed) = PasswordHash::new(&hash) {
-            if Argon2::default().verify_password(presented.as_bytes(), &parsed).is_ok() {
+            if Argon2::default()
+                .verify_password(presented.as_bytes(), &parsed)
+                .is_ok()
+            {
                 let rl_refill = rl_refill_db.max(0) as u64;
                 let rl_burst = rl_burst_db.max(0) as u64;
                 if let Ok(mut conn) = cache.get().await {
                     let val = format!("{}:{}:{}:{}:{}", project_id, id, rl_refill, rl_burst, hash);
                     let _: Result<(), _> = conn.set_ex(&cache_key, val, 300).await;
                 }
-                return Ok(Some(ApiPrincipal { project_id, api_key_id: id, rl_refill, rl_burst, prefix }));
+                return Ok(Some(ApiPrincipal {
+                    project_id,
+                    api_key_id: id,
+                    rl_refill,
+                    rl_burst,
+                    prefix,
+                }));
             }
         }
     }
@@ -98,7 +133,10 @@ pub struct ApiAuth(pub ApiPrincipal);
 impl FromRequestParts<crate::routes::AppState> for ApiAuth {
     type Rejection = (StatusCode, &'static str);
 
-    fn from_request_parts(parts: &mut Parts, state: &crate::routes::AppState) -> impl Future<Output = Result<Self, Self::Rejection>> + Send {
+    fn from_request_parts(
+        parts: &mut Parts,
+        state: &crate::routes::AppState,
+    ) -> impl Future<Output = Result<Self, Self::Rejection>> + Send {
         let app_state = state.clone();
 
         let authz = parts
@@ -117,7 +155,9 @@ impl FromRequestParts<crate::routes::AppState> for ApiAuth {
 
             // Dev override for local testing, gated behind debug or ENV != production
             let allow_dev_override = cfg!(debug_assertions)
-                || std::env::var("ENV").map(|v| v != "production").unwrap_or(false);
+                || std::env::var("ENV")
+                    .map(|v| v != "production")
+                    .unwrap_or(false);
             if allow_dev_override {
                 if let Some(dev) = cfg.dev_override_api_key.as_deref() {
                     if !dev.is_empty() && token == dev {
@@ -128,7 +168,13 @@ impl FromRequestParts<crate::routes::AppState> for ApiAuth {
                         };
                         if let Some((pid, kid, prefix)) = seeded {
                             warn!(prefix = %prefix, "DEV override API key matched; bypassing verification (dev bootstrap)");
-                            let principal = ApiPrincipal { project_id: pid, api_key_id: kid, rl_refill: 1, rl_burst: 60, prefix };
+                            let principal = ApiPrincipal {
+                                project_id: pid,
+                                api_key_id: kid,
+                                rl_refill: 1,
+                                rl_burst: 60,
+                                prefix,
+                            };
                             parts.extensions.insert(principal.clone());
                             return Ok(ApiAuth(principal));
                         }
@@ -158,12 +204,11 @@ async fn dev_lookup_first_key(db: &Db) -> Result<Option<(Uuid, Uuid, String)>> {
 
 async fn dev_seed_first_key(db: &Db, dev_key: &str) -> Result<(Uuid, Uuid, String)> {
     // 1) Insert a project (simple dev name)
-    let project_id: Uuid = sqlx::query_scalar(
-        r#"INSERT INTO projects (name) VALUES ($1) RETURNING id"#,
-    )
-    .bind("Dev Project")
-    .fetch_one(db)
-    .await?;
+    let project_id: Uuid =
+        sqlx::query_scalar(r#"INSERT INTO projects (name) VALUES ($1) RETURNING id"#)
+            .bind("Dev Project")
+            .fetch_one(db)
+            .await?;
 
     // 2) Hash the provided dev key and store as api_key with wide scope for dev
     let salt = SaltString::generate(&mut OsRng);

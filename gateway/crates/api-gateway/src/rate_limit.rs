@@ -6,7 +6,7 @@ use std::{
 
 use axum::{body::Body, response::Response};
 use futures::future::BoxFuture;
-use http::{Request, StatusCode, Method};
+use http::{Method, Request, StatusCode};
 use redis::Script;
 use tower::{Layer, Service};
 use tracing::error;
@@ -34,7 +34,14 @@ impl RateLimitLayer {
         unauth_refill: u64,
         unauth_burst: u64,
     ) -> Self {
-        Self { pool, namespace, auth_refill, auth_burst, unauth_refill, unauth_burst }
+        Self {
+            pool,
+            namespace,
+            auth_refill,
+            auth_burst,
+            unauth_refill,
+            unauth_burst,
+        }
     }
 }
 
@@ -97,14 +104,23 @@ where
             let bypass = ns.is_empty()
                 || (auth_burst == 0 && unauth_burst == 0)
                 || method == Method::OPTIONS
-                || matches!(path.as_str(), "/health" | "/readyz" | "/metrics" | "/.well-known/gpy-signers.json");
+                || matches!(
+                    path.as_str(),
+                    "/health" | "/readyz" | "/metrics" | "/.well-known/gpy-signers.json"
+                );
             if bypass {
                 let resp = svc.call(req).await?;
                 return Ok(resp);
             }
 
             // Choose bucket by auth principal or client IP
-            let (key, refill, burst) = extract_bucket_key_and_params(&req, auth_refill, auth_burst, unauth_refill, unauth_burst);
+            let (key, refill, burst) = extract_bucket_key_and_params(
+                &req,
+                auth_refill,
+                auth_burst,
+                unauth_refill,
+                unauth_burst,
+            );
             let allow = match check_rate_limit(&pool, &ns, &key, refill, burst).await {
                 Ok(v) => v,
                 Err(e) => {
@@ -127,10 +143,24 @@ where
     }
 }
 
-fn extract_bucket_key_and_params<B>(req: &Request<B>, auth_refill: u64, auth_burst: u64, unauth_refill: u64, unauth_burst: u64) -> (String, u64, u64) {
+fn extract_bucket_key_and_params<B>(
+    req: &Request<B>,
+    auth_refill: u64,
+    auth_burst: u64,
+    unauth_refill: u64,
+    unauth_burst: u64,
+) -> (String, u64, u64) {
     if let Some(p) = req.extensions().get::<ApiPrincipal>() {
-        let refill = if p.rl_refill == 0 { auth_refill } else { p.rl_refill };
-        let burst = if p.rl_burst == 0 { auth_burst } else { p.rl_burst };
+        let refill = if p.rl_refill == 0 {
+            auth_refill
+        } else {
+            p.rl_refill
+        };
+        let burst = if p.rl_burst == 0 {
+            auth_burst
+        } else {
+            p.rl_burst
+        };
         return (format!("key:{}", p.prefix), refill, burst);
     }
     let ip = client_ip_from_headers(req).unwrap_or_else(|| "unknown".to_string());
@@ -140,13 +170,20 @@ fn extract_bucket_key_and_params<B>(req: &Request<B>, auth_refill: u64, auth_bur
 fn client_ip_from_headers<B>(req: &Request<B>) -> Option<String> {
     let headers = req.headers();
     if let Some(xff) = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()) {
-        if let Some(ip) = xff.split(',').next().map(|s| s.trim()).filter(|s| !s.is_empty()) {
+        if let Some(ip) = xff
+            .split(',')
+            .next()
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+        {
             return Some(ip.to_string());
         }
     }
     for h in ["x-real-ip", "cf-connecting-ip"] {
         if let Some(v) = headers.get(h).and_then(|v| v.to_str().ok()) {
-            if !v.trim().is_empty() { return Some(v.trim().to_string()); }
+            if !v.trim().is_empty() {
+                return Some(v.trim().to_string());
+            }
         }
     }
     None

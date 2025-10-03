@@ -2,7 +2,7 @@
 use anyhow::{Context, Result};
 use argon2::{Argon2, PasswordHasher};
 use clap::Parser;
-use password_hash::{rand_core::{OsRng}, SaltString};
+use password_hash::{rand_core::OsRng, SaltString};
 use sqlx::{postgres::PgPoolOptions, PgPool};
 use uuid::Uuid;
 
@@ -19,12 +19,16 @@ struct Args {
 async fn main() -> Result<()> {
     dotenvy::dotenv().ok();
     let db_url = std::env::var("DATABASE_URL").context("DATABASE_URL is required")?;
-    let pool: PgPool = PgPoolOptions::new().max_connections(5).connect(&db_url).await?;
-
-    let provider_id: Uuid = sqlx::query_scalar("INSERT INTO providers (name) VALUES ($1) RETURNING id")
-        .bind(&Args::parse().name)
-        .fetch_one(&pool)
+    let pool: PgPool = PgPoolOptions::new()
+        .max_connections(5)
+        .connect(&db_url)
         .await?;
+
+    let provider_id: Uuid =
+        sqlx::query_scalar("INSERT INTO providers (name) VALUES ($1) RETURNING id")
+            .bind(&Args::parse().name)
+            .fetch_one(&pool)
+            .await?;
 
     let key = Args::parse().key;
     let prefix = key.chars().take(8).collect::<String>();
@@ -44,5 +48,3 @@ async fn main() -> Result<()> {
     println!("provider_id = {provider_id}");
     Ok(())
 }
-
-

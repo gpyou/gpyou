@@ -19,23 +19,32 @@ pub fn compute_dedup_sha(method: &str, path: &str, project_id: Uuid, json_bytes:
     hasher.finalize().to_vec()
 }
 
-pub async fn get(db: &Db, project_id: Uuid, idem_key: &str, dedup_sha: &[u8]) -> Result<Option<serde_json::Value>> {
+pub async fn get(
+    db: &Db,
+    project_id: Uuid,
+    idem_key: &str,
+    dedup_sha: &[u8],
+) -> Result<Option<serde_json::Value>> {
     // Fast path: by (project_id, idem_key)
-    if let Some(row) = sqlx::query("SELECT response_json FROM idempotency_keys WHERE project_id=$1 AND idem_key=$2")
-        .bind(project_id)
-        .bind(idem_key)
-        .fetch_optional(db)
-        .await?
+    if let Some(row) = sqlx::query(
+        "SELECT response_json FROM idempotency_keys WHERE project_id=$1 AND idem_key=$2",
+    )
+    .bind(project_id)
+    .bind(idem_key)
+    .fetch_optional(db)
+    .await?
     {
         let v: serde_json::Value = row.get("response_json");
         return Ok(Some(v));
     }
     // Secondary lookup: some clients re-send the same body with a different key
-    if let Some(row) = sqlx::query("SELECT response_json FROM idempotency_keys WHERE project_id=$1 AND dedup_sha=$2")
-        .bind(project_id)
-        .bind(dedup_sha)
-        .fetch_optional(db)
-        .await?
+    if let Some(row) = sqlx::query(
+        "SELECT response_json FROM idempotency_keys WHERE project_id=$1 AND dedup_sha=$2",
+    )
+    .bind(project_id)
+    .bind(dedup_sha)
+    .fetch_optional(db)
+    .await?
     {
         let v: serde_json::Value = row.get("response_json");
         return Ok(Some(v));
@@ -67,5 +76,3 @@ pub async fn put(
     .await?;
     Ok(())
 }
-
-

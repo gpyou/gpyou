@@ -171,7 +171,10 @@ mod tests {
             total_gpy: "4.56".into(),
             generated_at: "2025-01-01T00:00:00Z".into(),
             signer_kid: 1,
-            exclusions: vec![EpochExclusion { provider: "0xabc".into(), reasons: vec!["unregistered".into()] }],
+            exclusions: vec![EpochExclusion {
+                provider: "0xabc".into(),
+                reasons: vec!["unregistered".into()],
+            }],
         };
         let s = serde_json::to_string(&meta).unwrap();
         assert!(s.contains("exclusions"));

@@ -106,7 +106,12 @@ async fn readiness_exclusion_records_reason() {
         .join(format!("epoch-{}.json", epoch));
     let data = std::fs::read_to_string(&path).expect("read epoch json");
     let v: serde_json::Value = serde_json::from_str(&data).expect("json");
-    let exclusions = v.get("exclusions").and_then(|e| e.as_array()).cloned().unwrap_or_default();
-    assert!(exclusions.iter().any(|e| e.get("provider").and_then(|s| s.as_str()) == Some(&bad_addr)));
+    let exclusions = v
+        .get("exclusions")
+        .and_then(|e| e.as_array())
+        .cloned()
+        .unwrap_or_default();
+    assert!(exclusions
+        .iter()
+        .any(|e| e.get("provider").and_then(|s| s.as_str()) == Some(&bad_addr)));
 }
-

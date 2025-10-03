@@ -5,8 +5,8 @@ pub mod io;
 pub mod merkle;
 pub mod providers;
 pub mod qos;
-pub mod verify;
 pub mod rebates;
+pub mod verify;
 
 use aggregator_core::{
     chain,
@@ -150,7 +150,8 @@ pub async fn run_epoch(args: &Args) -> Result<RunResult> {
     if !args.no_db {
         if let Ok(db_url) = std::env::var("DATABASE_URL") {
             if let Ok(pool) = db::connect(&db_url).await {
-                let _ = rebates::compute_and_write(&pool, build.timing.epoch, &build.timing.window).await;
+                let _ = rebates::compute_and_write(&pool, build.timing.epoch, &build.timing.window)
+                    .await;
             }
         }
     }
@@ -487,7 +488,25 @@ async fn build_epoch(args: &Args) -> Result<BuildArtifacts> {
 
     // ---------- Provider emissions & heartbeats math ----------
     // Config: prefer DB emissions_config, fallback to env
-    let (mut prov_pool_gpy_opt, mut prov_halflife_weeks_opt, mut prov_genesis_epoch_opt, mut prov_h0_opt, mut prov_heart_halflife_weeks_opt, mut prov_beta_opt, mut prov_theta_opt, mut prov_vram_baseline_gb_opt): (Option<Decimal>, Option<f64>, Option<u64>, Option<f64>, Option<f64>, Option<f64>, Option<f64>, Option<f64>) = (None,None,None,None,None,None,None,None);
+    let (
+        mut prov_pool_gpy_opt,
+        mut prov_halflife_weeks_opt,
+        mut prov_genesis_epoch_opt,
+        mut prov_h0_opt,
+        mut prov_heart_halflife_weeks_opt,
+        mut prov_beta_opt,
+        mut prov_theta_opt,
+        mut prov_vram_baseline_gb_opt,
+    ): (
+        Option<Decimal>,
+        Option<f64>,
+        Option<u64>,
+        Option<f64>,
+        Option<f64>,
+        Option<f64>,
+        Option<f64>,
+        Option<f64>,
+    ) = (None, None, None, None, None, None, None, None);
     if !args.no_db {
         if let Ok(db_url) = std::env::var("DATABASE_URL") {
             if let Ok(pool) = db::connect(&db_url).await {
@@ -504,14 +523,62 @@ async fn build_epoch(args: &Args) -> Result<BuildArtifacts> {
             }
         }
     }
-    let p_pool = prov_pool_gpy_opt.or_else(|| std::env::var("PROV_POOL_GPY").ok().and_then(|v| Decimal::from_str_exact(&v).ok())).unwrap_or_else(|| Decimal::from(500_000_000u64));
-    let hl_p = prov_halflife_weeks_opt.or_else(|| std::env::var("PROV_HALFLIFE_WEEKS").ok().and_then(|v| v.parse::<f64>().ok())).unwrap_or(156.0);
-    let h0 = prov_h0_opt.or_else(|| std::env::var("PROV_H0").ok().and_then(|v| v.parse::<f64>().ok())).unwrap_or(0.40);
-    let hl_h = prov_heart_halflife_weeks_opt.or_else(|| std::env::var("PROV_HEART_HALFLIFE_WEEKS").ok().and_then(|v| v.parse::<f64>().ok())).unwrap_or(26.0);
-    let beta = prov_beta_opt.or_else(|| std::env::var("PROV_BETA").ok().and_then(|v| v.parse::<f64>().ok())).unwrap_or(2.0);
-    let theta = prov_theta_opt.or_else(|| std::env::var("PROV_THETA").ok().and_then(|v| v.parse::<f64>().ok())).unwrap_or(0.5);
-    let v_baseline = prov_vram_baseline_gb_opt.or_else(|| std::env::var("PROV_VRAM_BASELINE_GB").ok().and_then(|v| v.parse::<f64>().ok())).unwrap_or(24.0);
-    let genesis = prov_genesis_epoch_opt.or_else(|| std::env::var("PROV_GENESIS_EPOCH").ok().and_then(|v| v.parse::<u64>().ok())).unwrap_or(0);
+    let p_pool = prov_pool_gpy_opt
+        .or_else(|| {
+            std::env::var("PROV_POOL_GPY")
+                .ok()
+                .and_then(|v| Decimal::from_str_exact(&v).ok())
+        })
+        .unwrap_or_else(|| Decimal::from(500_000_000u64));
+    let hl_p = prov_halflife_weeks_opt
+        .or_else(|| {
+            std::env::var("PROV_HALFLIFE_WEEKS")
+                .ok()
+                .and_then(|v| v.parse::<f64>().ok())
+        })
+        .unwrap_or(156.0);
+    let h0 = prov_h0_opt
+        .or_else(|| {
+            std::env::var("PROV_H0")
+                .ok()
+                .and_then(|v| v.parse::<f64>().ok())
+        })
+        .unwrap_or(0.40);
+    let hl_h = prov_heart_halflife_weeks_opt
+        .or_else(|| {
+            std::env::var("PROV_HEART_HALFLIFE_WEEKS")
+                .ok()
+                .and_then(|v| v.parse::<f64>().ok())
+        })
+        .unwrap_or(26.0);
+    let beta = prov_beta_opt
+        .or_else(|| {
+            std::env::var("PROV_BETA")
+                .ok()
+                .and_then(|v| v.parse::<f64>().ok())
+        })
+        .unwrap_or(2.0);
+    let theta = prov_theta_opt
+        .or_else(|| {
+            std::env::var("PROV_THETA")
+                .ok()
+                .and_then(|v| v.parse::<f64>().ok())
+        })
+        .unwrap_or(0.5);
+    let v_baseline = prov_vram_baseline_gb_opt
+        .or_else(|| {
+            std::env::var("PROV_VRAM_BASELINE_GB")
+                .ok()
+                .and_then(|v| v.parse::<f64>().ok())
+        })
+        .unwrap_or(24.0);
+    let genesis = prov_genesis_epoch_opt
+        .or_else(|| {
+            std::env::var("PROV_GENESIS_EPOCH")
+                .ok()
+                .and_then(|v| v.parse::<u64>().ok())
+        })
+        .unwrap_or(0);
     let t_weeks = (timing.epoch.saturating_sub(genesis)) as f64;
     let d_p = (2f64).ln() / hl_p.max(1.0);
     let e_prov = {
@@ -522,7 +589,9 @@ async fn build_epoch(args: &Args) -> Result<BuildArtifacts> {
     };
 
     // Global utilization U = billable_gpu_minutes / online_gpu_minutes
-    let (online_map, online_total_minutes): (BTreeMap<String, (f64, f64, f64, f64)>, f64) = if !args.no_db {
+    let (online_map, online_total_minutes): (BTreeMap<String, (f64, f64, f64, f64)>, f64) = if !args
+        .no_db
+    {
         if let Ok(db_url) = std::env::var("DATABASE_URL") {
             match db::connect(&db_url).await {
                 Ok(pool) => {
@@ -545,25 +614,47 @@ async fn build_epoch(args: &Args) -> Result<BuildArtifacts> {
                     let mut map: BTreeMap<String, (f64, f64, f64, f64)> = BTreeMap::new();
                     let mut total_online = 0f64;
                     for r in rows {
-                        let provider_hex = if let Some(payout) = r.try_get::<Option<String>, _>("payout_address").ok().flatten() {
+                        let provider_hex = if let Some(payout) = r
+                            .try_get::<Option<String>, _>("payout_address")
+                            .ok()
+                            .flatten()
+                        {
                             payout
-                        } else if let Some(reg) = r.try_get::<Vec<u8>, _>("registry_provider_id").ok() {
-                            use ethers_core::types::H256; let h = H256::from_slice(&reg); format!("{:#x}", h)
-                        } else { continue };
-                        let samples: i64 = r.get::<i64,_>("samples");
-                        let ready_rate: f64 = r.get::<f64,_>("ready_rate");
-                        let perf_norm: f64 = r.get::<f64,_>("perf_norm");
-                        let vram_gb: f64 = r.get::<f64,_>("vram_gb");
+                        } else if let Some(reg) =
+                            r.try_get::<Vec<u8>, _>("registry_provider_id").ok()
+                        {
+                            use ethers_core::types::H256;
+                            let h = H256::from_slice(&reg);
+                            format!("{:#x}", h)
+                        } else {
+                            continue;
+                        };
+                        let samples: i64 = r.get::<i64, _>("samples");
+                        let ready_rate: f64 = r.get::<f64, _>("ready_rate");
+                        let perf_norm: f64 = r.get::<f64, _>("perf_norm");
+                        let vram_gb: f64 = r.get::<f64, _>("vram_gb");
                         let online_min = samples as f64; // assume ~1 per minute
                         total_online += online_min;
-                        map.insert(provider_hex, (online_min, ready_rate, (perf_norm * vram_gb).max(0.0), vram_gb));
+                        map.insert(
+                            provider_hex,
+                            (
+                                online_min,
+                                ready_rate,
+                                (perf_norm * vram_gb).max(0.0),
+                                vram_gb,
+                            ),
+                        );
                     }
                     (map, total_online)
                 }
                 Err(_) => (BTreeMap::new(), 0.0),
             }
-        } else { (BTreeMap::new(), 0.0) }
-    } else { (BTreeMap::new(), 0.0) };
+        } else {
+            (BTreeMap::new(), 0.0)
+        }
+    } else {
+        (BTreeMap::new(), 0.0)
+    };
 
     let billable_total_minutes: f64 = if !args.no_db {
         if let Ok(db_url) = std::env::var("DATABASE_URL") {
@@ -581,14 +672,22 @@ async fn build_epoch(args: &Args) -> Result<BuildArtifacts> {
                     .fetch_all(&pool)
                     .await
                     .unwrap_or_default();
-                    rows.into_iter().map(|r| r.get::<f64,_>("minutes")).sum()
+                    rows.into_iter().map(|r| r.get::<f64, _>("minutes")).sum()
                 }
                 Err(_) => 0.0,
             }
-        } else { 0.0 }
-    } else { 0.0 };
+        } else {
+            0.0
+        }
+    } else {
+        0.0
+    };
 
-    let u_global = if online_total_minutes > 0.0 { (billable_total_minutes / online_total_minutes).clamp(0.0, 1.0) } else { 0.0 };
+    let u_global = if online_total_minutes > 0.0 {
+        (billable_total_minutes / online_total_minutes).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
     let h_share = {
         let d_h = (2f64).ln() / hl_h.max(1.0);
         let decay = (-(d_h * t_weeks)).exp();
@@ -601,17 +700,23 @@ async fn build_epoch(args: &Args) -> Result<BuildArtifacts> {
     for (prov, stats) in &per_provider {
         let q = 1.0f64; // placeholder quality factor
         let w = (stats.tokens_total as f64) * q;
-        if w > 0.0 { work_weights.insert(prov.clone(), w); }
+        if w > 0.0 {
+            work_weights.insert(prov.clone(), w);
+        }
     }
     let total_work_w: f64 = work_weights.values().sum();
 
     // Heartbeat weights
     let mut hb_weights: BTreeMap<String, f64> = BTreeMap::new();
     for (prov, (online_min, ready_rate, perf_times_vram, _vram_avg)) in &online_map {
-        if *online_min <= 0.0 { continue; }
+        if *online_min <= 0.0 {
+            continue;
+        }
         let perf_cap = (perf_times_vram / v_baseline).clamp(0.0, 1.0);
         let hb_w = *online_min * (*ready_rate) * perf_cap.powf(theta);
-        if hb_w > 0.0 { hb_weights.insert(prov.clone(), hb_w); }
+        if hb_w > 0.0 {
+            hb_weights.insert(prov.clone(), hb_w);
+        }
     }
     let total_hb_w: f64 = hb_weights.values().sum();
 
@@ -631,7 +736,9 @@ async fn build_epoch(args: &Args) -> Result<BuildArtifacts> {
         .ok()
         .and_then(|v| v.parse::<f64>().ok())
         .unwrap_or(0.95);
-    let min_vram_opt: Option<f64> = std::env::var("PROV_MIN_VRAM_GB").ok().and_then(|v| v.parse::<f64>().ok());
+    let min_vram_opt: Option<f64> = std::env::var("PROV_MIN_VRAM_GB")
+        .ok()
+        .and_then(|v| v.parse::<f64>().ok());
 
     // Registered providers: payout_address -> is_registered (status=approved AND registry_provider_id present)
     let mut registered: BTreeMap<String, bool> = BTreeMap::new();
@@ -663,8 +770,16 @@ async fn build_epoch(args: &Args) -> Result<BuildArtifacts> {
         // Shares
         let w_i = work_weights.get(provider).copied().unwrap_or(0.0);
         let hb_i = hb_weights.get(provider).copied().unwrap_or(0.0);
-        let mut gpy_work = if total_work_w > 0.0 { e_work * Decimal::try_from(w_i / total_work_w).unwrap_or(Decimal::ZERO) } else { Decimal::ZERO };
-        let mut gpy_hb = if total_hb_w > 0.0 { e_hb * Decimal::try_from(hb_i / total_hb_w).unwrap_or(Decimal::ZERO) } else { Decimal::ZERO };
+        let mut gpy_work = if total_work_w > 0.0 {
+            e_work * Decimal::try_from(w_i / total_work_w).unwrap_or(Decimal::ZERO)
+        } else {
+            Decimal::ZERO
+        };
+        let mut gpy_hb = if total_hb_w > 0.0 {
+            e_hb * Decimal::try_from(hb_i / total_hb_w).unwrap_or(Decimal::ZERO)
+        } else {
+            Decimal::ZERO
+        };
 
         // Eligibility gates
         let mut reasons: Vec<String> = Vec::new();
@@ -685,7 +800,9 @@ async fn build_epoch(args: &Args) -> Result<BuildArtifacts> {
             // No heartbeat data this epoch → treat as not ready
             reasons.push(format!("readiness_below_{:.2}", readiness_min));
         }
-        if reasons.iter().any(|r| r == "unregistered") || reasons.iter().any(|r| r.starts_with("readiness_below_")) {
+        if reasons.iter().any(|r| r == "unregistered")
+            || reasons.iter().any(|r| r.starts_with("readiness_below_"))
+        {
             gpy_work = Decimal::ZERO;
             gpy_hb = Decimal::ZERO;
         } else if reasons.iter().any(|r| r == "vram_below_min") {
@@ -693,7 +810,10 @@ async fn build_epoch(args: &Args) -> Result<BuildArtifacts> {
             gpy_hb = Decimal::ZERO;
         }
         if !reasons.is_empty() {
-            exclusions.push(io::EpochExclusion { provider: provider.clone(), reasons: reasons.clone() });
+            exclusions.push(io::EpochExclusion {
+                provider: provider.clone(),
+                reasons: reasons.clone(),
+            });
         }
         let gpy_total = gpy_work + gpy_hb;
         let gpy_total_wei = decimal_to_wei(gpy_total)?;
@@ -717,7 +837,10 @@ async fn build_epoch(args: &Args) -> Result<BuildArtifacts> {
                 provider_uuid: stats.provider_uuid,
             },
         ));
-        allocations.push(ProviderAllocation { provider: provider.clone(), amount_wei: gpy_total_wei });
+        allocations.push(ProviderAllocation {
+            provider: provider.clone(),
+            amount_wei: gpy_total_wei,
+        });
     }
 
     leaves_nohash.sort_by(|a, b| a.0.cmp(&b.0));
@@ -1070,15 +1193,18 @@ async fn submit_epoch(args: &Args, build: &BuildArtifacts, publish: &PublishResu
         .context("parse merkle payouts address")?;
     let contract = Arc::new(chain::contract(client, contract_addr));
     let submitter_addr = wallet_addr;
-    let tx_hash = submit_epoch_with(build.epoch, build.root, &publish.manifest_uri, {
-        let contract = Arc::clone(&contract);
-        move |epoch, root, uri| {
+    let tx_hash =
+        submit_epoch_with(build.epoch, build.root, &publish.manifest_uri, {
             let contract = Arc::clone(&contract);
-            let uri_owned = uri.to_string();
-            async move { chain::submit_root(&contract, epoch, root, &uri_owned, submitter_addr).await }
-        }
-    })
-    .await?;
+            move |epoch, root, uri| {
+                let contract = Arc::clone(&contract);
+                let uri_owned = uri.to_string();
+                async move {
+                    chain::submit_root(&contract, epoch, root, &uri_owned, submitter_addr).await
+                }
+            }
+        })
+        .await?;
 
     println!("submitRoot tx=0x{}", hex::encode(tx_hash.0));
     println!(
@@ -1131,8 +1257,16 @@ mod tests {
             to: "2024-01-02T00:00:00Z".into(),
             generated_at: "2024-01-02T00:00:00Z".into(),
             generator_version: "0.1.0".into(),
-            counts: ManifestCounts { accounts: 1, receipts: 1, quarantined: 0 },
-            totals_wei: ManifestTotals { gross: "1".into(), quarantined: "0".into(), net: "1".into() },
+            counts: ManifestCounts {
+                accounts: 1,
+                receipts: 1,
+                quarantined: 0,
+            },
+            totals_wei: ManifestTotals {
+                gross: "1".into(),
+                quarantined: "0".into(),
+                net: "1".into(),
+            },
             proofs_base_uri: String::new(),
         };
         write_json_pretty(&manifest_path, &manifest)?;
@@ -1167,7 +1301,8 @@ mod tests {
         let manifest_after: Manifest = serde_json::from_slice(&std::fs::read(&manifest_path)?)?;
         assert_eq!(manifest_after.proofs_base_uri, proofs_uri);
 
-        let summary_after: serde_json::Value = serde_json::from_slice(&std::fs::read(&summary_path)?)?;
+        let summary_after: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&summary_path)?)?;
         let sha_map = summary_after
             .get("sha256")
             .and_then(|v| v.as_object())

@@ -127,7 +127,11 @@ pub async fn register(
         .parse()
         .unwrap(),
     );
-    let body = Json(UserResponse { id: user_id, email, is_admin: false });
+    let body = Json(UserResponse {
+        id: user_id,
+        email,
+        is_admin: false,
+    });
     Ok((headers, body))
 }
 
@@ -257,7 +261,11 @@ pub async fn magic_link_verify(
         .map_err(|e| ApiError::Anyhow(e.into()))?;
     let email: String = row.get("email");
     let is_admin: bool = row.get("is_admin");
-    let body = Json(UserResponse { id: user_id, email, is_admin });
+    let body = Json(UserResponse {
+        id: user_id,
+        email,
+        is_admin,
+    });
     Ok((headers, body))
 }
 
@@ -635,7 +643,11 @@ pub async fn sso_callback(
         .fetch_one(&state.db)
         .await
         .map_err(|e| ApiError::Anyhow(e.into()))?;
-    let body = Json(UserResponse { id: user_id, email, is_admin });
+    let body = Json(UserResponse {
+        id: user_id,
+        email,
+        is_admin,
+    });
     Ok((headers, body).into_response())
 }
 
@@ -644,7 +656,9 @@ pub async fn dev_login(
     headers: HeaderMap,
 ) -> Result<impl IntoResponse, ApiError> {
     let allow_dev_override = cfg!(debug_assertions)
-        || std::env::var("ENV").map(|v| v != "production").unwrap_or(false);
+        || std::env::var("ENV")
+            .map(|v| v != "production")
+            .unwrap_or(false);
     if !allow_dev_override {
         return Err(ApiError::Unauthorized);
     }
@@ -682,7 +696,11 @@ pub async fn dev_login(
 
     let token = create_session(&state, user_id, true).await?;
     let mut out = HeaderMap::new();
-    let secure_suffix = if state.cfg.cookie_secure { "; Secure" } else { "" };
+    let secure_suffix = if state.cfg.cookie_secure {
+        "; Secure"
+    } else {
+        ""
+    };
     out.insert(
         header::SET_COOKIE,
         format!(
@@ -692,7 +710,14 @@ pub async fn dev_login(
         .parse()
         .unwrap(),
     );
-    Ok((out, Json(UserResponse { id: user_id, email, is_admin: true })))
+    Ok((
+        out,
+        Json(UserResponse {
+            id: user_id,
+            email,
+            is_admin: true,
+        }),
+    ))
 }
 
 pub async fn login(
@@ -740,7 +765,11 @@ pub async fn login(
         .fetch_one(&state.db)
         .await
         .map_err(|e| ApiError::Anyhow(e.into()))?;
-    let body = Json(UserResponse { id: user_id, email, is_admin });
+    let body = Json(UserResponse {
+        id: user_id,
+        email,
+        is_admin,
+    });
     Ok((headers, body))
 }
 
@@ -799,7 +828,11 @@ pub async fn me(
     let user_id: Uuid = row.get("id");
     let email: String = row.get("email");
     let is_admin: bool = row.get("is_admin");
-    Ok(Json(UserResponse { id: user_id, email, is_admin }))
+    Ok(Json(UserResponse {
+        id: user_id,
+        email,
+        is_admin,
+    }))
 }
 
 #[derive(Deserialize)]
@@ -1043,7 +1076,11 @@ pub async fn passkey_verify(
         .fetch_one(&state.db)
         .await
         .map_err(|e| ApiError::Anyhow(e.into()))?;
-    let body = Json(UserResponse { id: user_id, email, is_admin });
+    let body = Json(UserResponse {
+        id: user_id,
+        email,
+        is_admin,
+    });
     Ok((headers, body))
 }
 

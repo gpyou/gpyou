@@ -122,8 +122,14 @@ pub struct KeyCanonicalizer {
 }
 
 impl KeyCanonicalizer {
-    pub fn new(model_aliases: HashMap<String, String>, region_aliases: HashMap<String, String>) -> Self {
-        Self { model_aliases, region_aliases }
+    pub fn new(
+        model_aliases: HashMap<String, String>,
+        region_aliases: HashMap<String, String>,
+    ) -> Self {
+        Self {
+            model_aliases,
+            region_aliases,
+        }
     }
 
     fn norm_key(s: &str) -> String {
@@ -182,7 +188,11 @@ pub struct SmoothingParams {
 
 impl Default for SmoothingParams {
     fn default() -> Self {
-        Self { alpha_tok_s: 0.5, alpha_ttfb: 0.5, qos_ttl: ChronoDuration::seconds(300) }
+        Self {
+            alpha_tok_s: 0.5,
+            alpha_ttfb: 0.5,
+            qos_ttl: ChronoDuration::seconds(300),
+        }
     }
 }
 
@@ -223,7 +233,7 @@ pub struct EngineConfig {
 impl Default for EngineConfig {
     fn default() -> Self {
         Self {
-            round_step_per_1k: 0.001, // 1 milli-credit per 1k tokens
+            round_step_per_1k: 0.001,    // 1 milli-credit per 1k tokens
             round_step_per_wu: 0.000001, // micro-credit per WU
             smoothing: Default::default(),
             scoring: Default::default(),
@@ -254,33 +264,48 @@ pub struct PricingEngine {
 
 impl Default for PricingEngine {
     fn default() -> Self {
-        Self { canonicalizer: KeyCanonicalizer::default(), cfg: EngineConfig::default() }
+        Self {
+            canonicalizer: KeyCanonicalizer::default(),
+            cfg: EngineConfig::default(),
+        }
     }
 }
 
 impl PricingEngine {
-    pub fn new(canonicalizer: KeyCanonicalizer, cfg: EngineConfig) -> Self { Self { canonicalizer, cfg } }
+    pub fn new(canonicalizer: KeyCanonicalizer, cfg: EngineConfig) -> Self {
+        Self { canonicalizer, cfg }
+    }
 
     /// Determine if an adjustment is active at the given time.
     fn is_adjustment_active(&self, adj: &Adjustment, now: DateTime<Utc>) -> bool {
         if let Some(starts) = adj.starts_at {
-            if now < starts { return false; }
+            if now < starts {
+                return false;
+            }
         }
         if let Some(ends) = adj.ends_at {
-            if now >= ends { return false; }
+            if now >= ends {
+                return false;
+            }
         }
         true
     }
 
     /// Compute decay weight in [0,1] given last update and TTL.
     fn decay_weight(updated_at: DateTime<Utc>, now: DateTime<Utc>, ttl: ChronoDuration) -> f64 {
-        if ttl <= ChronoDuration::zero() { return 0.0; }
+        if ttl <= ChronoDuration::zero() {
+            return 0.0;
+        }
         let age = now.signed_duration_since(updated_at);
-        if age <= ChronoDuration::zero() { return 1.0; }
+        if age <= ChronoDuration::zero() {
+            return 1.0;
+        }
         // e^(-age/ttl). If very stale (>= 10x TTL), treat as zero.
         let age_s = age.num_milliseconds() as f64 / 1000.0;
         let ttl_s = ttl.num_milliseconds() as f64 / 1000.0;
-        if age_s >= 10.0 * ttl_s { return 0.0; }
+        if age_s >= 10.0 * ttl_s {
+            return 0.0;
+        }
         (-age_s / ttl_s.max(1e-9)).exp()
     }
 
@@ -294,20 +319,50 @@ impl PricingEngine {
     }
 
     /// Smooth QoS using EWMA and staleness decay.
-    pub fn smooth_qos(&self, prev: Option<SmoothedQoS>, qos: &QoS, now: DateTime<Utc>) -> SmoothedQoS {
+    pub fn smooth_qos(
+        &self,
+        prev: Option<SmoothedQoS>,
+        qos: &QoS,
+        now: DateTime<Utc>,
+    ) -> SmoothedQoS {
         let w = Self::decay_weight(qos.updated_at, now, self.cfg.smoothing.qos_ttl);
-        let p50 = Self::ewma_update(prev.map(|q| q.p50_ttfb_ms), qos.p50_ttfb_ms, self.cfg.smoothing.alpha_ttfb, w);
-        let p95 = Self::ewma_update(prev.map(|q| q.p95_ttfb_ms), qos.p95_ttfb_ms, self.cfg.smoothing.alpha_ttfb, w);
-        let tok = Self::ewma_update(prev.map(|q| q.tok_s), qos.tok_s, self.cfg.smoothing.alpha_tok_s, w);
+        let p50 = Self::ewma_update(
+            prev.map(|q| q.p50_ttfb_ms),
+            qos.p50_ttfb_ms,
+            self.cfg.smoothing.alpha_ttfb,
+            w,
+        );
+        let p95 = Self::ewma_update(
+            prev.map(|q| q.p95_ttfb_ms),
+            qos.p95_ttfb_ms,
+            self.cfg.smoothing.alpha_ttfb,
+            w,
+        );
+        let tok = Self::ewma_update(
+            prev.map(|q| q.tok_s),
+            qos.tok_s,
+            self.cfg.smoothing.alpha_tok_s,
+            w,
+        );
         let up = Self::ewma_update(prev.map(|q| q.uptime_pct), qos.uptime_pct, 0.25, w);
-        SmoothedQoS { p50_ttfb_ms: p50, p95_ttfb_ms: p95, tok_s: tok, uptime_pct: up }
+        SmoothedQoS {
+            p50_ttfb_ms: p50,
+            p95_ttfb_ms: p95,
+            tok_s: tok,
+            uptime_pct: up,
+        }
     }
 
     /// Compute effective prices from a provider bid and optional admin adjustment.
     /// - Canonicalizes model/region keys before comparing to adjustment.
     /// - Applies delta percentage and clamps to floor/ceiling if active.
     /// - Rounds up using configured steps.
-    pub fn effective_prices(&self, bid: &ProviderBid, adjustment: Option<&Adjustment>, now: DateTime<Utc>) -> EffectivePrices {
+    pub fn effective_prices(
+        &self,
+        bid: &ProviderBid,
+        adjustment: Option<&Adjustment>,
+        now: DateTime<Utc>,
+    ) -> EffectivePrices {
         let mut per1k = bid.price_per_1k_tokens_credits;
         let mut perwu = bid.price_per_wu_credits;
 
@@ -316,12 +371,21 @@ impl PricingEngine {
             let bid_region = self.canonicalizer.canonicalize_region(&bid.region);
             let adj_model = self.canonicalizer.canonicalize_model(&adj.model_id);
             let adj_region = self.canonicalizer.canonicalize_region(&adj.region);
-            if bid_model == adj_model && bid_region == adj_region && self.is_adjustment_active(adj, now) {
+            if bid_model == adj_model
+                && bid_region == adj_region
+                && self.is_adjustment_active(adj, now)
+            {
                 let mult = 1.0 + adj.delta_pct;
                 per1k = per1k * mult;
                 perwu = perwu * mult;
-                if let Some(floor) = adj.floor { per1k = per1k.max(floor); perwu = perwu.max(floor); }
-                if let Some(ceil) = adj.ceiling { per1k = per1k.min(ceil); perwu = perwu.min(ceil); }
+                if let Some(floor) = adj.floor {
+                    per1k = per1k.max(floor);
+                    perwu = perwu.max(floor);
+                }
+                if let Some(ceil) = adj.ceiling {
+                    per1k = per1k.min(ceil);
+                    perwu = perwu.min(ceil);
+                }
             }
         }
 
@@ -333,7 +397,14 @@ impl PricingEngine {
 
     /// Compute a value score (higher is better) using price and smoothed QoS.
     /// Incorporates bid staleness via TTL decay.
-    pub fn value_score(&self, price_per_1k_tokens_credits: f64, qos: &SmoothedQoS, bid_updated_at: DateTime<Utc>, bid_ttl: ChronoDuration, now: DateTime<Utc>) -> f64 {
+    pub fn value_score(
+        &self,
+        price_per_1k_tokens_credits: f64,
+        qos: &SmoothedQoS,
+        bid_updated_at: DateTime<Utc>,
+        bid_ttl: ChronoDuration,
+        now: DateTime<Utc>,
+    ) -> f64 {
         let p = price_per_1k_tokens_credits.max(1e-9);
         let inv_price = 1.0 / p;
         let tok_norm = qos.tok_s / (qos.tok_s + self.cfg.scoring.tok_s_half);
@@ -355,9 +426,15 @@ impl PricingEngine {
 }
 
 impl StudioWUPrice for PricingEngine {
-    fn credits_for_image_generate(&self, wu: f64, per_wu_credits: f64) -> f64 { self.credits_from_wu(wu, per_wu_credits) }
-    fn credits_for_image_upscale(&self, wu: f64, per_wu_credits: f64) -> f64 { self.credits_from_wu(wu, per_wu_credits) }
-    fn credits_for_video_generate(&self, wu: f64, per_wu_credits: f64) -> f64 { self.credits_from_wu(wu, per_wu_credits) }
+    fn credits_for_image_generate(&self, wu: f64, per_wu_credits: f64) -> f64 {
+        self.credits_from_wu(wu, per_wu_credits)
+    }
+    fn credits_for_image_upscale(&self, wu: f64, per_wu_credits: f64) -> f64 {
+        self.credits_from_wu(wu, per_wu_credits)
+    }
+    fn credits_for_video_generate(&self, wu: f64, per_wu_credits: f64) -> f64 {
+        self.credits_from_wu(wu, per_wu_credits)
+    }
 }
 
 // -----------------------------------------------------------------------------
@@ -373,13 +450,19 @@ mod tests {
     fn canonicalization_works() {
         let mut models = HashMap::new();
         // normalized key removes separators and lowercases
-        models.insert("llama31instruct70b".to_string(), "llama-3.1-70b-instruct".to_string());
+        models.insert(
+            "llama31instruct70b".to_string(),
+            "llama-3.1-70b-instruct".to_string(),
+        );
         let mut regions = HashMap::new();
         regions.insert("useast1".to_string(), "us-east".to_string());
 
         let kc = KeyCanonicalizer::new(models, regions);
 
-        assert_eq!(kc.canonicalize_model("LLaMA-3.1 Instruct 70B"), "llama-3.1-70b-instruct");
+        assert_eq!(
+            kc.canonicalize_model("LLaMA-3.1 Instruct 70B"),
+            "llama-3.1-70b-instruct"
+        );
         assert_eq!(kc.canonicalize_region("us-east-1"), "us-east");
         // default fallback: lowercase/trim
         assert_eq!(kc.canonicalize_model(" Mixtral-8x7B "), "mixtral-8x7b");
@@ -426,10 +509,25 @@ mod tests {
     #[test]
     fn smoothing_decay_application() {
         let mut engine = PricingEngine::default();
-        engine.cfg.smoothing = SmoothingParams { alpha_tok_s: 0.5, alpha_ttfb: 0.5, qos_ttl: TimeDelta::seconds(60) };
+        engine.cfg.smoothing = SmoothingParams {
+            alpha_tok_s: 0.5,
+            alpha_ttfb: 0.5,
+            qos_ttl: TimeDelta::seconds(60),
+        };
         let now = Utc::now();
-        let prev = SmoothedQoS { p50_ttfb_ms: 200.0, p95_ttfb_ms: 600.0, tok_s: 50.0, uptime_pct: 0.99 };
-        let qos = QoS { p50_ttfb_ms: 180.0, p95_ttfb_ms: 500.0, tok_s: 100.0, uptime_pct: 1.0, updated_at: now - TimeDelta::seconds(60) };
+        let prev = SmoothedQoS {
+            p50_ttfb_ms: 200.0,
+            p95_ttfb_ms: 600.0,
+            tok_s: 50.0,
+            uptime_pct: 0.99,
+        };
+        let qos = QoS {
+            p50_ttfb_ms: 180.0,
+            p95_ttfb_ms: 500.0,
+            tok_s: 100.0,
+            uptime_pct: 1.0,
+            updated_at: now - TimeDelta::seconds(60),
+        };
         let out = engine.smooth_qos(Some(prev), &qos, now);
         // weight = exp(-1) ≈ 0.367879, alpha_eff ≈ 0.183939
         let alpha_eff = 0.5 * (-1.0_f64).exp();
@@ -441,9 +539,26 @@ mod tests {
     fn deterministic_value_score() {
         let engine = PricingEngine::default();
         let now = Utc::now();
-        let qos = SmoothedQoS { p50_ttfb_ms: 200.0, p95_ttfb_ms: 400.0, tok_s: 75.0, uptime_pct: 0.999 };
-        let score1 = engine.value_score(1.234, &qos, now - TimeDelta::seconds(10), TimeDelta::seconds(60), now);
-        let score2 = engine.value_score(1.234, &qos, now - TimeDelta::seconds(10), TimeDelta::seconds(60), now);
+        let qos = SmoothedQoS {
+            p50_ttfb_ms: 200.0,
+            p95_ttfb_ms: 400.0,
+            tok_s: 75.0,
+            uptime_pct: 0.999,
+        };
+        let score1 = engine.value_score(
+            1.234,
+            &qos,
+            now - TimeDelta::seconds(10),
+            TimeDelta::seconds(60),
+            now,
+        );
+        let score2 = engine.value_score(
+            1.234,
+            &qos,
+            now - TimeDelta::seconds(10),
+            TimeDelta::seconds(60),
+            now,
+        );
         assert!((score1 - score2).abs() < 1e-12);
     }
 }

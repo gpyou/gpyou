@@ -32,11 +32,8 @@ pub async fn verify_session(db: &Db, cache: &RedisPool, token: &str) -> Result<O
     if let Ok(mut conn) = cache.get().await {
         if let Ok(Some(val)) = conn.get::<_, Option<String>>(&cache_key).await {
             let mut parts = val.split(':');
-            if let (Some(uid), Some(mfa), Some(sid)) =
-                (parts.next(), parts.next(), parts.next())
-            {
-                if let (Ok(user_id), Ok(session_id)) =
-                    (Uuid::parse_str(uid), Uuid::parse_str(sid))
+            if let (Some(uid), Some(mfa), Some(sid)) = (parts.next(), parts.next(), parts.next()) {
+                if let (Ok(user_id), Ok(session_id)) = (Uuid::parse_str(uid), Uuid::parse_str(sid))
                 {
                     let mfa_passed = mfa == "1";
                     let is_admin = parts.next().map(|v| v == "1").unwrap_or(false);

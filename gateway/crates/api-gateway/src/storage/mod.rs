@@ -10,4 +10,3 @@ pub struct PresignedUrl {
     pub bucket: String,
     pub object_key: String,
 }
-

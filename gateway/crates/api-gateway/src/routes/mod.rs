@@ -6,7 +6,11 @@ use axum::{
 };
 
 use crate::ws::ProviderHub;
-use crate::{config::{Config, EpochStorageConfig}, db::Db, redis::RedisPool};
+use crate::{
+    config::{Config, EpochStorageConfig},
+    db::Db,
+    redis::RedisPool,
+};
 
 pub mod account;
 pub mod admin;
@@ -17,20 +21,20 @@ pub mod chat;
 pub mod chat_ui;
 pub mod embeddings;
 pub mod health;
+pub mod internal_gateway;
 pub mod llm;
 pub mod models;
 pub mod orgs;
 pub mod pricing;
+pub mod provider_payouts;
 pub mod provider_pricing;
 pub mod providers;
-pub mod internal_gateway;
+pub mod providers_onboard;
+pub mod rebates;
 pub mod stripe_webhook;
 pub mod studio;
 pub mod usage;
 pub mod well_known;
-pub mod providers_onboard;
-pub mod provider_payouts;
-pub mod rebates;
 
 #[derive(Clone)]
 pub struct AppState {
@@ -46,11 +50,7 @@ pub fn routes() -> Router<AppState> {
     let env = std::env::var("ENV").ok();
     let is_production_env = matches!(env.as_deref(), Some("production"));
     let dev_tools_enabled = !is_production_env
-        && (cfg!(debug_assertions)
-            || env
-                .as_ref()
-                .map(|v| v != "production")
-                .unwrap_or(false));
+        && (cfg!(debug_assertions) || env.as_ref().map(|v| v != "production").unwrap_or(false));
 
     let router = Router::new()
         // User authentication
@@ -111,11 +111,23 @@ pub fn routes() -> Router<AppState> {
         .route("/v1/pricing", get(pricing::public_pricing))
         .route("/v1/pricing/models", get(pricing::public_pricing_models))
         // Chat UI storage (threads, messages, folders, search)
-        .route("/v1/chat/folders", get(chat_ui::folders_list).post(chat_ui::folder_create))
-        .route("/v1/chat/folders/{id}", post(chat_ui::folder_update).delete(chat_ui::folder_delete))
-        .route("/v1/chat/threads", get(chat_ui::threads_list).post(chat_ui::thread_create))
+        .route(
+            "/v1/chat/folders",
+            get(chat_ui::folders_list).post(chat_ui::folder_create),
+        )
+        .route(
+            "/v1/chat/folders/{id}",
+            post(chat_ui::folder_update).delete(chat_ui::folder_delete),
+        )
+        .route(
+            "/v1/chat/threads",
+            get(chat_ui::threads_list).post(chat_ui::thread_create),
+        )
         .route("/v1/chat/threads/{id}", post(chat_ui::thread_update))
-        .route("/v1/chat/threads/{id}/messages", get(chat_ui::messages_list).post(chat_ui::message_create))
+        .route(
+            "/v1/chat/threads/{id}/messages",
+            get(chat_ui::messages_list).post(chat_ui::message_create),
+        )
         .route("/v1/chat/search", post(chat_ui::search))
         // Public job status (alias non-llm prefix, minimal view)
         .route("/v1/jobs/{id}", get(llm::job_status_public))
@@ -148,7 +160,10 @@ pub fn routes() -> Router<AppState> {
         )
         .route("/v1/billing/stripe/webhook", post(billing::stripe_webhook))
         .route("/v1/billing/invoices", get(billing::invoices_list))
-        .route("/v1/billing/payment_methods", get(billing::payment_methods_list))
+        .route(
+            "/v1/billing/payment_methods",
+            get(billing::payment_methods_list),
+        )
         .route(
             "/v1/billing/payment_methods/{id}/default",
             post(billing::payment_method_set_default),
@@ -157,7 +172,10 @@ pub fn routes() -> Router<AppState> {
             "/v1/billing/payment_methods/{id}",
             delete(billing::payment_method_detach),
         )
-        .route("/v1/billing/customer_portal", post(billing::customer_portal))
+        .route(
+            "/v1/billing/customer_portal",
+            post(billing::customer_portal),
+        )
         .route("/v1/billing/setup_intent", post(billing::setup_intent))
         .route("/webhooks/stripe", post(stripe_webhook::stripe_webhook));
 
@@ -241,27 +259,36 @@ pub fn routes() -> Router<AppState> {
             "/admin/emissions/config",
             get(admin::get_emissions_config).post(admin::update_emissions_config),
         )
-        .route(
-            "/admin/emissions/recent",
-            get(admin::get_emissions_recent),
-        )
-        .route(
-            "/admin/emissions/run",
-            post(admin::run_weekly),
-        )
+        .route("/admin/emissions/recent", get(admin::get_emissions_recent))
+        .route("/admin/emissions/run", post(admin::run_weekly))
         // Providers (heartbeat + lease lifecycle)
         .route("/v1/providers/heartbeat", post(providers::heartbeat))
         // Providers: settings and model install
-        .route("/v1/providers/settings", get(providers::get_settings).post(providers::set_settings))
+        .route(
+            "/v1/providers/settings",
+            get(providers::get_settings).post(providers::set_settings),
+        )
         .route("/v1/providers/storage", get(providers::storage_info))
-        .route("/v1/providers/models/install", post(providers::models_install))
+        .route(
+            "/v1/providers/models/install",
+            post(providers::models_install),
+        )
         .route("/v1/providers/models", get(providers::models_list))
         .route("/v1/providers/vllm/launch", post(providers::vllm_launch))
         .route("/v1/providers/ws", get(providers::ws_upgrade))
         // Provider payouts (proofs)
-        .route("/v1/providers/payouts/epochs", get(provider_payouts::list_epochs))
-        .route("/v1/providers/payouts/proof", get(provider_payouts::get_proof))
-        .route("/v1/providers/payouts/summary", get(provider_payouts::summary))
+        .route(
+            "/v1/providers/payouts/epochs",
+            get(provider_payouts::list_epochs),
+        )
+        .route(
+            "/v1/providers/payouts/proof",
+            get(provider_payouts::get_proof),
+        )
+        .route(
+            "/v1/providers/payouts/summary",
+            get(provider_payouts::summary),
+        )
         .route(
             "/v1/studio/leases/{lease_id}/progress",
             post(providers::lease_progress),
@@ -270,19 +297,34 @@ pub fn routes() -> Router<AppState> {
             "/v1/studio/leases/{lease_id}/complete",
             post(providers::lease_complete),
         )
-        .route(
-            "/v1/studio/leases/{lease_id}",
-            get(providers::lease_get),
-        )
+        .route("/v1/studio/leases/{lease_id}", get(providers::lease_get))
         // Internal (Relay ↔ Gateway): Lease lifecycle for LLM hedging
-        .route("/internal/gateway/lease/create", post(internal_gateway::lease_create))
-        .route("/internal/gateway/lease/{id}/ack", post(internal_gateway::lease_ack))
-        .route("/internal/gateway/lease/{id}/winner", post(internal_gateway::lease_winner))
-        .route("/internal/gateway/lease/{id}/end", post(internal_gateway::lease_end))
+        .route(
+            "/internal/gateway/lease/create",
+            post(internal_gateway::lease_create),
+        )
+        .route(
+            "/internal/gateway/lease/{id}/ack",
+            post(internal_gateway::lease_ack),
+        )
+        .route(
+            "/internal/gateway/lease/{id}/winner",
+            post(internal_gateway::lease_winner),
+        )
+        .route(
+            "/internal/gateway/lease/{id}/end",
+            post(internal_gateway::lease_end),
+        )
         // Internal: Studio progress fanout (Relay → Gateway)
-        .route("/internal/gateway/studio/{lease_id}/progress", post(internal_gateway::studio_progress))
+        .route(
+            "/internal/gateway/studio/{lease_id}/progress",
+            post(internal_gateway::studio_progress),
+        )
         // Provider Onboarding (KYC-lite)
-        .route("/v1/providers/onboard/start", post(providers_onboard::start))
+        .route(
+            "/v1/providers/onboard/start",
+            post(providers_onboard::start),
+        )
         .route(
             "/v1/providers/onboard/verify-email",
             post(providers_onboard::verify_email),
@@ -337,7 +379,8 @@ pub fn routes() -> Router<AppState> {
         .route("/v1/provider/quote", post(provider_pricing::quote))
         .route(
             "/v1/internal/providers/{id}/pricing",
-            get(provider_pricing::get_pricing_internal).post(provider_pricing::upsert_pricing_internal),
+            get(provider_pricing::get_pricing_internal)
+                .post(provider_pricing::upsert_pricing_internal),
         )
         // Well-known signer registry
         .route(

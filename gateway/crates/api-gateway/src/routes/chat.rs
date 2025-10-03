@@ -6,8 +6,8 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 
-use axum::{extract::State, http::HeaderMap, response::Response, Json};
 use axum::extract::Query;
+use axum::{extract::State, http::HeaderMap, response::Response, Json};
 use bytes::Bytes;
 use futures::StreamExt;
 use sqlx::Row;
@@ -32,7 +32,9 @@ use crate::{
 };
 
 #[derive(serde::Deserialize)]
-pub struct ListJobsQuery { pub limit: Option<i64> }
+pub struct ListJobsQuery {
+    pub limit: Option<i64>,
+}
 
 #[derive(serde::Serialize)]
 pub struct LlmJobItem {

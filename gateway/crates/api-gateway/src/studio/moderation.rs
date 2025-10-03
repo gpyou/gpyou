@@ -38,21 +38,26 @@ fn classify_name(name: &str) -> ModerationDecision {
 
 /// Run local checks on outputs and persist a moderation record to studio_jobs.moderation (JSONB).
 /// Returns the computed decision. Idempotent.
-pub async fn moderate_outputs(db: &Db, cfg: &Config, job_id: Uuid) -> anyhow::Result<ModerationRecord> {
+pub async fn moderate_outputs(
+    db: &Db,
+    cfg: &Config,
+    job_id: Uuid,
+) -> anyhow::Result<ModerationRecord> {
     // If already present, return it
     if let Some((existing_json,)) = sqlx::query_as::<_, (serde_json::Value,)>(
         "SELECT moderation FROM studio_jobs WHERE id=$1 AND moderation IS NOT NULL",
     )
     .bind(job_id)
     .fetch_optional(db)
-    .await? {
+    .await?
+    {
         if let Ok(rec) = serde_json::from_value::<ModerationRecord>(existing_json) {
             return Ok(rec);
         }
     }
 
     let mode = cfg.studio_moderation_mode.to_lowercase(); // allow | audit | block
-    // Inspect asset names/keys/urls for quick heuristic
+                                                          // Inspect asset names/keys/urls for quick heuristic
     let rows = sqlx::query(
         r#"
         SELECT COALESCE(object_key, url) AS name
@@ -69,8 +74,15 @@ pub async fn moderate_outputs(db: &Db, cfg: &Config, job_id: Uuid) -> anyhow::Re
         let name: Option<String> = r.try_get("name").ok();
         if let Some(n) = name {
             match classify_name(&n) {
-                ModerationDecision::HardFail => { decision = ModerationDecision::HardFail; break; }
-                ModerationDecision::SoftFail => { if decision == ModerationDecision::Pass { decision = ModerationDecision::SoftFail; } }
+                ModerationDecision::HardFail => {
+                    decision = ModerationDecision::HardFail;
+                    break;
+                }
+                ModerationDecision::SoftFail => {
+                    if decision == ModerationDecision::Pass {
+                        decision = ModerationDecision::SoftFail;
+                    }
+                }
                 ModerationDecision::Pass => {}
             }
         }
@@ -89,13 +101,16 @@ pub async fn moderate_outputs(db: &Db, cfg: &Config, job_id: Uuid) -> anyhow::Re
             // Record the decision for analytics, but do not block
             if decision == ModerationDecision::HardFail {
                 ModerationDecision::SoftFail // downgrade to soft for audit visibility
-            } else { decision }
+            } else {
+                decision
+            }
         }
         "block" => decision,
         _ => decision,
     };
 
-    let forced_wm = cfg.studio_require_watermark || effective_decision == ModerationDecision::SoftFail;
+    let forced_wm =
+        cfg.studio_require_watermark || effective_decision == ModerationDecision::SoftFail;
     let rec = ModerationRecord {
         job_id,
         mode,
@@ -120,4 +135,3 @@ pub async fn moderate_outputs(db: &Db, cfg: &Config, job_id: Uuid) -> anyhow::Re
 
     Ok(rec)
 }
-
