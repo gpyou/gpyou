@@ -24,6 +24,10 @@ pub struct ProviderTarget {
     pub provider_id: String,
     pub base_url: String,
     pub region: String,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub model_id: Option<String>,
 }
 
 #[derive(Deserialize, Clone)]
@@ -58,6 +62,7 @@ pub async fn schedule_chat(
     region: Option<&str>,
     allow_hedge: bool,
     gpu_count: Option<i32>,
+    cache_keys: &[&str],
 ) -> anyhow::Result<ScheduleChatResp> {
     let url = format!("{}/v1/schedule/chat", base.trim_end_matches('/'));
     let body = ScheduleChatReq {
@@ -69,7 +74,7 @@ pub async fn schedule_chat(
         min_vram_gb: 0.0,
         gpu_count,
         // Hint scheduler to prioritize providers advertising this model in cache
-        cache_keys: &[model],
+        cache_keys,
         lease_id: None,
         allow_hedge: Some(allow_hedge),
     };
@@ -91,10 +96,22 @@ pub async fn schedule_chat_any(
     region: Option<&str>,
     allow_hedge: bool,
     gpu_count: Option<i32>,
+    cache_keys: &[&str],
 ) -> anyhow::Result<(ScheduleChatResp, String)> {
     let mut last_err = None;
     for base in bases {
-        match schedule_chat(http, base, job_id, model, region, allow_hedge, gpu_count).await {
+        match schedule_chat(
+            http,
+            base,
+            job_id,
+            model,
+            region,
+            allow_hedge,
+            gpu_count,
+            cache_keys,
+        )
+        .await
+        {
             Ok(resp) => return Ok((resp, base.clone())),
             Err(e) => last_err = Some(e),
         }

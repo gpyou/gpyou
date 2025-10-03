@@ -10,7 +10,7 @@ use axum::extract::Query;
 use axum::{extract::State, http::HeaderMap, response::Response, Json};
 use bytes::Bytes;
 use futures::StreamExt;
-use sqlx::Row;
+use sqlx::{PgPool, Row};
 use tokio::sync::{mpsc, Mutex};
 use tokio_stream::wrappers::ReceiverStream;
 use tracing::{error, info, instrument, warn};
@@ -30,6 +30,8 @@ use crate::{
     tokenization::{count_output_tokens, count_prompt_tokens},
     types::openai::ChatCompletionRequest,
 };
+
+const AUTO_MODEL_ID: &str = "gpy/auto";
 
 #[derive(serde::Deserialize)]
 pub struct ListJobsQuery {
@@ -88,6 +90,7 @@ pub async fn chat_completions(
 ) -> Result<Response, crate::errors::ApiError> {
     let started_wall = Instant::now();
     let started_at = chrono::Utc::now();
+    let is_auto_model = payload.model == AUTO_MODEL_ID;
 
     // Prepare upstream JSON; default to stream=true unless provided
     let mut upstream = serde_json::to_value(&payload).unwrap_or_default();
@@ -203,16 +206,30 @@ pub async fn chat_completions(
     // Scheduler step (optional)
     let mut schedule: Option<relay::ScheduleChatResp> = None;
     let mut sched_base: Option<String> = None;
+    let mut scheduled_provider_id: Option<String> = None;
+    let mut primary_model_hint: Option<String> = None;
+    let mut backup_model_hint: Option<String> = None;
     if !state.cfg.scheduler_base_urls.is_empty() {
         let region = job_region.as_deref();
+        let cache_keys: Vec<&str> = if is_auto_model {
+            Vec::new()
+        } else {
+            vec![payload.model.as_str()]
+        };
+        let schedule_model = if is_auto_model {
+            "auto"
+        } else {
+            payload.model.as_str()
+        };
         match relay::schedule_chat_any(
             &state.http,
             &state.cfg.scheduler_base_urls,
             &job_id_str,
-            &payload.model,
+            schedule_model,
             region,
             state.cfg.hedge_enabled,
             payload.gpu_count.map(|g| g as i32),
+            &cache_keys,
         )
         .await
         {
@@ -221,6 +238,22 @@ pub async fn chat_completions(
                 job_region = Some(schedule_region.clone());
                 schedule = Some(s);
                 sched_base = Some(base);
+                if let Some(ref sched) = schedule {
+                    scheduled_provider_id = Some(sched.primary.provider_id.clone());
+                    primary_model_hint = provider_target_model(&sched.primary);
+                    backup_model_hint =
+                        sched.backup.as_ref().and_then(|b| provider_target_model(b));
+                    persist_job_routing_metadata(
+                        &state.db,
+                        job_id,
+                        is_auto_model,
+                        scheduled_provider_id.as_deref(),
+                        primary_model_hint.as_deref(),
+                        "scheduled",
+                        false,
+                    )
+                    .await;
+                }
                 let _ = sqlx::query("UPDATE llm_jobs SET region=$2 WHERE id=$1")
                     .bind(job_id)
                     .bind(&schedule_region)
@@ -322,6 +355,19 @@ pub async fn chat_completions(
             }
         };
 
+        let provider_for_headers = scheduled_provider_id.clone();
+        let final_model_hint = primary_model_hint.clone();
+        persist_job_routing_metadata(
+            &state.db,
+            job_id,
+            is_auto_model,
+            provider_for_headers.as_deref(),
+            final_model_hint.as_deref(),
+            "winner",
+            true,
+        )
+        .await;
+
         // Output tokens best-effort
         let output_tokens = serde_json::from_slice::<serde_json::Value>(&body_vec)
             .ok()
@@ -369,7 +415,7 @@ pub async fn chat_completions(
             status.as_u16() as i32,
             "chat.completions",
             job_region.clone(),
-            schedule.as_ref().map(|s| s.primary.provider_id.clone()),
+            provider_for_headers.clone(),
             schedule.as_ref().and_then(|s| s.quote_id),
             schedule.as_ref().map(|s| {
                 s.hedge_group_id
@@ -407,6 +453,12 @@ pub async fn chat_completions(
             .status(status)
             .header("content-type", "application/json")
             .header("GPY-Job-ID", job_id.to_string());
+        if let Some(ref provider_id) = provider_for_headers {
+            resp_builder = resp_builder.header("GPY-Provider-ID", provider_id.as_str());
+        }
+        if let Some(ref model_id) = final_model_hint {
+            resp_builder = resp_builder.header("GPY-Model-ID", model_id.as_str());
+        }
 
         // Compute receipt fields for signing
         let ended_at_now = chrono::Utc::now();
@@ -1068,10 +1120,17 @@ pub async fn chat_completions(
 
     // Downstream response to client (winner determined)
     let body = axum::body::Body::from_stream(ReceiverStream::new(rx));
-    let response = Response::builder()
+    let mut response_builder = Response::builder()
         .status(200)
         .header("content-type", "text/event-stream")
-        .header("GPY-Job-ID", job_id.to_string())
+        .header("GPY-Job-ID", job_id.to_string());
+    if let Some(ref provider_id) = scheduled_provider_id {
+        response_builder = response_builder.header("GPY-Provider-ID", provider_id.as_str());
+    }
+    if let Some(ref model_id) = primary_model_hint {
+        response_builder = response_builder.header("GPY-Model-ID", model_id.as_str());
+    }
+    let response = response_builder
         .body(body)
         .map_err(|e| crate::errors::ApiError::Anyhow(e.into()))?;
 
@@ -1094,6 +1153,10 @@ pub async fn chat_completions(
         let backup_started = backup_started.clone();
         let lease_ids_map_fin = lease_ids_by_provider.clone();
         let job_region_final = job_region.clone();
+        let primary_model_hint = primary_model_hint.clone();
+        let backup_model_hint = backup_model_hint.clone();
+        let is_auto_model_cl = is_auto_model;
+        let job_id_cl = job_id;
 
         tokio::spawn(async move {
             // Wait until a winner produces output, with a soft fallback delay
@@ -1122,6 +1185,20 @@ pub async fn chat_completions(
                     .unwrap_or_else(|| sched.primary.provider_id.clone()),
                 _ => sched.primary.provider_id.clone(),
             };
+            let winner_model_id = match winner_side {
+                "backup" => backup_model_hint.clone().unwrap_or_else(|| model.clone()),
+                _ => primary_model_hint.clone().unwrap_or_else(|| model.clone()),
+            };
+            persist_job_routing_metadata(
+                &db,
+                job_id_cl,
+                is_auto_model_cl,
+                Some(winner_provider_id.as_str()),
+                Some(winner_model_id.as_str()),
+                "winner",
+                true,
+            )
+            .await;
             let pricing = price_and_wu(
                 &db,
                 &redis,
@@ -1326,6 +1403,61 @@ pub async fn chat_completions(
     }
 
     Ok(response)
+}
+
+fn provider_target_model(target: &relay::ProviderTarget) -> Option<String> {
+    target.model.clone().or_else(|| target.model_id.clone())
+}
+
+async fn persist_job_routing_metadata(
+    db: &PgPool,
+    job_id: Uuid,
+    is_auto: bool,
+    provider_id: Option<&str>,
+    model_id: Option<&str>,
+    prefix: &str,
+    update_model_column: bool,
+) {
+    if provider_id.is_none() && model_id.is_none() {
+        return;
+    }
+    let mut map = serde_json::Map::new();
+    if let Some(pid) = provider_id {
+        map.insert(
+            format!("{}_provider_id", prefix),
+            serde_json::Value::String(pid.to_string()),
+        );
+    }
+    if let Some(mid) = model_id {
+        map.insert(
+            format!("{}_model", prefix),
+            serde_json::Value::String(mid.to_string()),
+        );
+    }
+    if map.is_empty() {
+        return;
+    }
+    let value = serde_json::Value::Object(map);
+    if update_model_column && is_auto {
+        if let Some(mid) = model_id {
+            let _ = sqlx::query(
+                "UPDATE llm_jobs SET model=$2, params = COALESCE(params, '{}'::jsonb) || $3::jsonb WHERE id=$1",
+            )
+            .bind(job_id)
+            .bind(mid)
+            .bind(&value)
+            .execute(db)
+            .await;
+            return;
+        }
+    }
+    let _ = sqlx::query(
+        "UPDATE llm_jobs SET params = COALESCE(params, '{}'::jsonb) || $2::jsonb WHERE id=$1",
+    )
+    .bind(job_id)
+    .bind(&value)
+    .execute(db)
+    .await;
 }
 
 fn lease_ttl_secs(schedule: &relay::ScheduleChatResp, default_ttl_ms: i64) -> i64 {
