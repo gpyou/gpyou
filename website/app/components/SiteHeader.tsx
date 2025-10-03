@@ -248,6 +248,7 @@ export default function SiteHeader() {
           {[
             { key: "dashboard", label: "Dashboard", href: "/dashboard" },
             { key: "playground", label: "Playground", href: "/playground" },
+            { key: "chat", label: "Chat", href: "/chat" },
             { key: "pricing", label: "Pricing", href: "/pricing" },
           ].map((l) => (
             <Link key={l.key} href={l.href} className={linkClass(isActivePath(l.href, pathname))}>
@@ -404,6 +405,7 @@ export default function SiteHeader() {
               {[
                 { key: "dashboard", label: "Dashboard", href: "/dashboard" },
                 { key: "playground", label: "Playground", href: "/playground" },
+                { key: "chat", label: "Chat", href: "/chat" },
                 { key: "pricing", label: "Pricing", href: "/pricing" },
                 { key: "about", label: "About", href: "/about" },
                 { key: "contact", label: "Contact", href: "/contact" },

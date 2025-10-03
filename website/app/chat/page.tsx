@@ -6,7 +6,7 @@ import { GATEWAY_BASE, DEV_API_KEY } from "@/lib/env";
 import { fetchJson } from "@/lib/http";
 
 type Folder = { id: string; name: string };
-type Thread = { id: string; title: string; folder_id?: string | null; archived: boolean; created_at: string };
+type Thread = { id: string; title: string; folder_id?: string | null; archived: boolean; created_at: string; last_message_at?: string | null };
 type Message = { id: string; role: string; content: string; created_at: string };
 type SearchHit = { thread_id: string; message_id: string; snippet: string; rank: number };
 
@@ -29,6 +29,7 @@ export default function ChatPage() {
     });
 
   const [compose, setCompose] = useState("");
+  const composeRef = useRef<HTMLTextAreaElement | null>(null);
   const [model, setModel] = useState("");
   const [models, setModels] = useState<string[]>([]);
   const [modelsRemote, setModelsRemote] = useState<string[]>([]);
@@ -41,6 +42,7 @@ export default function ChatPage() {
   }, [model, modelsRemote, modelsLocal]);
   const [isStreaming, setIsStreaming] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
+  const messagesEndRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     try {
@@ -165,6 +167,19 @@ export default function ChatPage() {
     }
   }
 
+  async function startWithPrompt(prompt: string) {
+    await createThread();
+    const t = selectedThread;
+    // Wait a tick for state to propagate; then set compose
+    setTimeout(() => {
+      setCompose(prompt);
+      if (composeRef.current) {
+        composeRef.current.style.height = "auto";
+        composeRef.current.style.height = Math.min(200, composeRef.current.scrollHeight) + "px";
+      }
+    }, 0);
+  }
+
   async function renameThread(t: Thread, title: string) {
     const res = await fetchJson<Thread>(`/v1/chat/threads/${t.id}`, { base: gatewayBase, method: "POST", headers: { Authorization: `Bearer ${apiKey}` }, body: { title } });
     if (res.ok && res.data) {
@@ -184,21 +199,46 @@ export default function ChatPage() {
     if (res.ok) loadThreads(selectedFolder);
   }
 
+  function scrollToBottomSoon() {
+    requestAnimationFrame(() => {
+      messagesEndRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
+    });
+  }
+
+  useEffect(() => { scrollToBottomSoon(); }, [messages]);
+
+  function onComposeInput(e: React.ChangeEvent<HTMLTextAreaElement>) {
+    setCompose(e.target.value);
+    const el = composeRef.current;
+    if (el) {
+      el.style.height = "auto";
+      el.style.height = Math.min(200, el.scrollHeight) + "px";
+    }
+  }
+
+  function stopStreaming() {
+    abortRef.current?.abort();
+  }
+
   async function sendMessage() {
     if (!selectedThread || !compose.trim()) return;
     // Persist user message first
     await fetchJson(`/v1/chat/threads/${selectedThread.id}/messages`, { base: gatewayBase, method: "POST", headers: { Authorization: `Bearer ${apiKey}` }, body: { role: "user", content: compose } });
     setCompose("");
+    if (composeRef.current) { composeRef.current.style.height = "auto"; }
     await loadMessages(selectedThread);
     // Build messages array and call OpenAI-compatible API with stream
     const msgs = messages.concat([{ id: "", role: "user", content: compose, created_at: new Date().toISOString() }]).map((m) => ({ role: m.role, content: m.content }));
     setIsStreaming(true);
     try {
       const url = `${gatewayBase.replace(/\/$/, "")}/v1/chat/completions`;
+      const controller = new AbortController();
+      abortRef.current = controller;
       const resp = await fetch(url, {
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiKey}`, Accept: "text/event-stream, application/json" },
         body: JSON.stringify({ model, stream: true, messages: msgs, max_tokens: 512 }),
+        signal: controller.signal,
       });
       // Accumulate assistant text and persist when done
       let assistant = "";
@@ -228,6 +268,7 @@ export default function ChatPage() {
               assistant += payload;
             }
           }
+          scrollToBottomSoon();
         }
       }
       if (assistant) {
@@ -236,6 +277,7 @@ export default function ChatPage() {
       }
     } finally {
       setIsStreaming(false);
+      abortRef.current = null;
     }
   }
 
@@ -249,10 +291,16 @@ export default function ChatPage() {
 
   return (
     <main className="min-h-screen bg-neutral-950 text-neutral-100">
-      <section className="px-6 py-10 md:py-14">
+      <section className="px-6 py-8 md:py-12">
         <div className="mx-auto max-w-6xl">
-          <h1 className="text-3xl font-semibold tracking-tight">Chat</h1>
-          <div className="mt-2 grid gap-3 md:grid-cols-3">
+          <div className="flex items-center justify-between gap-3">
+            <h1 className="text-3xl font-semibold tracking-tight">Chat</h1>
+            <div className="flex items-center gap-2 text-xs text-neutral-400">
+              <span>Gateway:</span>
+              <code className="rounded bg-neutral-900 px-2 py-1 text-[11px] text-neutral-300">{gatewayBase || ""}</code>
+            </div>
+          </div>
+          <div className="mt-3 grid gap-3 md:grid-cols-3">
             <div className="rounded-2xl border border-neutral-800 bg-neutral-900/40 p-3">
               <div className="flex items-center justify-between">
                 <div className="text-sm font-semibold">Folders</div>
@@ -298,15 +346,35 @@ export default function ChatPage() {
               <div className="mt-2 divide-y divide-neutral-800 rounded-lg border border-neutral-800">
                 {visibleThreads.map((t) => (
                   <button key={t.id} onClick={async () => { setSelectedThread(t); await loadMessages(t); }} className={`w-full px-3 py-2 text-left hover:bg-neutral-900 ${selectedThread?.id === t.id ? "bg-neutral-900" : ""}`}>
-                    <div className="text-sm font-medium text-neutral-100 break-all">{t.title}</div>
-                    <div className="text-xs text-neutral-500">{new Date(t.created_at).toLocaleString()}</div>
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="min-w-0 flex-1">
+                        <div className="break-all text-sm font-medium text-neutral-100">{t.title}</div>
+                        <div className="truncate text-[12px] text-neutral-500">{t.last_message_at ? new Date(t.last_message_at).toLocaleString() : new Date(t.created_at).toLocaleString()}</div>
+                      </div>
+                      {t.archived && <span className="rounded-full bg-neutral-800 px-2 py-0.5 text-[10px] text-neutral-300">Archived</span>}
+                    </div>
                   </button>
                 ))}
                 {!visibleThreads.length && <div className="p-3 text-sm text-neutral-400">No threads</div>}
               </div>
             </div>
             <div className="rounded-2xl border border-neutral-800 bg-neutral-900/40 p-3">
-              {!selectedThread && <div className="text-sm text-neutral-400">Select a thread.</div>}
+              {!selectedThread && (
+                <div className="flex h-full min-h-[320px] flex-col items-center justify-center gap-4 text-center">
+                  <div>
+                    <div className="text-xl font-semibold">Start a new chat</div>
+                    <div className="mt-1 text-sm text-neutral-400">Pick a model and ask anything.</div>
+                  </div>
+                  <div className="flex flex-wrap items-center justify-center gap-2">
+                    {["Summarize this text","Explain a concept","Write a SQL query","Help me debug code"].map((s) => (
+                      <button key={s} onClick={() => startWithPrompt(s + ": ")} className="rounded-full border border-neutral-700 bg-neutral-900 px-3 py-1.5 text-sm hover:bg-neutral-800">
+                        {s}
+                      </button>
+                    ))}
+                  </div>
+                  <button onClick={createThread} className="rounded bg-emerald-600 px-3 py-2 text-sm text-white">New chat</button>
+                </div>
+              )}
               {selectedThread && (
                 <div className="flex flex-col gap-2">
                   <div className="flex items-center gap-2">
@@ -317,15 +385,33 @@ export default function ChatPage() {
                     </select>
                     <button onClick={() => toggleArchive(selectedThread, !selectedThread.archived)} className="rounded border border-neutral-700 px-2 py-1 text-xs">{selectedThread.archived ? "Unarchive" : "Archive"}</button>
                   </div>
-                  <div className="max-h-[45vh] overflow-auto rounded border border-neutral-800 bg-neutral-950 p-2">
-                    {messages.map((m) => (
-                      <div key={m.id} className="mb-2">
-                        <div className="text-xs text-neutral-500">{m.role}</div>
-                        <div className="whitespace-pre-wrap text-sm text-neutral-200">{m.content}</div>
-                      </div>
-                    ))}
+                  <div className="max-h-[55vh] overflow-auto rounded border border-neutral-800 bg-neutral-950 p-2">
+                    {messages.map((m) => {
+                      const isUser = m.role === "user";
+                      const isAssistant = m.role === "assistant";
+                      return (
+                        <div key={m.id} className={`mb-3 flex ${isUser ? "justify-end" : "justify-start"}`}>
+                          <div className={`max-w-[85%] rounded-2xl px-3 py-2 text-sm ${isUser ? "bg-emerald-700/25 text-emerald-100" : "bg-neutral-800 text-neutral-100"}`}>
+                            <div className="mb-1 text-[11px] uppercase tracking-wide text-neutral-400">{m.role}</div>
+                            <div className="whitespace-pre-wrap">{m.content}</div>
+                            {isAssistant && (
+                              <div className="mt-2 text-right">
+                                <button
+                                  aria-label="Copy message"
+                                  onClick={() => navigator.clipboard?.writeText(m.content)}
+                                  className="rounded border border-neutral-700 px-2 py-0.5 text-[11px] text-neutral-300 hover:bg-neutral-900"
+                                >
+                                  Copy
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                    <div ref={messagesEndRef} />
                   </div>
-                  <div className="flex gap-2">
+                  <div className="flex flex-col gap-2">
                     <div className="flex w-1/2 flex-col gap-1">
                       <div className="flex items-center justify-between">
                         <label className="text-[11px] text-neutral-400">Model</label>
@@ -366,8 +452,27 @@ export default function ChatPage() {
                         <button onClick={refreshModels} className="rounded border border-neutral-700 px-2 py-1 text-xs">Refresh</button>
                       </div>
                     </div>
-                    <input value={compose} onChange={(e) => setCompose(e.target.value)} placeholder="Message…" className="w-full rounded border border-neutral-800 bg-neutral-950 px-2 py-2 text-sm" />
-                    <button onClick={sendMessage} disabled={isStreaming || !compose.trim() || !model.trim()} className="rounded bg-emerald-600 px-3 py-2 text-sm text-white disabled:opacity-60">Send</button>
+                    <div className="flex items-end gap-2">
+                      <textarea
+                        ref={composeRef}
+                        value={compose}
+                        onChange={onComposeInput}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' && !e.shiftKey) {
+                            e.preventDefault();
+                            sendMessage();
+                          }
+                        }}
+                        rows={1}
+                        placeholder="Message… (Shift+Enter for newline)"
+                        className="max-h-48 w-full resize-none rounded border border-neutral-800 bg-neutral-950 px-2 py-2 text-sm focus:outline-none focus:ring-1 focus:ring-emerald-600/40"
+                      />
+                      {isStreaming ? (
+                        <button onClick={stopStreaming} className="rounded bg-rose-700 px-3 py-2 text-sm text-white">Stop</button>
+                      ) : (
+                        <button onClick={sendMessage} disabled={!compose.trim() || !model.trim()} className="rounded bg-emerald-600 px-3 py-2 text-sm text-white disabled:opacity-60">Send</button>
+                      )}
+                    </div>
                   </div>
                 </div>
               )}
