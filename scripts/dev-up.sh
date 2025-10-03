@@ -302,6 +302,41 @@ if [[ "$gpu_available" == "0" ]]; then
 else
   echo "[gpyou] INFO: NVIDIA GPU/runtime detected; using vLLM CUDA path."
   ensure_base_compose
+
+  if [[ "${VLLM_MODEL_PATH:-}" == /models/* ]]; then
+    auto_llm_dir=0
+    if [[ -z "${LOCAL_LLM_DIR:-}" ]]; then
+      LOCAL_LLM_DIR="$root/models/llm"
+      auto_llm_dir=1
+    elif [[ "${LOCAL_LLM_DIR}" != /* ]]; then
+      LOCAL_LLM_DIR="$root/${LOCAL_LLM_DIR##./}"
+    fi
+
+    if [[ ! -d "$LOCAL_LLM_DIR" ]]; then
+      if [[ "$auto_llm_dir" == "1" ]]; then
+        mkdir -p "$LOCAL_LLM_DIR"
+      else
+        echo "[gpyou] ERROR: LOCAL_LLM_DIR=$LOCAL_LLM_DIR does not exist. Update your env overrides or create the directory." >&2
+        exit 1
+      fi
+    fi
+
+    rel="${VLLM_MODEL_PATH#/models/}"
+    if [[ -z "$rel" ]]; then
+      echo "[gpyou] ERROR: VLLM_MODEL_PATH must reference a directory under /models (current: ${VLLM_MODEL_PATH})." >&2
+      exit 1
+    fi
+
+    host_model_path="$LOCAL_LLM_DIR/$rel"
+    if [[ ! -d "$host_model_path" ]]; then
+      echo "[gpyou] ERROR: Expected model directory at $host_model_path but it was not found." >&2
+      echo "        Check LOCAL_LLM_DIR ($LOCAL_LLM_DIR) and VLLM_MODEL_PATH (${VLLM_MODEL_PATH})." >&2
+      exit 1
+    fi
+
+    export LOCAL_LLM_DIR
+    compose_files+=("docker-compose.vllm-local.yml")
+  fi
 fi
 
 export COMPOSE_FILE="$(IFS=:; printf '%s' "${compose_files[*]}")"

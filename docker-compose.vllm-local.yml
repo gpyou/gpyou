@@ -1,0 +1,4 @@
+services:
+  vllm:
+    volumes:
+      - ${LOCAL_LLM_DIR}:/models:ro
