@@ -5,10 +5,14 @@ import DOMPurify from "dompurify";
 import { GATEWAY_BASE, DEV_API_KEY } from "@/lib/env";
 import { fetchJson } from "@/lib/http";
 
+const AUTO_MODEL_ID = "gpy/auto";
+const AUTO_MODEL_LABEL = "Auto (Best value)";
+
 type Folder = { id: string; name: string };
 type Thread = { id: string; title: string; folder_id?: string | null; archived: boolean; created_at: string; last_message_at?: string | null };
 type Message = { id: string; role: string; content: string; created_at: string };
 type SearchHit = { thread_id: string; message_id: string; snippet: string; rank: number };
+type BestValueInfo = { providerId?: string; modelId?: string };
 
 export default function ChatPage() {
   const [gatewayBase, setGatewayBase] = useState<string>(GATEWAY_BASE);
@@ -34,15 +38,52 @@ export default function ChatPage() {
   const [models, setModels] = useState<string[]>([]);
   const [modelsRemote, setModelsRemote] = useState<string[]>([]);
   const [modelsLocal, setModelsLocal] = useState<string[]>([]);
+  const [hasAutoModel, setHasAutoModel] = useState(false);
+  const [bestValueProviders, setBestValueProviders] = useState<Record<string, BestValueInfo>>({});
+  const bestValueInfo = selectedThread ? bestValueProviders[selectedThread.id] : null;
   const currentSource = useMemo(() => {
     if (!model) return "";
+    if (model === AUTO_MODEL_ID && hasAutoModel) return "Remote";
     if (modelsRemote.includes(model)) return "Remote";
     if (modelsLocal.includes(model)) return "Local";
     return "";
-  }, [model, modelsRemote, modelsLocal]);
+  }, [model, modelsRemote, modelsLocal, hasAutoModel]);
   const [isStreaming, setIsStreaming] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
+
+  function updateBestValueForThread(threadId: string, info: BestValueInfo | null) {
+    setBestValueProviders((prev) => {
+      const existing = prev[threadId];
+      if (!info || (!info.providerId && !info.modelId)) {
+        if (!existing) return prev;
+        const { [threadId]: _omit, ...rest } = prev;
+        return rest;
+      }
+      if (
+        existing &&
+        existing.providerId === info.providerId &&
+        existing.modelId === info.modelId
+      ) {
+        return prev;
+      }
+      return { ...prev, [threadId]: info };
+    });
+  }
+
+  function persistModelSelection(value: string, opts?: { persistGlobal?: boolean; persistThread?: boolean; threadId?: string }) {
+    setModel((prev) => (prev === value ? prev : value));
+    if (typeof window === "undefined") return;
+    try {
+      if (opts?.persistGlobal !== false) {
+        localStorage.setItem("chat.model", JSON.stringify(value));
+      }
+      const threadId = opts?.threadId || selectedThread?.id;
+      if (threadId && opts?.persistThread !== false) {
+        localStorage.setItem(`chat.thread:${threadId}:model`, JSON.stringify(value));
+      }
+    } catch {}
+  }
 
   useEffect(() => {
     try {
@@ -77,20 +118,47 @@ export default function ChatPage() {
       }
     } catch {}
     // Update state and merge for selection
-    remote = Array.from(new Set(remote)).sort();
-    local = Array.from(new Set(local)).sort();
-    setModelsRemote(remote);
-    setModelsLocal(local);
-    const merged = Array.from(new Set([...remote, ...local])).sort();
-    setModels(merged);
+    const uniqueRemote = Array.from(new Set(remote));
+    const uniqueLocal = Array.from(new Set(local));
+    const autoPresent = uniqueRemote.includes(AUTO_MODEL_ID) || uniqueLocal.includes(AUTO_MODEL_ID);
+    const filteredRemote = uniqueRemote.filter((id) => id !== AUTO_MODEL_ID).sort();
+    const filteredLocal = uniqueLocal.filter((id) => id !== AUTO_MODEL_ID).sort();
+    setHasAutoModel(autoPresent);
+    setModelsRemote(filteredRemote);
+    setModelsLocal(filteredLocal);
+    const mergedOrder: string[] = [];
+    const seen = new Set<string>();
+    if (autoPresent) {
+      mergedOrder.push(AUTO_MODEL_ID);
+      seen.add(AUTO_MODEL_ID);
+    }
+    for (const list of [filteredRemote, filteredLocal]) {
+      for (const id of list) {
+        if (!seen.has(id)) {
+          mergedOrder.push(id);
+          seen.add(id);
+        }
+      }
+    }
+    setModels(mergedOrder);
     // Restore persisted model if present
     try {
       const raw = localStorage.getItem("chat.model");
       const saved = raw ? JSON.parse(raw) : "";
-      if (saved && merged.includes(saved)) setModel(saved);
-      else if (!model && merged.length) setModel(merged[0]);
+      const candidate = saved && mergedOrder.includes(saved)
+        ? saved
+        : mergedOrder.includes(model)
+          ? model
+          : mergedOrder[0] || "";
+      if (candidate) {
+        persistModelSelection(candidate, { persistThread: false });
+      } else {
+        setModel("");
+      }
     } catch {
-      if (!model && merged.length) setModel(merged[0]);
+      if (!model && mergedOrder.length) {
+        persistModelSelection(mergedOrder[0], { persistThread: false });
+      }
     }
   }
 
@@ -112,9 +180,27 @@ export default function ChatPage() {
       const key = `chat.thread:${selectedThread.id}:model`;
       const raw = localStorage.getItem(key);
       const saved = raw ? JSON.parse(raw) : "";
-      if (saved && models.includes(saved)) setModel(saved);
+      if (saved && models.includes(saved)) {
+        setModel((prev) => (prev === saved ? prev : saved));
+        return;
+      }
+      const globalRaw = localStorage.getItem("chat.model");
+      const globalSaved = globalRaw ? JSON.parse(globalRaw) : "";
+      if (globalSaved && models.includes(globalSaved)) {
+        persistModelSelection(globalSaved, { persistGlobal: false, threadId: selectedThread.id });
+        return;
+      }
     } catch {}
+    if (models.length) {
+      persistModelSelection(models[0], { persistGlobal: false, threadId: selectedThread.id });
+    }
   }, [selectedThread, models]);
+
+  useEffect(() => {
+    if (model !== AUTO_MODEL_ID && selectedThread) {
+      updateBestValueForThread(selectedThread.id, null);
+    }
+  }, [model, selectedThread]);
 
   async function loadFolders() {
     const res = await fetchJson<Folder[]>("/v1/chat/folders", { base: gatewayBase, headers: { Authorization: `Bearer ${apiKey}` } });
@@ -164,6 +250,10 @@ export default function ChatPage() {
       setThreads([thread, ...threads]);
       setSelectedThread(thread);
       setMessages([]);
+      if (models.length) {
+        const defaultModel = models.includes(AUTO_MODEL_ID) ? AUTO_MODEL_ID : models[0];
+        persistModelSelection(defaultModel, { threadId: thread.id });
+      }
     }
   }
 
@@ -222,11 +312,12 @@ export default function ChatPage() {
 
   async function sendMessage() {
     if (!selectedThread || !compose.trim()) return;
+    const activeThread = selectedThread;
     // Persist user message first
-    await fetchJson(`/v1/chat/threads/${selectedThread.id}/messages`, { base: gatewayBase, method: "POST", headers: { Authorization: `Bearer ${apiKey}` }, body: { role: "user", content: compose } });
+    await fetchJson(`/v1/chat/threads/${activeThread.id}/messages`, { base: gatewayBase, method: "POST", headers: { Authorization: `Bearer ${apiKey}` }, body: { role: "user", content: compose } });
     setCompose("");
     if (composeRef.current) { composeRef.current.style.height = "auto"; }
-    await loadMessages(selectedThread);
+    await loadMessages(activeThread);
     // Build messages array and call OpenAI-compatible API with stream
     const msgs = messages.concat([{ id: "", role: "user", content: compose, created_at: new Date().toISOString() }]).map((m) => ({ role: m.role, content: m.content }));
     setIsStreaming(true);
@@ -240,6 +331,12 @@ export default function ChatPage() {
         body: JSON.stringify({ model, stream: true, messages: msgs, max_tokens: 512 }),
         signal: controller.signal,
       });
+      updateBestValueForThread(activeThread.id, null);
+      const providerId = resp.headers.get("GPY-Provider-ID") || undefined;
+      const providerModelId = resp.headers.get("GPY-Model-ID") || undefined;
+      if (model === AUTO_MODEL_ID && (providerId || providerModelId)) {
+        updateBestValueForThread(activeThread.id, { providerId, modelId: providerModelId });
+      }
       // Accumulate assistant text and persist when done
       let assistant = "";
       if (!resp.body) {
@@ -272,8 +369,8 @@ export default function ChatPage() {
         }
       }
       if (assistant) {
-        await fetchJson(`/v1/chat/threads/${selectedThread.id}/messages`, { base: gatewayBase, method: "POST", headers: { Authorization: `Bearer ${apiKey}` }, body: { role: "assistant", content: assistant } });
-        await loadMessages(selectedThread);
+        await fetchJson(`/v1/chat/threads/${activeThread.id}/messages`, { base: gatewayBase, method: "POST", headers: { Authorization: `Bearer ${apiKey}` }, body: { role: "assistant", content: assistant } });
+        await loadMessages(activeThread);
       }
     } finally {
       setIsStreaming(false);
@@ -426,14 +523,18 @@ export default function ChatPage() {
                           value={model}
                           onChange={(e) => {
                             const v = e.target.value;
-                            setModel(v);
-                            try {
-                              localStorage.setItem("chat.model", JSON.stringify(v));
-                              if (selectedThread) localStorage.setItem(`chat.thread:${selectedThread.id}:model`, JSON.stringify(v));
-                            } catch {}
+                            persistModelSelection(v);
+                            if (selectedThread) updateBestValueForThread(selectedThread.id, null);
                           }}
                           className="w-full rounded border border-neutral-800 bg-neutral-950 px-2 py-1 text-xs"
                         >
+                          {hasAutoModel && (
+                            <optgroup label="Auto">
+                              <option value={AUTO_MODEL_ID} className="bg-neutral-950">
+                                {AUTO_MODEL_LABEL}
+                              </option>
+                            </optgroup>
+                          )}
                           {modelsRemote.length > 0 && (
                             <optgroup label="Remote (Paid)">
                               {modelsRemote.map((m) => (
@@ -451,6 +552,16 @@ export default function ChatPage() {
                         </select>
                         <button onClick={refreshModels} className="rounded border border-neutral-700 px-2 py-1 text-xs">Refresh</button>
                       </div>
+                      {model === AUTO_MODEL_ID && bestValueInfo && (bestValueInfo.modelId || bestValueInfo.providerId) && (
+                        <div className="text-[11px] text-neutral-400">
+                          <span className="text-neutral-300">Best value provider:</span>{" "}
+                          <span className="text-neutral-200">
+                            {[bestValueInfo.modelId, bestValueInfo.providerId ? `Provider ${bestValueInfo.providerId.length > 8 ? `${bestValueInfo.providerId.slice(0, 8)}…` : bestValueInfo.providerId}` : null]
+                              .filter(Boolean)
+                              .join(" • ")}
+                          </span>
+                        </div>
+                      )}
                     </div>
                     <div className="flex items-end gap-2">
                       <textarea
