@@ -83,6 +83,11 @@ export async function middleware(req: NextRequest) {
     return NextResponse.next();
   }
 
+  // Dev-only: open chat tooling without sign-in to streamline local testing
+  if (isDev && (pathname === "/chat" || pathname.startsWith("/chat/"))) {
+    return NextResponse.next();
+  }
+
   // Dev helper: if a local dev cookie is present, allow access to protected pages.
   // This pairs with the dev-login page which sets `dev_ok=1` on the website origin.
   if (isDev) {

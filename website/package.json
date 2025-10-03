@@ -14,7 +14,7 @@
     "check:doc-prices": "../scripts/check-doc-prices.sh"
   },
   "dependencies": {
-    "dompurify": "^3.1.6",
+    "dompurify": "^3.2.7",
     "lucide-react": "^0.542.0",
     "next": "15.5.0",
     "qrcode": "^1.5.4",
@@ -24,8 +24,8 @@
     "viem": "^2.21.0"
   },
   "devDependencies": {
-    "@playwright/test": "^1.51.1",
     "@eslint/eslintrc": "^3",
+    "@playwright/test": "^1.51.1",
     "@tailwindcss/postcss": "^4",
     "@types/dompurify": "^3",
     "@types/node": "^20",
