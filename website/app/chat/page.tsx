@@ -1,9 +1,10 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import DOMPurify from "dompurify";
 import { GATEWAY_BASE, DEV_API_KEY } from "@/lib/env";
 import { fetchJson } from "@/lib/http";
+import Toast from "@/app/components/Toast";
 
 const AUTO_MODEL_ID = "gpy/auto";
 const AUTO_MODEL_LABEL = "Auto (Best value)";
@@ -17,6 +18,10 @@ type BestValueInfo = { providerId?: string; modelId?: string };
 export default function ChatPage() {
   const [gatewayBase, setGatewayBase] = useState<string>(GATEWAY_BASE);
   const [apiKey, setApiKey] = useState<string>("");
+  const [toast, setToast] = useState<{ message: string; variant?: "error" | "success" } | null>(null);
+
+  const [balanceUsd, setBalanceUsd] = useState<number | null>(null);
+  const [balanceBannerDismissed, setBalanceBannerDismissed] = useState(false);
 
   const [folders, setFolders] = useState<Folder[]>([]);
   const [threads, setThreads] = useState<Thread[]>([]);
@@ -85,14 +90,185 @@ export default function ChatPage() {
     } catch {}
   }
 
+  const showToast = useCallback((message: string, variant: "error" | "success" = "error") => {
+    setToast({ message, variant });
+  }, []);
+
+  const balanceDepleted = balanceUsd !== null && balanceUsd <= 0;
+  const showBalanceBanner = balanceDepleted && !balanceBannerDismissed;
   useEffect(() => {
+    if (!balanceDepleted) {
+      setBalanceBannerDismissed(false);
+    }
+  }, [balanceDepleted]);
+
+  const handleAuthStatus = useCallback(
+    (status: number) => {
+      if (status === 401) {
+        showToast("Your API key is missing or invalid. Open Admin settings to add a key.");
+        return true;
+      }
+      if (status === 403) {
+        showToast("Your API key is not authorized for chat. Check your Admin settings.");
+        return true;
+      }
+      if (status === 402) {
+        showToast("You're out of credits. Add funds in Admin settings to continue.");
+        setBalanceUsd(0);
+        setBalanceBannerDismissed(false);
+        return true;
+      }
+      return false;
+    },
+    [showToast]
+  );
+
+  const hasApiKey = !!apiKey?.trim();
+
+  const handleJsonError = useCallback(
+    (res: { ok: boolean; status: number; error?: any }, fallback: string) => {
+      if (res.ok) return true;
+      if (handleAuthStatus(res.status)) return false;
+      const message =
+        typeof res.error === "string"
+          ? res.error
+          : res.error?.message || res.error?.error || fallback;
+      showToast(message || fallback);
+      return false;
+    },
+    [handleAuthStatus, showToast]
+  );
+
+  const openAdminSettings = useCallback(() => {
+    if (typeof window === "undefined") return;
+    const w = window as typeof window & { openAdminSettings?: () => void };
+    let handled = false;
+    if (typeof w.openAdminSettings === "function") {
+      try {
+        w.openAdminSettings();
+        handled = true;
+      } catch {}
+    }
+    const event = new CustomEvent("gpy:admin-settings:open", { cancelable: true });
+    if (window.dispatchEvent(event) === false) {
+      handled = true;
+    }
+    if (!handled) {
+      try {
+        window.open("/admin", "_blank");
+      } catch {
+        window.location.href = "/admin";
+      }
+    }
+  }, []);
+
+  const refreshBalance = useCallback(async () => {
+    if (!hasApiKey || !gatewayBase) {
+      setBalanceUsd(null);
+      return;
+    }
+    const res = await fetchJson<{ balance_usd?: number; balanceUsd?: number; balance_credits?: number }>("/v1/billing/balance", {
+      base: gatewayBase,
+      headers: { Authorization: `Bearer ${apiKey}` },
+    });
+    if (!res.ok) {
+      handleAuthStatus(res.status);
+      return;
+    }
+    if (res.data) {
+      const rawUsd =
+        res.data.balance_usd ?? res.data.balanceUsd ?? (typeof res.data === "number" ? res.data : undefined) ?? 0;
+      const usd = Number.isFinite(Number(rawUsd)) ? Number(rawUsd) : 0;
+      setBalanceUsd(usd);
+      if (usd > 0) {
+        setBalanceBannerDismissed(false);
+      }
+    }
+  }, [apiKey, gatewayBase, handleAuthStatus, hasApiKey]);
+
+  const syncAdminSettings = useCallback(() => {
+    if (typeof window === "undefined") return;
     try {
-      const raw = typeof window !== "undefined" ? localStorage.getItem("admin.apiKey") : null;
-      const parsed = raw ? JSON.parse(raw) : "";
-      const fromEnv = DEV_API_KEY || "";
-      setApiKey((parsed || fromEnv || "").toString());
+      const rawKey = window.localStorage.getItem("admin.apiKey");
+      const parsedKey = rawKey ? JSON.parse(rawKey) : "";
+      const fallbackKey = DEV_API_KEY || "";
+      const nextKey = (parsedKey || fallbackKey || "").toString();
+      setApiKey((prev) => (prev === nextKey ? prev : nextKey));
+    } catch {
+      const fallbackKey = (DEV_API_KEY || "").toString();
+      setApiKey((prev) => (prev === fallbackKey ? prev : fallbackKey));
+    }
+    try {
+      const rawGateway = window.localStorage.getItem("admin.gateway");
+      const parsedGateway = rawGateway ? JSON.parse(rawGateway) : "";
+      const fallbackGateway = (GATEWAY_BASE || "").toString();
+      const nextGateway = (parsedGateway || fallbackGateway || "").toString();
+      setGatewayBase((prev) => (prev === nextGateway ? prev : nextGateway));
     } catch {}
   }, []);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const storage = window.localStorage;
+    const originalSetItem = storage.setItem.bind(storage);
+    const originalRemoveItem = storage.removeItem.bind(storage);
+
+    const sync = () => {
+      syncAdminSettings();
+    };
+
+    sync();
+
+    const onStorage = (e: StorageEvent) => {
+      if (!e.key || e.key === "admin.apiKey" || e.key === "admin.gateway") {
+        sync();
+      }
+    };
+    const onFocus = () => sync();
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") sync();
+    };
+    const onAdminSettingsUpdated = () => sync();
+
+    window.addEventListener("storage", onStorage);
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("gpy:admin-settings:updated", onAdminSettingsUpdated as EventListener);
+
+    storage.setItem = ((key: string, value: string) => {
+      originalSetItem(key, value);
+      if (key === "admin.apiKey" || key === "admin.gateway") {
+        sync();
+        window.dispatchEvent(new CustomEvent("gpy:admin-settings:updated", { detail: { key, value } }));
+      }
+    }) as typeof storage.setItem;
+
+    storage.removeItem = ((key: string) => {
+      originalRemoveItem(key);
+      if (key === "admin.apiKey" || key === "admin.gateway") {
+        sync();
+        window.dispatchEvent(new CustomEvent("gpy:admin-settings:updated", { detail: { key } }));
+      }
+    }) as typeof storage.removeItem;
+
+    return () => {
+      window.removeEventListener("storage", onStorage);
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("gpy:admin-settings:updated", onAdminSettingsUpdated as EventListener);
+      storage.setItem = originalSetItem;
+      storage.removeItem = originalRemoveItem;
+    };
+  }, [syncAdminSettings]);
+
+  useEffect(() => {
+    if (!hasApiKey) {
+      setBalanceUsd(null);
+      setBalanceBannerDismissed(false);
+      return;
+    }
+    refreshBalance();
+  }, [hasApiKey, refreshBalance]);
 
   // Load remote + local models for dropdown
   async function refreshModels() {
@@ -101,10 +277,17 @@ export default function ChatPage() {
     try {
       const url = `${base}/v1/pricing/models`;
       const r = await fetch(url, { headers: apiKey ? { Authorization: `Bearer ${apiKey}` } : undefined });
-      if (r.ok) {
+      if (!r.ok) {
+        if (handleAuthStatus(r.status)) {
+          remote = [];
+        } else {
+          const text = await r.text().catch(() => "");
+          if (text) showToast(text);
+        }
+      } else {
         const j = await r.json();
         const entries: any[] = Array.isArray(j?.models) ? j.models : [];
-        const live = entries.filter((e) => e && typeof e.modelId === 'string' && typeof e.ttlSecs === 'number' && e.ttlSecs > 0);
+        const live = entries.filter((e) => e && typeof e.modelId === "string" && typeof e.ttlSecs === "number" && e.ttlSecs > 0);
         remote = Array.from(new Set(live.map((e) => e.modelId)));
       }
     } catch {}
@@ -203,49 +386,87 @@ export default function ChatPage() {
   }, [model, selectedThread]);
 
   async function loadFolders() {
+    if (!hasApiKey) return;
     const res = await fetchJson<Folder[]>("/v1/chat/folders", { base: gatewayBase, headers: { Authorization: `Bearer ${apiKey}` } });
-    if (res.ok && res.data) setFolders(res.data);
+    if (!handleJsonError(res, "Failed to load folders.")) return;
+    if (res.data) setFolders(res.data);
   }
   async function newFolder() {
+    if (!hasApiKey) {
+      showToast("Add an API key in Admin settings to manage folders.");
+      return;
+    }
     const name = prompt("Folder name");
     if (!name || !name.trim()) return;
     const res = await fetchJson<Folder>("/v1/chat/folders", { base: gatewayBase, method: "POST", headers: { Authorization: `Bearer ${apiKey}` }, body: { name } });
-    if (res.ok && res.data) {
+    if (!handleJsonError(res, "Failed to create folder.")) return;
+    if (res.data) {
       const folder = res.data;
       setFolders([...folders, folder]);
     }
   }
   async function renameFolder(f: Folder) {
+    if (!hasApiKey) {
+      showToast("Add an API key in Admin settings to rename folders.");
+      return;
+    }
     const name = prompt("Rename folder", f.name);
     if (!name || !name.trim()) return;
     const res = await fetchJson<Folder>(`/v1/chat/folders/${f.id}`, { base: gatewayBase, method: "POST", headers: { Authorization: `Bearer ${apiKey}` }, body: { name } });
-    if (res.ok && res.data) {
+    if (!handleJsonError(res, "Failed to rename folder.")) return;
+    if (res.data) {
       const folder = res.data;
       setFolders(folders.map((x) => (x.id === f.id ? folder : x)));
     }
   }
   async function deleteFolder(f: Folder) {
+    if (!hasApiKey) {
+      showToast("Add an API key in Admin settings to manage folders.");
+      return;
+    }
     if (!confirm(`Delete folder "${f.name}"? Threads will be moved to All.`)) return;
     const res = await fetchJson(`/v1/chat/folders/${f.id}`, { base: gatewayBase, method: "DELETE", headers: { Authorization: `Bearer ${apiKey}` } });
-    if (res.ok) { setFolders(folders.filter((x) => x.id !== f.id)); if (selectedFolder === f.id) setSelectedFolder(null); }
+    if (!handleJsonError(res, "Failed to delete folder.")) return;
+    setFolders(folders.filter((x) => x.id !== f.id));
+    if (selectedFolder === f.id) setSelectedFolder(null);
   }
   async function loadThreads(folder?: string | null) {
+    if (!hasApiKey) return;
     const q = new URLSearchParams();
     if (folder) q.set("folder_id", folder);
     const path = `/v1/chat/threads${q.toString() ? `?${q}` : ""}`;
     const res = await fetchJson<Thread[]>(path, { base: gatewayBase, headers: { Authorization: `Bearer ${apiKey}` } });
-    if (res.ok && res.data) setThreads(res.data);
+    if (!handleJsonError(res, "Failed to load threads.")) return;
+    if (res.data) setThreads(res.data);
   }
   async function loadMessages(t: Thread) {
+    if (!hasApiKey) return;
     const res = await fetchJson<Message[]>(`/v1/chat/threads/${t.id}/messages`, { base: gatewayBase, headers: { Authorization: `Bearer ${apiKey}` } });
-    if (res.ok && res.data) setMessages(res.data);
+    if (!handleJsonError(res, "Failed to load messages.")) return;
+    if (res.data) setMessages(res.data);
   }
 
-  useEffect(() => { if (apiKey) { loadFolders(); loadThreads(selectedFolder); } }, [apiKey, gatewayBase, selectedFolder]);
+  useEffect(() => {
+    if (!hasApiKey) {
+      setFolders([]);
+      setThreads([]);
+      setMessages([]);
+      setSelectedThread(null);
+      setBestValueProviders({});
+      return;
+    }
+    loadFolders();
+    loadThreads(selectedFolder);
+  }, [hasApiKey, gatewayBase, selectedFolder]);
 
-  async function createThread() {
+  async function createThread(): Promise<Thread | null> {
+    if (!hasApiKey) {
+      showToast("Add an API key in Admin settings to start a chat.");
+      return null;
+    }
     const res = await fetchJson<Thread>("/v1/chat/threads", { base: gatewayBase, method: "POST", headers: { Authorization: `Bearer ${apiKey}` } });
-    if (res.ok && res.data) {
+    if (!handleJsonError(res, "Failed to create thread.")) return null;
+    if (res.data) {
       const thread = res.data;
       setThreads([thread, ...threads]);
       setSelectedThread(thread);
@@ -254,12 +475,18 @@ export default function ChatPage() {
         const defaultModel = models.includes(AUTO_MODEL_ID) ? AUTO_MODEL_ID : models[0];
         persistModelSelection(defaultModel, { threadId: thread.id });
       }
+      return thread;
     }
+    return null;
   }
 
   async function startWithPrompt(prompt: string) {
-    await createThread();
-    const t = selectedThread;
+    if (!hasApiKey) {
+      showToast("Add an API key in Admin settings to start chatting.");
+      return;
+    }
+    const thread = await createThread();
+    if (!thread) return;
     // Wait a tick for state to propagate; then set compose
     setTimeout(() => {
       setCompose(prompt);
@@ -271,8 +498,13 @@ export default function ChatPage() {
   }
 
   async function renameThread(t: Thread, title: string) {
+    if (!hasApiKey) {
+      showToast("Add an API key in Admin settings to rename threads.");
+      return;
+    }
     const res = await fetchJson<Thread>(`/v1/chat/threads/${t.id}`, { base: gatewayBase, method: "POST", headers: { Authorization: `Bearer ${apiKey}` }, body: { title } });
-    if (res.ok && res.data) {
+    if (!handleJsonError(res, "Failed to rename thread.")) return;
+    if (res.data) {
       const thread = res.data;
       setThreads(threads.map((x) => (x.id === t.id ? thread : x)));
       setSelectedThread(thread);
@@ -280,13 +512,23 @@ export default function ChatPage() {
   }
 
   async function toggleArchive(t: Thread, archived: boolean) {
+    if (!hasApiKey) {
+      showToast("Add an API key in Admin settings to manage threads.");
+      return;
+    }
     const res = await fetchJson<Thread>(`/v1/chat/threads/${t.id}`, { base: gatewayBase, method: "POST", headers: { Authorization: `Bearer ${apiKey}` }, body: { archived } });
-    if (res.ok) loadThreads(selectedFolder);
+    if (!handleJsonError(res, archived ? "Failed to archive thread." : "Failed to unarchive thread.")) return;
+    loadThreads(selectedFolder);
   }
 
   async function moveToFolder(t: Thread, folder_id: string | null) {
+    if (!hasApiKey) {
+      showToast("Add an API key in Admin settings to move threads.");
+      return;
+    }
     const res = await fetchJson<Thread>(`/v1/chat/threads/${t.id}`, { base: gatewayBase, method: "POST", headers: { Authorization: `Bearer ${apiKey}` }, body: { folder_id } });
-    if (res.ok) loadThreads(selectedFolder);
+    if (!handleJsonError(res, "Failed to move thread.")) return;
+    loadThreads(selectedFolder);
   }
 
   function scrollToBottomSoon() {
@@ -312,14 +554,35 @@ export default function ChatPage() {
 
   async function sendMessage() {
     if (!selectedThread || !compose.trim()) return;
+    if (!hasApiKey) {
+      showToast("Add an API key in Admin settings to send messages.");
+      return;
+    }
+    if (!model.trim()) {
+      showToast("Select a model before sending.");
+      return;
+    }
+    if (balanceDepleted && currentSource !== "Local") {
+      showToast("Add credits or switch to a local model to send messages.");
+      setBalanceBannerDismissed(false);
+      return;
+    }
     const activeThread = selectedThread;
-    // Persist user message first
-    await fetchJson(`/v1/chat/threads/${activeThread.id}/messages`, { base: gatewayBase, method: "POST", headers: { Authorization: `Bearer ${apiKey}` }, body: { role: "user", content: compose } });
+    const userContent = compose;
+    const priorMessages = messages;
+    const userRes = await fetchJson(`/v1/chat/threads/${activeThread.id}/messages`, {
+      base: gatewayBase,
+      method: "POST",
+      headers: { Authorization: `Bearer ${apiKey}` },
+      body: { role: "user", content: userContent },
+    });
+    if (!handleJsonError(userRes, "Failed to send message.")) return;
     setCompose("");
     if (composeRef.current) { composeRef.current.style.height = "auto"; }
     await loadMessages(activeThread);
-    // Build messages array and call OpenAI-compatible API with stream
-    const msgs = messages.concat([{ id: "", role: "user", content: compose, created_at: new Date().toISOString() }]).map((m) => ({ role: m.role, content: m.content }));
+    const msgs = priorMessages
+      .concat([{ id: "", role: "user", content: userContent, created_at: new Date().toISOString() }])
+      .map((m) => ({ role: m.role, content: m.content }));
     setIsStreaming(true);
     try {
       const url = `${gatewayBase.replace(/\/$/, "")}/v1/chat/completions`;
@@ -331,6 +594,14 @@ export default function ChatPage() {
         body: JSON.stringify({ model, stream: true, messages: msgs, max_tokens: 512 }),
         signal: controller.signal,
       });
+      if (!resp.ok) {
+        if (handleAuthStatus(resp.status)) {
+          return;
+        }
+        const text = await resp.text().catch(() => "");
+        showToast(text || "Failed to generate a response.");
+        return;
+      }
       updateBestValueForThread(activeThread.id, null);
       const providerId = resp.headers.get("GPY-Provider-ID") || undefined;
       const providerModelId = resp.headers.get("GPY-Model-ID") || undefined;
@@ -369,9 +640,16 @@ export default function ChatPage() {
         }
       }
       if (assistant) {
-        await fetchJson(`/v1/chat/threads/${activeThread.id}/messages`, { base: gatewayBase, method: "POST", headers: { Authorization: `Bearer ${apiKey}` }, body: { role: "assistant", content: assistant } });
+        const persistAssistant = await fetchJson(`/v1/chat/threads/${activeThread.id}/messages`, {
+          base: gatewayBase,
+          method: "POST",
+          headers: { Authorization: `Bearer ${apiKey}` },
+          body: { role: "assistant", content: assistant },
+        });
+        if (!handleJsonError(persistAssistant, "Failed to save assistant reply.")) return;
         await loadMessages(activeThread);
       }
+      await refreshBalance();
     } finally {
       setIsStreaming(false);
       abortRef.current = null;
@@ -380,11 +658,17 @@ export default function ChatPage() {
 
   async function runSearch() {
     if (!searchQ.trim()) { setHits(null); return; }
+    if (!hasApiKey) {
+      showToast("Add an API key in Admin settings to search messages.");
+      return;
+    }
     const res = await fetchJson<SearchHit[]>(`/v1/chat/search`, { base: gatewayBase, method: "POST", headers: { Authorization: `Bearer ${apiKey}` }, body: { q: searchQ, limit: 50 } });
-    if (res.ok && res.data) setHits(res.data);
+    if (!handleJsonError(res, "Search failed.")) return;
+    if (res.data) setHits(res.data);
   }
 
   const visibleThreads = useMemo(() => threads, [threads]);
+  const sendDisabled = !compose.trim() || !model.trim() || !hasApiKey || (balanceDepleted && currentSource !== "Local");
 
   return (
     <main className="min-h-screen bg-neutral-950 text-neutral-100">
@@ -397,13 +681,49 @@ export default function ChatPage() {
               <code className="rounded bg-neutral-900 px-2 py-1 text-[11px] text-neutral-300">{gatewayBase || ""}</code>
             </div>
           </div>
+          {showBalanceBanner && (
+            <div className="mt-4 flex flex-col gap-3 rounded-lg border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-sm text-amber-100 md:flex-row md:items-center md:justify-between">
+              <div>
+                <div className="font-semibold text-amber-200">You’re out of credits</div>
+                <p className="mt-1 max-w-2xl text-amber-100/90">
+                  Add funds in Admin settings or switch to a local model to continue using paid chat models.
+                </p>
+              </div>
+              <div className="flex shrink-0 items-center gap-2">
+                <button
+                  onClick={openAdminSettings}
+                  className="rounded bg-amber-500 px-3 py-1.5 text-sm font-medium text-amber-950 transition hover:bg-amber-400"
+                >
+                  Open admin settings
+                </button>
+                <button
+                  onClick={() => setBalanceBannerDismissed(true)}
+                  className="rounded border border-amber-500/60 px-3 py-1.5 text-sm text-amber-100 transition hover:bg-amber-500/20"
+                >
+                  Dismiss
+                </button>
+              </div>
+            </div>
+          )}
           <div className="mt-3 grid gap-3 md:grid-cols-3">
             <div className="rounded-2xl border border-neutral-800 bg-neutral-900/40 p-3">
               <div className="flex items-center justify-between">
                 <div className="text-sm font-semibold">Folders</div>
                 <div className="flex items-center gap-2">
-                  <button onClick={newFolder} className="rounded border border-neutral-700 px-2 py-1 text-xs">New folder</button>
-                  <button onClick={createThread} className="rounded border border-neutral-700 px-2 py-1 text-xs">New chat</button>
+                  <button
+                    onClick={newFolder}
+                    disabled={!hasApiKey}
+                    className="rounded border border-neutral-700 px-2 py-1 text-xs disabled:cursor-not-allowed disabled:opacity-60"
+                  >
+                    New folder
+                  </button>
+                  <button
+                    onClick={createThread}
+                    disabled={!hasApiKey}
+                    className="rounded border border-neutral-700 px-2 py-1 text-xs disabled:cursor-not-allowed disabled:opacity-60"
+                  >
+                    New chat
+                  </button>
                 </div>
               </div>
               <div className="mt-2 space-y-1 text-sm">
@@ -418,7 +738,13 @@ export default function ChatPage() {
               </div>
               <div className="mt-3">
                 <input value={searchQ} onChange={(e) => setSearchQ(e.target.value)} placeholder="Search messages…" className="w-full rounded border border-neutral-800 bg-neutral-950 px-2 py-1 text-xs" />
-                <button onClick={runSearch} className="mt-2 w-full rounded border border-neutral-700 px-2 py-1 text-xs">Search</button>
+                <button
+                  onClick={runSearch}
+                  disabled={!hasApiKey}
+                  className="mt-2 w-full rounded border border-neutral-700 px-2 py-1 text-xs disabled:cursor-not-allowed disabled:opacity-60"
+                >
+                  Search
+                </button>
                 {hits && (
                   <div className="mt-2 max-h-40 overflow-auto text-xs">
                     {hits.map((h) => (
@@ -458,18 +784,44 @@ export default function ChatPage() {
             <div className="rounded-2xl border border-neutral-800 bg-neutral-900/40 p-3">
               {!selectedThread && (
                 <div className="flex h-full min-h-[320px] flex-col items-center justify-center gap-4 text-center">
-                  <div>
-                    <div className="text-xl font-semibold">Start a new chat</div>
-                    <div className="mt-1 text-sm text-neutral-400">Pick a model and ask anything.</div>
-                  </div>
-                  <div className="flex flex-wrap items-center justify-center gap-2">
-                    {["Summarize this text","Explain a concept","Write a SQL query","Help me debug code"].map((s) => (
-                      <button key={s} onClick={() => startWithPrompt(s + ": ")} className="rounded-full border border-neutral-700 bg-neutral-900 px-3 py-1.5 text-sm hover:bg-neutral-800">
-                        {s}
+                  {hasApiKey ? (
+                    <>
+                      <div>
+                        <div className="text-xl font-semibold">Start a new chat</div>
+                        <div className="mt-1 text-sm text-neutral-400">Pick a model and ask anything.</div>
+                      </div>
+                      <div className="flex flex-wrap items-center justify-center gap-2">
+                        {["Summarize this text", "Explain a concept", "Write a SQL query", "Help me debug code"].map((s) => (
+                          <button
+                            key={s}
+                            onClick={() => startWithPrompt(s + ": ")}
+                            className="rounded-full border border-neutral-700 bg-neutral-900 px-3 py-1.5 text-sm hover:bg-neutral-800"
+                          >
+                            {s}
+                          </button>
+                        ))}
+                      </div>
+                      <button
+                        onClick={createThread}
+                        className="rounded bg-emerald-600 px-3 py-2 text-sm text-white"
+                      >
+                        New chat
                       </button>
-                    ))}
-                  </div>
-                  <button onClick={createThread} className="rounded bg-emerald-600 px-3 py-2 text-sm text-white">New chat</button>
+                    </>
+                  ) : (
+                    <div className="flex flex-col items-center gap-3">
+                      <div className="text-xl font-semibold">Connect your API key</div>
+                      <p className="max-w-sm text-sm text-neutral-400">
+                        Add a GPYou API key in Admin settings to unlock chat, save threads, and use remote models.
+                      </p>
+                      <button
+                        onClick={openAdminSettings}
+                        className="rounded bg-emerald-600 px-3 py-2 text-sm font-medium text-white transition hover:bg-emerald-500"
+                      >
+                        Open admin settings
+                      </button>
+                    </div>
+                  )}
                 </div>
               )}
               {selectedThread && (
@@ -571,7 +923,7 @@ export default function ChatPage() {
                         onKeyDown={(e) => {
                           if (e.key === 'Enter' && !e.shiftKey) {
                             e.preventDefault();
-                            sendMessage();
+                            if (!sendDisabled) sendMessage();
                           }
                         }}
                         rows={1}
@@ -581,7 +933,13 @@ export default function ChatPage() {
                       {isStreaming ? (
                         <button onClick={stopStreaming} className="rounded bg-rose-700 px-3 py-2 text-sm text-white">Stop</button>
                       ) : (
-                        <button onClick={sendMessage} disabled={!compose.trim() || !model.trim()} className="rounded bg-emerald-600 px-3 py-2 text-sm text-white disabled:opacity-60">Send</button>
+                        <button
+                          onClick={sendMessage}
+                          disabled={sendDisabled}
+                          className="rounded bg-emerald-600 px-3 py-2 text-sm text-white disabled:cursor-not-allowed disabled:opacity-60"
+                        >
+                          Send
+                        </button>
                       )}
                     </div>
                   </div>
@@ -591,6 +949,9 @@ export default function ChatPage() {
           </div>
         </div>
       </section>
+      {toast && (
+        <Toast message={toast.message} variant={toast.variant} onDismiss={() => setToast(null)} />
+      )}
     </main>
   );
 }
