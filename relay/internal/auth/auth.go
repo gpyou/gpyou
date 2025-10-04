@@ -8,8 +8,9 @@ import (
 )
 
 type ProviderKeyAuth struct {
-	enabled bool
-	byID    map[string]string // provider_id -> key
+	enabled        bool
+	allowAnonymous bool
+	byID           map[string]string // provider_id -> key
 }
 
 func NewProviderKeyAuthFromEnv() *ProviderKeyAuth {
@@ -35,10 +36,22 @@ func NewProviderKeyAuthFromEnv() *ProviderKeyAuth {
 
 func (p *ProviderKeyAuth) Enabled() bool { return p.enabled }
 
+// SetAllowAnonymousProviders controls whether providers are allowed to connect
+// without presenting a key when no keys are configured.
+func (p *ProviderKeyAuth) SetAllowAnonymousProviders(v bool) {
+	if p == nil {
+		return
+	}
+	p.allowAnonymous = v
+}
+
 // Check returns true if provider_id is known and the provided key matches.
 func (p *ProviderKeyAuth) Check(providerID, presented string) bool {
+	if p == nil {
+		return false
+	}
 	if !p.enabled {
-		return true
+		return p.allowAnonymous
 	}
 	want, ok := p.byID[providerID]
 	if !ok {

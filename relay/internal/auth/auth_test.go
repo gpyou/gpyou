@@ -21,3 +21,14 @@ func TestProviderKeyAuthCheck(t *testing.T) {
 		})
 	}
 }
+
+func TestProviderKeyAuthFailsClosedWithoutKeys(t *testing.T) {
+	p := &ProviderKeyAuth{enabled: false, allowAnonymous: false, byID: map[string]string{}}
+	if p.Check("prov", "") {
+		t.Fatal("expected Check to fail when anonymous providers disabled")
+	}
+	p.SetAllowAnonymousProviders(true)
+	if !p.Check("prov", "") {
+		t.Fatal("expected Check to allow when anonymous providers enabled")
+	}
+}
