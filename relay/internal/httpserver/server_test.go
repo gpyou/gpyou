@@ -89,9 +89,12 @@ func TestWriteEncodeError(t *testing.T) {
 }
 
 func TestProviderHeartbeat(t *testing.T) {
-	reg := registry.NewRegistry(slog.New(slog.NewTextHandler(io.Discard, nil)), time.Minute)
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	reg := registry.NewRegistry(logger, time.Minute)
 	defer reg.Close()
-	s := &Server{reg: reg, pkey: auth.NewProviderKeyAuthFromEnv()}
+	pkey := auth.NewProviderKeyAuthFromEnv()
+	pkey.SetAllowAnonymousProviders(true)
+	s := &Server{log: logger, reg: reg, pkey: pkey}
 	req := httptest.NewRequest("POST", "/v1/provider/heartbeat", strings.NewReader(`{"provider_id":"p1","provider_url":"http://p1","max_concurrency":1}`))
 	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
@@ -104,10 +107,27 @@ func TestProviderHeartbeat(t *testing.T) {
 	}
 }
 
-func TestProviderHeartbeatInvalidURL(t *testing.T) {
-	reg := registry.NewRegistry(slog.New(slog.NewTextHandler(io.Discard, nil)), time.Minute)
+func TestProviderHeartbeatUnauthorizedByDefault(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	reg := registry.NewRegistry(logger, time.Minute)
 	defer reg.Close()
-	s := &Server{reg: reg, pkey: auth.NewProviderKeyAuthFromEnv()}
+	s := &Server{log: logger, reg: reg, pkey: auth.NewProviderKeyAuthFromEnv()}
+	req := httptest.NewRequest("POST", "/v1/provider/heartbeat", strings.NewReader(`{"provider_id":"p1","provider_url":"http://p1","max_concurrency":1}`))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	s.providerHeartbeat(w, req)
+	if w.Result().StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected %d got %d", http.StatusUnauthorized, w.Result().StatusCode)
+	}
+}
+
+func TestProviderHeartbeatInvalidURL(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	reg := registry.NewRegistry(logger, time.Minute)
+	defer reg.Close()
+	pkey := auth.NewProviderKeyAuthFromEnv()
+	pkey.SetAllowAnonymousProviders(true)
+	s := &Server{log: logger, reg: reg, pkey: pkey}
 	req := httptest.NewRequest("POST", "/v1/provider/heartbeat", strings.NewReader(`{"provider_id":"p1","provider_url":"ftp://p1"}`))
 	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
@@ -131,7 +151,9 @@ func TestJobsReleaseUsesDecisionID(t *testing.T) {
 	reg.Upsert(types.Heartbeat{ProviderID: "p1", ProviderURL: "http://p1", MaxConcurrency: 1})
 	reg.IncUse("p1")
 
-	s := &Server{reg: reg, sch: sch, ls: ls, pkey: auth.NewProviderKeyAuthFromEnv()}
+	pkey := auth.NewProviderKeyAuthFromEnv()
+	pkey.SetAllowAnonymousProviders(true)
+	s := &Server{log: logger, reg: reg, sch: sch, ls: ls, pkey: pkey}
 
 	body := `{"provider_id":"p1","ok":true,"latency_ms":100}`
 	req := httptest.NewRequest("POST", "/v1/decisions/dec1/finish", strings.NewReader(body))
@@ -149,4 +171,43 @@ func TestJobsReleaseUsesDecisionID(t *testing.T) {
 	if p.InUse != 0 {
 		t.Fatalf("expected InUse 0 got %d", p.InUse)
 	}
+}
+
+func TestProviderWSUnauthorizedByDefault(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	s := &Server{log: logger, pkey: auth.NewProviderKeyAuthFromEnv()}
+	req := httptest.NewRequest("GET", "/v1/provider/ws?id=p1", nil)
+	w := httptest.NewRecorder()
+	s.providerWS(w, req)
+	if w.Result().StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected %d got %d", http.StatusUnauthorized, w.Result().StatusCode)
+	}
+}
+
+func TestJobsClaimAuthorization(t *testing.T) {
+	t.Run("unauthorized", func(t *testing.T) {
+		logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+		s := &Server{log: logger, pkey: auth.NewProviderKeyAuthFromEnv()}
+		req := httptest.NewRequest("POST", "/v1/jobs/claim", strings.NewReader(`{"provider_id":"p1"}`))
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		s.jobsClaim(w, req)
+		if w.Result().StatusCode != http.StatusUnauthorized {
+			t.Fatalf("expected %d got %d", http.StatusUnauthorized, w.Result().StatusCode)
+		}
+	})
+
+	t.Run("allow anonymous", func(t *testing.T) {
+		pkey := auth.NewProviderKeyAuthFromEnv()
+		pkey.SetAllowAnonymousProviders(true)
+		logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+		s := &Server{log: logger, pkey: pkey}
+		req := httptest.NewRequest("POST", "/v1/jobs/claim", strings.NewReader(`{"provider_id":"p1"}`))
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		s.jobsClaim(w, req)
+		if w.Result().StatusCode != http.StatusNoContent {
+			t.Fatalf("expected %d got %d", http.StatusNoContent, w.Result().StatusCode)
+		}
+	})
 }

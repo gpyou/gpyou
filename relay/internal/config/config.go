@@ -21,10 +21,10 @@ type ScoreWeights struct {
 }
 
 func defaultWeights() ScoreWeights {
-    return ScoreWeights{
-        Cache: 0.30, Priority: 0.10, ETA: 0.15, Latency: 0.20,
-        PerfNorm: 0.10, Sticky: 0.05, Region: 0.05, Price: 0.05,
-    }
+	return ScoreWeights{
+		Cache: 0.30, Priority: 0.10, ETA: 0.15, Latency: 0.20,
+		PerfNorm: 0.10, Sticky: 0.05, Region: 0.05, Price: 0.05,
+	}
 }
 
 func (w *ScoreWeights) clamp() {
@@ -70,6 +70,8 @@ type Config struct {
 	LeasesPrefix    string // optional, defaults to RedisPrefix when blank
 	// If true, scheduling endpoints return 503 but heartbeats/metrics still work.
 	Readonly bool
+	// AllowAnonymousProviders permits provider endpoints to skip key auth.
+	AllowAnonymousProviders bool
 	// Leader election (Redis-backed)
 	LeaderElection bool
 	LeaderTTL      time.Duration
@@ -114,29 +116,30 @@ func FromEnv() Config {
 	leaderTTL := getenvInt("LEADER_TTL_SECONDS", 10)
 	leaderKey := getenv("LEADER_KEY", "")
 	return Config{
-		Bind:               getenv("GO_BIND", "0.0.0.0"),
-		Port:               port,
-		Region:             getenv("GO_REGION", "auto"),
-		LeaseTTL:           time.Duration(lease) * time.Second,
-		HeartbeatTTL:       time.Duration(hb) * time.Second,
-		ScoreWeights:       w,
-		EnableHedging:      os.Getenv("ENABLE_HEDGING") != "false",
-		HedgeAfter:         time.Duration(hedgeMS) * time.Millisecond,
-		LogLevel:           lvl,
-		RegistryBackend:    strings.ToLower(backend),
-		RedisAddr:          getenv("REDIS_ADDR", ""),
-		RedisUsername:      getenv("REDIS_USERNAME", ""),
-		RedisPassword:      getenv("REDIS_PASSWORD", ""),
-		RedisDB:            redisDB,
-		RedisPrefix:        getenv("REDIS_PREFIX", "relay"),
-		LeasesBackend:      strings.ToLower(leasesBackend),
-		LeasesPrefix:       getenv("LEASES_PREFIX", ""),
-		Readonly:           ro,
-		LeaderElection:     leaderEnabled,
-		LeaderTTL:          time.Duration(leaderTTL) * time.Second,
-		LeaderKey:          leaderKey,
-		GatewayBaseURL:     getenv("GATEWAY_BASE_URL", ""),
-		GatewayInternalKey: getenv("GATEWAY_INTERNAL_TOKEN", ""),
+		Bind:                    getenv("GO_BIND", "0.0.0.0"),
+		Port:                    port,
+		Region:                  getenv("GO_REGION", "auto"),
+		LeaseTTL:                time.Duration(lease) * time.Second,
+		HeartbeatTTL:            time.Duration(hb) * time.Second,
+		ScoreWeights:            w,
+		EnableHedging:           os.Getenv("ENABLE_HEDGING") != "false",
+		HedgeAfter:              time.Duration(hedgeMS) * time.Millisecond,
+		LogLevel:                lvl,
+		RegistryBackend:         strings.ToLower(backend),
+		RedisAddr:               getenv("REDIS_ADDR", ""),
+		RedisUsername:           getenv("REDIS_USERNAME", ""),
+		RedisPassword:           getenv("REDIS_PASSWORD", ""),
+		RedisDB:                 redisDB,
+		RedisPrefix:             getenv("REDIS_PREFIX", "relay"),
+		LeasesBackend:           strings.ToLower(leasesBackend),
+		LeasesPrefix:            getenv("LEASES_PREFIX", ""),
+		Readonly:                ro,
+		AllowAnonymousProviders: strings.ToLower(getenv("ALLOW_ANONYMOUS_PROVIDERS", "false")) == "true",
+		LeaderElection:          leaderEnabled,
+		LeaderTTL:               time.Duration(leaderTTL) * time.Second,
+		LeaderKey:               leaderKey,
+		GatewayBaseURL:          getenv("GATEWAY_BASE_URL", ""),
+		GatewayInternalKey:      getenv("GATEWAY_INTERNAL_TOKEN", ""),
 	}
 }
 
