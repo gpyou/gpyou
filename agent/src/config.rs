@@ -9,6 +9,7 @@ pub struct Config {
     pub provider_url: String, // e.g. http://127.0.0.1:8000/v1 (vLLM)
     pub region: String,
     pub models: Vec<String>,
+    pub studio_models: Vec<String>,
     pub gpus: Vec<(String, i32)>, // (name, vram_gb)
     pub perf_norm: f32,
     pub max_concurrency: i32,
@@ -35,6 +36,15 @@ impl Config {
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
             .collect();
+        let studio_models: Vec<String> = std::env::var("STUDIO_MODELS")
+            .ok()
+            .map(|v| {
+                v.split(',')
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect()
+            })
+            .unwrap_or_else(|| vec![]);
         let gpus = if let Ok(names_csv) = std::env::var("GPU_NAMES") {
             let vram_csv = std::env::var("GPU_VRAM_GB").context("GPU_VRAM_GB is not set")?;
             let names: Vec<String> = names_csv
@@ -96,6 +106,7 @@ impl Config {
             provider_url,
             region,
             models,
+            studio_models,
             gpus,
             perf_norm,
             max_concurrency,

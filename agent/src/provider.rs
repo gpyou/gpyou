@@ -67,16 +67,15 @@ pub async fn run_provider_heartbeat(
         "image.upscale".to_string(),
         "video.generate".to_string(),
     ];
-    // Prefer dynamically discovered vLLM models; fall back to configured list
-    let models_cfg = cfg.models.clone();
-    let models_src = {
-        let m = state::get_models();
-        if m.is_empty() {
-            models_cfg.clone()
-        } else {
-            m
-        }
-    };
+    // Combine dynamically discovered vLLM models, configured LLM models, and Studio models
+    let vllm_models = state::get_models();
+    let mut models_src = Vec::new();
+    models_src.extend(cfg.models.clone());
+    models_src.extend(cfg.studio_models.clone());
+    models_src.extend(vllm_models);
+    // Deduplicate while preserving order
+    let mut seen = std::collections::HashSet::new();
+    models_src.retain(|m| seen.insert(m.to_lowercase()));
     let models = models_src
         .iter()
         .map(|s| s.to_lowercase())

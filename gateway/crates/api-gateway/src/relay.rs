@@ -63,6 +63,7 @@ pub async fn schedule_chat(
     allow_hedge: bool,
     gpu_count: Option<i32>,
     cache_keys: &[&str],
+    sticky_lease: Option<&str>,
 ) -> anyhow::Result<ScheduleChatResp> {
     let url = format!("{}/v1/schedule/chat", base.trim_end_matches('/'));
     let body = ScheduleChatReq {
@@ -75,7 +76,7 @@ pub async fn schedule_chat(
         gpu_count,
         // Hint scheduler to prioritize providers advertising this model in cache
         cache_keys,
-        lease_id: None,
+        lease_id: sticky_lease,
         allow_hedge: Some(allow_hedge),
     };
     let resp = http.post(url).json(&body).send().await?;
@@ -97,6 +98,7 @@ pub async fn schedule_chat_any(
     allow_hedge: bool,
     gpu_count: Option<i32>,
     cache_keys: &[&str],
+    sticky_lease: Option<&str>,
 ) -> anyhow::Result<(ScheduleChatResp, String)> {
     let mut last_err = None;
     for base in bases {
@@ -109,6 +111,7 @@ pub async fn schedule_chat_any(
             allow_hedge,
             gpu_count,
             cache_keys,
+            sticky_lease,
         )
         .await
         {

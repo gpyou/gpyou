@@ -448,8 +448,8 @@ func (s *Server) scheduleChat(w http.ResponseWriter, r *http.Request) {
 	if req.StickyLease == "" && req.LeaseID != "" {
 		req.StickyLease = req.LeaseID
 	}
-	resp, ok := s.sch.ScheduleChat(req)
-	if !ok {
+    resp, ok := s.sch.ScheduleChat(req)
+    if !ok {
 		metrics.DecisionTotal.WithLabelValues("none", "false").Inc()
 		http.Error(w, "no providers", http.StatusServiceUnavailable)
 		return
@@ -458,7 +458,19 @@ func (s *Server) scheduleChat(w http.ResponseWriter, r *http.Request) {
 	if resp.Backup != nil {
 		hedged = "true"
 	}
-	metrics.DecisionTotal.WithLabelValues("ok", hedged).Inc()
+    metrics.DecisionTotal.WithLabelValues("ok", hedged).Inc()
+    // Structured log with decision context
+    s.log.Info("schedule_chat",
+        "job_id", req.JobID,
+        "model", req.Model,
+        "region", req.Region,
+        "sticky_lease", req.StickyLease,
+        "decision_id", resp.DecisionID,
+        "lease_id", resp.LeaseID,
+        "primary_provider_id", resp.Primary.ProviderID,
+        "backup_provider_id", func() string { if resp.Backup != nil { return resp.Backup.ProviderID }; return "" }(),
+        "hedged", hedged,
+    )
 
 	code := http.StatusOK
 	if resp.Backup != nil {
@@ -509,6 +521,14 @@ func (s *Server) jobsRelease(w http.ResponseWriter, r *http.Request) {
         rr.DecisionID = id
     }
     s.sch.OnRelease(rr)
+    s.log.Info("decision_finish",
+        "decision_id", rr.DecisionID,
+        "provider_id", rr.ProviderID,
+        "ok", rr.OK,
+        "latency_ms", rr.LatencyMS,
+        "prompt_tokens", rr.PromptTokens,
+        "output_tokens", rr.OutputTokens,
+    )
     if !rr.OK {
         metrics.LeaseCanceledTotal.Inc()
     }

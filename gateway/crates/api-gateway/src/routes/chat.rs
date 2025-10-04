@@ -90,6 +90,7 @@ pub async fn chat_completions(
 ) -> Result<Response, crate::errors::ApiError> {
     let started_wall = Instant::now();
     let started_at = chrono::Utc::now();
+    let request_id = Uuid::new_v4();
     let is_auto_model = payload.model == AUTO_MODEL_ID;
 
     // Prepare upstream JSON; default to stream=true unless provided
@@ -221,6 +222,25 @@ pub async fn chat_completions(
         } else {
             payload.model.as_str()
         };
+        // Sticky lease: prefer same provider for subsequent turns (best-effort)
+        let mut sticky_lease: Option<String> = None;
+        if !state.cfg.scheduler_base_urls.is_empty() {
+            let key = format!(
+                "sticky:llm:{}:{}",
+                principal.project_id,
+                if is_auto_model { "auto" } else { payload.model.as_str() }
+            );
+            if let Ok(mut conn) = state.redis.get().await {
+                if let Ok(v) = redis::cmd("GET")
+                    .arg(&key)
+                    .query_async::<Option<String>>(&mut *conn)
+                    .await
+                {
+                    sticky_lease = v;
+                }
+            }
+        }
+
         match relay::schedule_chat_any(
             &state.http,
             &state.cfg.scheduler_base_urls,
@@ -230,6 +250,7 @@ pub async fn chat_completions(
             state.cfg.hedge_enabled,
             payload.gpu_count.map(|g| g as i32),
             &cache_keys,
+            sticky_lease.as_deref(),
         )
         .await
         {
@@ -282,6 +303,20 @@ pub async fn chat_completions(
                         .bind(ttl_secs)
                         .execute(&state.db)
                         .await;
+                        // Record sticky lease for this project/model for next turn (best-effort)
+                        let sticky_key = format!(
+                            "sticky:llm:{}:{}",
+                            principal.project_id,
+                            if is_auto_model { "auto" } else { payload.model.as_str() }
+                        );
+                        if let Ok(mut conn) = state.redis.get().await {
+                            let _ : Result<String, _> = redis::cmd("SETEX")
+                                .arg(&sticky_key)
+                                .arg(ttl_secs)
+                                .arg(&s.lease_id)
+                                .query_async(&mut *conn)
+                                .await;
+                        }
                     }
                 }
             }
@@ -422,6 +457,7 @@ pub async fn chat_completions(
                     .clone()
                     .unwrap_or_else(|| s.decision_id.clone())
             }),
+            request_id,
         )
         .await;
 
@@ -453,6 +489,7 @@ pub async fn chat_completions(
             .status(status)
             .header("content-type", "application/json")
             .header("GPY-Job-ID", job_id.to_string());
+        resp_builder = resp_builder.header("X-Request-ID", request_id.to_string());
         if let Some(ref provider_id) = provider_for_headers {
             resp_builder = resp_builder.header("GPY-Provider-ID", provider_id.as_str());
         }
@@ -1099,6 +1136,27 @@ pub async fn chat_completions(
         let _ = idx;
     }
 
+    // Best-effort: if downstream client disconnects mid-stream, proactively cancel
+    // any active leases to avoid wasted compute on providers.
+    {
+        let state_cancel = state.clone();
+        let leases_map = lease_ids_by_provider.clone();
+        let client_canceled_flag = client_canceled.clone();
+        tokio::spawn(async move {
+            // Busy-wait with small sleeps until cancel flag is set
+            loop {
+                let canceled = { *client_canceled_flag.lock().await };
+                if canceled {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            for (_pid, lid) in leases_map.iter() {
+                let _ = crate::dispatch::hedge::cancel_lease(&state_cancel, *lid, "client_abort").await;
+            }
+        });
+    }
+
     // Wait up to 30s for a winner; if none, mark EXPIRED and return 504
     let winner_res = tokio::time::timeout(Duration::from_secs(30), winner_notify.notified()).await;
     if winner_res.is_err() {
@@ -1113,6 +1171,7 @@ pub async fn chat_completions(
             .status(504)
             .header("content-type", "application/json")
             .header("GPY-Job-ID", job_id.to_string())
+            .header("X-Request-ID", request_id.to_string())
             .body(axum::body::Body::from("{\"error\":\"gateway_timeout\"}"))
             .map_err(|e| crate::errors::ApiError::Anyhow(e.into()))?;
         return Ok(resp);
@@ -1131,6 +1190,7 @@ pub async fn chat_completions(
         response_builder = response_builder.header("GPY-Model-ID", model_id.as_str());
     }
     let response = response_builder
+        .header("X-Request-ID", request_id.to_string())
         .body(body)
         .map_err(|e| crate::errors::ApiError::Anyhow(e.into()))?;
 
@@ -1157,6 +1217,7 @@ pub async fn chat_completions(
         let backup_model_hint = backup_model_hint.clone();
         let is_auto_model_cl = is_auto_model;
         let job_id_cl = job_id;
+        let request_id_cl = request_id;
 
         tokio::spawn(async move {
             // Wait until a winner produces output, with a soft fallback delay
@@ -1226,7 +1287,8 @@ pub async fn chat_completions(
             } else {
                 0.0
             };
-            info!(winner=%winner_side, hedge_used = %matches!(winner_side, "backup"), output_tokens, latency_ms, tokens_per_sec, "stream summary");
+            let request_id_cl = request_id_cl;
+            info!(request_id=%request_id_cl, job_id=%job_id_cl, winner=%winner_side, hedge_used = %matches!(winner_side, "backup"), output_tokens, latency_ms, tokens_per_sec, "stream summary");
             // winner metrics (derive provider from winner_side)
             crate::metrics::TOKENS_PER_SEC
                 .with_label_values(&[&winner_provider_id, &model, &region_label])
@@ -1273,7 +1335,7 @@ pub async fn chat_completions(
                     }
                     let extras = ReceiptExtras {
                         endpoint: "chat.completions",
-                        request_id: Uuid::new_v4(),
+                        request_id: request_id_cl,
                         input_bytes: canonical_req.len() as i32,
                         output_bytes: body_vec.len() as i32,
                         status_code: 200,
@@ -1294,9 +1356,9 @@ pub async fn chat_completions(
                     if let Err(e) =
                         insert_signed_receipt_billed(&db, &signed, &body, &extras, &bill).await
                     {
-                        error!(error=?e, "failed to insert receipt");
+                        error!(request_id=%request_id_cl, error=?e, "failed to insert receipt");
                     } else {
-                        info!(prompt_tokens, output_tokens, latency_ms, price_usd=?price_usd, wu=?wu, "receipt stored");
+                        info!(request_id=%request_id_cl, prompt_tokens, output_tokens, latency_ms, price_usd=?price_usd, wu=?wu, "receipt stored");
                         let _ = crate::webhooks::enqueue_receipt(&db, id).await;
                     }
                 }
@@ -1492,6 +1554,7 @@ async fn write_receipt_background(
     provider_id: Option<String>,
     quote_id: Option<Uuid>,
     hedge_group: Option<String>,
+    request_id: Uuid,
 ) {
     let db = state.db.clone();
     let cfg = state.cfg.clone();
@@ -1580,7 +1643,7 @@ async fn write_receipt_background(
                 }
                 let extras = ReceiptExtras {
                     endpoint,
-                    request_id: Uuid::new_v4(),
+                    request_id,
                     input_bytes: canonical_req.len() as i32,
                     output_bytes: body_vec.len() as i32,
                     status_code,
@@ -1601,9 +1664,9 @@ async fn write_receipt_background(
                 if let Err(e) =
                     insert_signed_receipt_billed(&db, &signed, &body, &extras, &bill).await
                 {
-                    error!(error=?e, "failed to insert receipt");
+                    error!(request_id=%request_id, error=?e, "failed to insert receipt");
                 } else {
-                    info!(prompt_tokens, output_tokens, latency_ms, price_usd=?price_usd, wu=?wu, "receipt stored");
+                    info!(request_id=%request_id, prompt_tokens, output_tokens, latency_ms, price_usd=?price_usd, wu=?wu, "receipt stored");
                     let _ = crate::webhooks::enqueue_receipt(&db, id).await;
                 }
             }

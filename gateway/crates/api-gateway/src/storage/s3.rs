@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use super::PresignedUrl;
 use crate::config::Config;
+use reqwest::Url;
 
 async fn client_from_cfg(cfg: &Config) -> anyhow::Result<Client> {
     let region = cfg
@@ -31,6 +32,22 @@ async fn client_from_cfg(cfg: &Config) -> anyhow::Result<Client> {
     Ok(Client::from_conf(s3_builder.build()))
 }
 
+fn rewrite_public(original: &str, public_base: Option<&str>) -> String {
+    let Some(pb) = public_base else { return original.to_string() };
+    let Ok(mut u) = Url::parse(original) else { return original.to_string() };
+    let Ok(pb_url) = Url::parse(pb) else { return original.to_string() };
+
+    let _ = u.set_scheme(pb_url.scheme());
+    if let Some(host) = pb_url.host_str() {
+        let _ = u.set_host(Some(host));
+    }
+    let _ = u.set_port(pb_url.port());
+    let _ = u.set_username("");
+    let _ = u.set_password(None);
+
+    u.to_string()
+}
+
 pub async fn presign_put(
     cfg: &Config,
     bucket: &str,
@@ -54,7 +71,8 @@ pub async fn presign_put(
             Duration::from_secs(ttl_secs),
         )?)
         .await?;
-    let url = presigned.uri().to_string();
+    let raw_url = presigned.uri().to_string();
+    let url = rewrite_public(&raw_url, cfg.s3_public_endpoint.as_deref());
     let mut headers = std::collections::HashMap::new();
     headers.insert("content-type".into(), content_type.to_string());
     if let Some(sha) = sha256_opt {
@@ -79,7 +97,8 @@ pub async fn presign_get(cfg: &Config, bucket: &str, key: &str) -> anyhow::Resul
             Duration::from_secs(ttl_secs),
         )?)
         .await?;
-    let url = presigned.uri().to_string();
+    let raw_url = presigned.uri().to_string();
+    let url = rewrite_public(&raw_url, cfg.s3_public_endpoint.as_deref());
     Ok(PresignedUrl {
         url,
         headers: Default::default(),

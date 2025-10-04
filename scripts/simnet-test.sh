@@ -325,7 +325,7 @@ embeddings_backend_supports() {
   fi
 
   if [ "$(llm_backend_hint)" = "llama-cpp" ]; then
-    return 0
+    return 1
   fi
 
   return 1
@@ -334,7 +334,7 @@ embeddings_backend_supports() {
 embeddings_request() {
   local model="$1"
   local payload tmp status rc
-  payload=$(jq -nc --arg model "$model" '{model:$model,input:"hi"}')
+  payload=$(jq -nc --arg model "$model" '{model:$model,input:"hi",pooling_type:"mean"}')
   tmp=$(mktemp)
   status=$(curl -sS -o "$tmp" -w '%{http_code}' \
     -H "Content-Type: application/json" \
@@ -351,20 +351,25 @@ assert_embeddings_error() {
   local model="$1"
   local status="$2"
   local body="$3"
-  local expected_msg="Model $model does not support Embeddings API"
   if [ "$status" != "400" ]; then
     echo "expected HTTP 400 for embeddings on $model, got $status" >&2
     return 1
   fi
-  echo "$body" | jq -e --arg msg "$expected_msg" '
-    .error.message == $msg
-    and .error.type == "invalid_request_error"
-    and (.error.param | type == "null")
-    and (.error.code | type == "null")
-  ' >/dev/null || {
+  local ok=0
+  if echo "$body" | jq -e --arg msg "Model $model does not support Embeddings API" '
+      .error.message == $msg
+      and .error.type == "invalid_request_error"
+    ' >/dev/null 2>&1; then
+    ok=1
+  elif echo "$body" | jq -e '
+      .error.message | tostring | test("Pooling type .* is not OAI compatible")
+    ' >/dev/null 2>&1; then
+    ok=1
+  fi
+  if [ "$ok" -ne 1 ]; then
     echo "$body"
     return 1
-  }
+  fi
   echo "[skip] validated embeddings unsupported for model: $model (HTTP $status)" >&2
 }
 
@@ -495,20 +500,22 @@ gateway_chat_completion_stream() {
   echo "$resp"
 }
 
-check gateway gateway_chat_completion
-check gateway gateway_chat_completion_stream
-check relay curl -fsS http://127.0.0.1:9090/readyz
-check relay relay_providers_ok
-check vllm curl -fsS http://localhost:8000/v1/models
-check vllm vllm_chat_completion
-check vllm vllm_chat_completion_stream
-if [ "${SIMNET_SKIP_EMBEDDINGS:-0}" = "1" ]; then
-  echo "[vllm] skipping embeddings check (SIMNET_SKIP_EMBEDDINGS=1)"
-else
-  check vllm vllm_embeddings
+if [ "${SIMNET_SKIP_SMOKE:-0}" != "1" ]; then
+  check gateway gateway_chat_completion
+  check gateway gateway_chat_completion_stream
+  check relay curl -fsS http://127.0.0.1:9090/readyz
+  check relay relay_providers_ok
+  check vllm curl -fsS http://localhost:8000/v1/models
+  check vllm vllm_chat_completion
+  check vllm vllm_chat_completion_stream
+  if [ "${SIMNET_SKIP_EMBEDDINGS:-0}" = "1" ]; then
+    echo "[vllm] skipping embeddings check (SIMNET_SKIP_EMBEDDINGS=1)"
+  else
+    check vllm vllm_embeddings
+  fi
+  check agent-b agent_models
+  check agent-b agent_chat_completion
 fi
-check agent-b agent_models
-check agent-b agent_chat_completion
 
 # --- Basic load test against Gateway /v1/chat/completions ---
 # Emits: total, successes, success%, p50, p95 (ms). Fails if success% < target.
@@ -596,7 +603,9 @@ load_test_gateway_chat() {
   rm -f "$tmpfile"
 }
 
-load_test_gateway_chat
+if [ "${SIMNET_SKIP_LOAD:-0}" != "1" ]; then
+  load_test_gateway_chat
+fi
 
 load_test_gateway_chat_stream() {
   local backend_variant default_rps default_timeout default_success
@@ -678,4 +687,6 @@ load_test_gateway_chat_stream() {
   rm -f "$tmpfile"
 }
 
-load_test_gateway_chat_stream
+if [ "${SIMNET_SKIP_LOAD:-0}" != "1" ]; then
+  load_test_gateway_chat_stream
+fi

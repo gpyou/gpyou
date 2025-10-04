@@ -16,6 +16,7 @@ DC_ARGS := --env-file $(SIMNET_ENV) -f docker-compose.simnet.yml -p $(PROJECT_NA
 
 .PHONY: simnet-up simnet-down simnet-logs simnet-ps simnet-reup \
         simnet-up-vllm simnet-up-gguf simnet-test simnet-test-down health \
+        smoke load studio-smoke \
         simnet-seed run-epoch simnet-epoch-test
 
 # Keep simnet-down output clean; suppress command echos
@@ -31,11 +32,14 @@ endif
 SIMNET_PROFILE := $(if $(filter 1,$(USE_GGUF)),gguf,$(if $(filter 1,$(USE_GGUF_CPU)),gguf-cpu,gpu))
 LLM_BASE_URL := $(if $(filter 1,$(USE_GGUF)),http://llama-cpp:8000/v1,$(if $(filter 1,$(USE_GGUF_CPU)),http://llama-cpp-cpu:8000/v1,http://vllm:8000/v1))
 
+# Optional extra profiles (e.g., SIMNET_STUDIO=1 to include comfyui)
+EXTRA_PROFILES := $(if $(filter 1,$(SIMNET_STUDIO)),--profile studio,)
+
 # Export so every recipe gets it (ps/logs/up/down). This prevents the "LLM_BASE_URL not set" warnings
 # when you run these targets through make.
 export LLM_BASE_URL
 
-DC_UP_ARGS := --env-file $(SIMNET_ENV) --profile $(SIMNET_PROFILE) -f docker-compose.simnet.yml -p $(PROJECT_NAME)
+DC_UP_ARGS := --env-file $(SIMNET_ENV) --profile $(SIMNET_PROFILE) $(EXTRA_PROFILES) -f docker-compose.simnet.yml -p $(PROJECT_NAME)
 
 simnet-up:
 	@if [ "$(SIMNET_PROFILE)" = "gguf" ] || [ "$(SIMNET_PROFILE)" = "gguf-cpu" ]; then \
@@ -149,6 +153,21 @@ simnet-test: simnet-up
 simnet-test-down:
 	$(MAKE) simnet-test
 	$(MAKE) simnet-down
+
+# Quick smoke test (skips load test)
+.PHONY: smoke
+smoke: simnet-up
+	SIMNET_SKIP_LOAD=1 ./scripts/simnet-test.sh
+
+# Load tests only (skip smoke checks)
+.PHONY: load
+load: simnet-up
+	SIMNET_SKIP_SMOKE=1 ./scripts/simnet-test.sh
+
+# Studio smoke only (simple image.generate)
+.PHONY: studio-smoke
+studio-smoke: simnet-up
+	./scripts/smoke/studio_smoke.sh
 
 # Convenience wrappers
 simnet-up-vllm:

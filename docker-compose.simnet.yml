@@ -4,6 +4,7 @@ volumes:
   pgdata:
   hfhome:
   miniodata:
+  comfy-models:
 
 networks:
   simnet:
@@ -123,10 +124,6 @@ services:
         condition: service_completed_successfully
       relay:
         condition: service_started
-      minio:
-        condition: service_healthy
-      minio-setup:
-        condition: service_completed_successfully
     networks: [simnet]
 
   website:
@@ -179,6 +176,7 @@ services:
       PROVIDER_URL: http://agent-a:8000
       REGION: us-central1
       MODELS: gpt-4o-mini
+      STUDIO_MODELS: sdxl-1.0,svd-xt-1.1,upscale-4x-ultrasharp
       GPU_NAME: DEV-GPU
       GPU_VRAM_GB: "24"
       PERF_NORM: "1.0"
@@ -188,8 +186,7 @@ services:
       GATEWAY_BASE: http://gateway:8787
       # Optional: direct ComfyUI sidecar URL for Studio (graph) execution
       COMFY_DIRECT_URL: http://comfyui:8188
-      # Use distinct first 8 chars for provider key prefixes
-      PROVIDER_KEY: provA-key-a
+      PROVIDER_KEY: pk_dev_ChangeMe
       VLLM_BASE_URL: ${LLM_BASE_URL}
       RUST_LOG: info
     depends_on:
@@ -211,6 +208,7 @@ services:
       PROVIDER_URL: http://agent-b:8000
       REGION: us-central1
       MODELS: gpt-4o-mini
+      STUDIO_MODELS: sdxl-1.0,svd-xt-1.1,upscale-4x-ultrasharp
       GPU_NAME: DEV-GPU
       GPU_VRAM_GB: "24"
       PERF_NORM: "1.0"
@@ -219,8 +217,7 @@ services:
       GATEWAY_BASE: http://gateway:8787
       # Optional: direct ComfyUI sidecar URL for Studio (graph) execution
       COMFY_DIRECT_URL: http://comfyui:8188
-      # Use distinct first 8 chars for provider key prefixes
-      PROVIDER_KEY: provB-key-b
+      PROVIDER_KEY: pk_dev_ChangeMe
       VLLM_BASE_URL: ${LLM_BASE_URL}
       RUST_LOG: info
     depends_on:
@@ -286,11 +283,14 @@ services:
 
   # ComfyUI sidecar for Studio jobs (image/video)
   comfyui:
+    profiles: [studio]
     image: ghcr.io/comfyanonymous/comfyui:latest
     restart: unless-stopped
     environment:
       # Customize as needed; by default it serves on 8188
       CLI_ARGS: "--listen 0.0.0.0 --port 8188"
+      HF_HOME: /root/.cache/huggingface
+      PYTORCH_CUDA_ALLOC_CONF: "expandable_segments:True"
     ports:
       - "8188:8188"
     healthcheck:
@@ -298,10 +298,21 @@ services:
       interval: 10s
       timeout: 5s
       retries: 60
+    volumes:
+      - hfhome:/root/.cache/huggingface
+      - comfy-models:/opt/ComfyUI/models
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
     networks: [simnet]
 
   # Local S3-compatible object store (MinIO) for Studio assets
   minio:
+    profiles: [studio]
     image: quay.io/minio/minio:latest
     restart: unless-stopped
     command: ["server", "/data", "--console-address", ":9001"]
@@ -322,6 +333,7 @@ services:
 
   # One-shot init to create input/output buckets
   minio-setup:
+    profiles: [studio]
     image: quay.io/minio/mc:latest
     depends_on:
       minio:
@@ -351,7 +363,6 @@ services:
     # -c 8192 sets context tokens; tune to your GPU VRAM
     # -np 2 allows limited parallel requests
     command: [
-      "--server",
       "--host", "0.0.0.0",
       "--port", "8000",
       "-m", "${LLAMA_MODEL_PATH}",
@@ -384,7 +395,6 @@ services:
     image: ghcr.io/ggerganov/llama.cpp:server
     restart: unless-stopped
     command: [
-      "--server",
       "--host", "0.0.0.0",
       "--port", "8000",
       "-m", "${LLAMA_MODEL_PATH}",

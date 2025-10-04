@@ -204,7 +204,8 @@ pub async fn embeddings(
     // Attach canonical EIP-712 + optional HMAC headers
     let mut resp_builder = Response::builder()
         .status(status)
-        .header("content-type", "application/json");
+        .header("content-type", "application/json")
+        .header("X-Request-ID", request_id.to_string());
 
     // Compute a synthetic receipt for header signing
     let ended_at_now = chrono::Utc::now();

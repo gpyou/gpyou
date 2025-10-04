@@ -1,8 +1,17 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import Breadcrumbs from "@/app/components/Breadcrumbs";
+import {
+  estimate as estimateStudio,
+  createJob as createStudioJob,
+  getJobStatus,
+  getDownloadUrl,
+  connectEvents as connectStudioEvents,
+  cancelJob as cancelStudioJob,
+  type StudioJobSpec,
+} from "@/lib/studio";
 
 type Workload = "image.generate" | "image.inpaint" | "image.upscale" | "video.generate";
 type ModelId = "sdxl-1.0" | "flux-1.1" | "svd-xt-1.1" | "upscale-4x-ultrasharp";
@@ -36,9 +45,16 @@ type Run = {
   status: "idle" | "queued" | "running" | "completed" | "errored" | "canceled";
   pct: number;
   previewUrl?: string;
-  outputUrl?: string;
   err?: string;
   credits?: number;
+};
+
+type StudioOutput = {
+  key?: string;
+  url?: string;
+  kind?: string;
+  name?: string;
+  bytes?: number | null;
 };
 
 const PRESETS: Preset[] = [
@@ -137,43 +153,149 @@ export default function StudioAppPage() {
   const estLatency = useMemo(() => latencyHintMs(spec), [spec]);
 
   const [run, setRun] = useState<Run>({ id: "", status: "idle", pct: 0 });
+  const esRef = useRef<ReturnType<typeof connectStudioEvents> | null>(null);
+  const [outputs, setOutputs] = useState<StudioOutput[]>([]);
+  const [outputsLoading, setOutputsLoading] = useState(false);
+  const [outputsError, setOutputsError] = useState<string | null>(null);
+  const [downloadingKey, setDownloadingKey] = useState<string | null>(null);
+
+  // Keep a live estimate from server for visibility. Fire-and-forget; ignore errors.
+  useEffect(() => {
+    const controller = new AbortController();
+    const toSpec = (): StudioJobSpec => ({
+      kind: spec.kind as StudioJobSpec["kind"],
+      model: spec.model,
+      width: spec.width ?? 1024,
+      height: spec.height ?? 1024,
+      steps: spec.steps ?? 0,
+    });
+    estimateStudio(toSpec()).catch(() => undefined);
+    return () => controller.abort();
+  }, [spec]);
+
+  useEffect(() => {
+    if (run.status === "completed" && run.id) {
+      loadOutputs(run.id);
+    }
+  }, [run.status, run.id, loadOutputs]);
+
+  const loadOutputs = useCallback(
+    async (jobId: string) => {
+      if (!jobId) return;
+      setOutputsLoading(true);
+      setOutputsError(null);
+      const res = await getJobStatus(jobId);
+      if (!res.ok) {
+        const msg = typeof res.error === "string" ? res.error : res.error?.message;
+        setOutputsError(msg || "Failed to load outputs.");
+        setOutputsLoading(false);
+        return;
+      }
+      const assets = extractOutputs(res.data?.meta);
+      setOutputs(assets);
+      setOutputsLoading(false);
+    },
+    []
+  );
+
+  const handleDownload = useCallback(
+    async (asset: StudioOutput) => {
+      if (!run.id) return;
+      const key = asset.key;
+      const directUrl = asset.url;
+      setOutputsError(null);
+      if (!key && directUrl) {
+        setDownloadingKey(directUrl);
+        window.open(directUrl, "_blank", "noopener,noreferrer");
+        setDownloadingKey(null);
+        return;
+      }
+      if (!key) {
+        setOutputsError("Download URL unavailable for this asset.");
+        return;
+      }
+      try {
+        setDownloadingKey(key);
+        const res = await getDownloadUrl(run.id, key);
+        if (!res.ok || !res.data?.url) {
+          const msg = typeof res.error === "string" ? res.error : res.error?.message;
+          throw new Error(msg || "Failed to generate download link.");
+        }
+        window.open(res.data.url, "_blank", "noopener,noreferrer");
+      } catch (err: any) {
+        setOutputsError(err?.message || "Failed to download asset.");
+      } finally {
+        setDownloadingKey(null);
+      }
+    },
+    [run.id]
+  );
 
   function update<K extends keyof JobSpec>(k: K, v: JobSpec[K]) {
     setSpec((s) => ({ ...s, [k]: v }));
   }
 
   async function generate() {
-    // Guard: sufficient credits
+    // Guard: sufficient credits (client-side hint; server enforces as well)
     if (estCredits > creditBalance) {
       alert("Not enough credits. Please top up in Billing.");
       return;
     }
 
-    // TODO: POST /v1/studio/jobs  (server validates + enqueues)
-    setRun({ id: "run_" + Math.random().toString(36).slice(2, 8), status: "queued", pct: 0 });
+    // Build StudioJobSpec (align to API types)
+    const jobSpec: StudioJobSpec = {
+      kind: spec.kind as StudioJobSpec["kind"],
+      model: spec.model,
+      width: spec.width ?? 1024,
+      height: spec.height ?? 1024,
+      steps: spec.steps ?? 30,
+    };
 
-    // TODO: Stream progress via SSE/WebSocket:
-    // GET /v1/studio/jobs/:id/stream  → { pct, preview_url? }
-    let pct = 0;
-    const timer = setInterval(() => {
-      pct = Math.min(100, pct + Math.random() * 18);
-      setRun((r) => ({ ...r, status: pct >= 100 ? "completed" : "running", pct, previewUrl: "/placeholder.png" }));
-      if (pct >= 100) {
-        clearInterval(timer);
-        // TODO: result: GET /v1/studio/jobs/:id/result → signed URLs + receipt
-        const blocked = false; // set true to simulate moderation block
-        if (blocked) {
-          setRun((r) => ({ ...r, status: "errored", err: "blocked_by_moderation", credits: 0 }));
-        } else {
-          setRun((r) => ({ ...r, outputUrl: "/placeholder.png", credits: estCredits }));
+    // Create job via website API proxy → Gateway
+    const created = await createStudioJob(jobSpec);
+    if (!created.ok || !created.data) {
+      alert(created.error?.message || "Failed to create job");
+      return;
+    }
+    const jobId = created.data.job_id;
+    setRun({ id: jobId, status: "queued", pct: 0 });
+    setOutputs([]);
+    setOutputsError(null);
+
+    // Subscribe to SSE progress and status
+    esRef.current?.close();
+    esRef.current = connectStudioEvents(jobId, {
+      onStatus: (ev) => {
+        const st = (ev.status || "").toLowerCase();
+        // Map server status to UI run states
+        if (st === "running" || st === "assigned") {
+          setRun((r) => ({ ...r, status: "running" }));
+        } else if (st === "completed") {
+          setRun((r) => ({ ...r, status: "completed" }));
+          // Close stream on terminal state
+          esRef.current?.close();
+          esRef.current = null;
+          // Apply optimistic local debit of estimated credits (server handles true billing)
           setCreditBalance((c) => Math.max(0, c - estCredits));
+        } else if (st === "failed" || st === "canceled") {
+          setRun((r) => ({ ...r, status: st as Run["status"] }));
+          esRef.current?.close();
+          esRef.current = null;
+        } else if (st === "pending" || st === "queued") {
+          setRun((r) => ({ ...r, status: "queued" }));
         }
-      }
-    }, 350);
+      },
+      onProgress: (ev) => {
+        setRun((r) => ({ ...r, pct: typeof ev.pct === "number" ? Math.max(0, Math.min(100, ev.pct)) : r.pct, previewUrl: ev.preview ?? r.previewUrl }));
+      },
+    });
   }
 
-  function cancel() {
-    // TODO: POST /v1/studio/jobs/:id/cancel
+  async function cancel() {
+    if (!run.id) return;
+    await cancelStudioJob(run.id);
+    esRef.current?.close();
+    esRef.current = null;
     setRun((r) => ({ ...r, status: "canceled" }));
   }
 
@@ -327,9 +449,63 @@ export default function StudioAppPage() {
               <div className="mt-3 flex flex-wrap gap-2 text-sm">
                 <button onClick={saveToVault} className="rounded-lg border border-neutral-700 bg-neutral-100/5 px-3 py-2 hover:border-neutral-500 hover:bg-neutral-100/10">Save to Vault</button>
                 <button onClick={publishToGallery} className="rounded-lg border border-neutral-700 bg-neutral-100/5 px-3 py-2 hover:border-neutral-500 hover:bg-neutral-100/10">Publish</button>
-                {run.outputUrl && <a href={run.outputUrl} download className="rounded-lg border border-neutral-700 bg-neutral-100/5 px-3 py-2 hover:border-neutral-500 hover:bg-neutral-100/10">Download</a>}
+                {run.id && run.status === "completed" && (
+                  <button
+                    onClick={() => loadOutputs(run.id)}
+                    className="rounded-lg border border-neutral-700 bg-neutral-100/5 px-3 py-2 hover:border-neutral-500 hover:bg-neutral-100/10 disabled:opacity-60"
+                    disabled={outputsLoading}
+                  >
+                    {outputsLoading ? "Refreshing…" : "Refresh outputs"}
+                  </button>
+                )}
               </div>
-              <p className="mt-2 text-xs text-neutral-500">
+              <div className="mt-4 text-xs">
+                <div className="font-semibold uppercase tracking-wide text-neutral-500">Outputs</div>
+                {outputsLoading && <div className="mt-2 text-neutral-400">Loading outputs…</div>}
+                {!outputsLoading && outputsError && (
+                  <div className="mt-2 rounded-md border border-rose-900 bg-rose-900/20 px-3 py-2 text-rose-200">
+                    <div>{outputsError}</div>
+                    {run.id && (
+                      <button
+                        onClick={() => loadOutputs(run.id)}
+                        className="mt-2 rounded border border-rose-200/50 px-2 py-1 text-rose-100 hover:bg-rose-900/30"
+                      >
+                        Try again
+                      </button>
+                    )}
+                  </div>
+                )}
+                {!outputsLoading && !outputsError && (
+                  <div className="mt-2 space-y-2">
+                    {outputs.length === 0 ? (
+                      <div className="text-neutral-500">
+                        {run.status === "completed"
+                          ? "Outputs are processing. Refresh shortly to retrieve download links."
+                          : "Outputs will appear once the job completes."}
+                      </div>
+                    ) : (
+                      outputs.map((asset, idx) => (
+                        <div key={`${asset.key || asset.url || idx}`} className="flex items-center justify-between gap-3 rounded-lg border border-neutral-800 bg-neutral-950 px-3 py-2">
+                          <div className="min-w-0">
+                            <div className="truncate text-neutral-200">{asset.name || asset.key || asset.url || `Asset ${idx + 1}`}</div>
+                            <div className="text-[11px] text-neutral-500">
+                              {[asset.kind, formatBytes(asset.bytes)].filter(Boolean).join(" • ")}
+                            </div>
+                          </div>
+                          <button
+                            onClick={() => handleDownload(asset)}
+                            className="shrink-0 rounded border border-neutral-700 bg-neutral-100/5 px-2 py-1 text-xs hover:border-neutral-500 hover:bg-neutral-100/10 disabled:opacity-60"
+                            disabled={!!downloadingKey && (asset.key || asset.url) === downloadingKey}
+                          >
+                            {downloadingKey && (asset.key || asset.url) === downloadingKey ? "Downloading…" : "Download"}
+                          </button>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                )}
+              </div>
+              <p className="mt-3 text-xs text-neutral-500">
                 Public Gallery uses invisible watermarking; Vault stays private unless you publish. Outputs not saved expire after retention.
               </p>
             </aside>
@@ -338,6 +514,66 @@ export default function StudioAppPage() {
       </section>
     </main>
   );
+}
+
+function extractOutputs(meta: any): StudioOutput[] {
+  if (!meta || typeof meta !== "object") return [];
+  const candidates: any[] = (() => {
+    const lists = [
+      meta.assets,
+      meta.assets?.items,
+      meta.outputs,
+      meta.output,
+      meta.files,
+      meta.objects,
+      meta.result,
+      meta.downloads,
+    ];
+    for (const entry of lists) {
+      if (Array.isArray(entry) && entry.length > 0) return entry;
+    }
+    if (meta.asset_keys && typeof meta.asset_keys === "object") {
+      return Object.values(meta.asset_keys);
+    }
+    return [];
+  })();
+
+  return candidates
+    .map((item, index) => {
+      if (typeof item === "string") {
+        return {
+          key: item,
+          name: item.split("/").pop() || `asset-${index + 1}`,
+        } satisfies StudioOutput;
+      }
+      if (!item || typeof item !== "object") return null;
+      const key = ["object_key", "key", "file", "file_key", "path"].map((k) => (typeof item[k] === "string" ? item[k] : undefined)).find(Boolean);
+      const url = typeof item.url === "string" ? item.url : undefined;
+      if (!key && !url) return null;
+      const bytesValue = ["bytes", "size", "length"].map((k) => (typeof item[k] === "number" ? item[k] : undefined)).find((v) => v !== undefined);
+      const kind = ["kind", "type", "media"].map((k) => (typeof item[k] === "string" ? item[k] : undefined)).find(Boolean);
+      const name = ["name", "label", "filename", "title"].map((k) => (typeof item[k] === "string" ? item[k] : undefined)).find(Boolean) || (key ? key.split("/").pop() : undefined);
+      return {
+        key: key ?? undefined,
+        url,
+        kind,
+        name,
+        bytes: bytesValue ?? null,
+      } satisfies StudioOutput;
+    })
+    .filter((v): v is StudioOutput => Boolean(v));
+}
+
+function formatBytes(bytes?: number | null): string | undefined {
+  if (bytes === undefined || bytes === null || !Number.isFinite(bytes)) return undefined;
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  let size = Math.max(bytes, 0);
+  let unit = 0;
+  while (size >= 1024 && unit < units.length - 1) {
+    size /= 1024;
+    unit += 1;
+  }
+  return `${size < 10 && unit > 0 ? size.toFixed(1) : Math.round(size)} ${units[unit]}`;
 }
 
 function Input({ label, value, onChange, step = 1 }: { label: string; value: number; onChange: (v: number) => void; step?: number }) {

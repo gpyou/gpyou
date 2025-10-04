@@ -28,9 +28,29 @@ Run local stack
 - Relay: http://127.0.0.1:9090
 - Gateway: http://127.0.0.1:8787
 
+MinIO presigned URLs (browser access)
+
+When running MinIO inside compose, Gateway talks to it via the internal hostname `minio:9000`. Presigned URLs returned to browsers will also use that host by default. To make links clickable from your host browser, set:
+
+```
+S3_PUBLIC_ENDPOINT=http://localhost:9000
+```
+
+in `.env.simnet` and re-up the stack. Gateway continues to use the internal endpoint for its S3 SDK calls while rewriting the presigned URL origins to `localhost:9000` for clients.
+
 Website in simnet compose
 
 The `make simnet-up` stack includes a `website` service that runs `npm run dev` with Turbopack. It mounts your local `website/` directory into the container for hot-reload. The app targets the local Gateway and Relay (http://localhost:8787 and http://localhost:9090) and requires Gateway CORS to allow `WEB_ORIGIN=http://localhost:3000` (already set in simnet compose).
+
+Studio sidecar (optional profile)
+
+To include the ComfyUI sidecar, enable the `studio` profile when bringing up simnet:
+
+```
+SIMNET_STUDIO=1 make simnet-up
+```
+
+Agents will run Studio jobs regardless (falling back to local synthetic generation if ComfyUI is not available). With the sidecar enabled, set `COMFY_DIRECT_URL=http://comfyui:8188` in your environment to route graph executions through ComfyUI.
 
 Dev login
 

@@ -3,10 +3,12 @@ use crate::routes::AppState;
 use axum::{extract::State, response::IntoResponse};
 use chrono::Utc;
 use serde_json::json;
+use uuid::Uuid;
 
 pub async fn models(
     State(state): State<AppState>,
 ) -> Result<impl IntoResponse, crate::errors::ApiError> {
+    let request_id = Uuid::now_v7();
     let url = format!("{}/models", state.cfg.vllm_base_url.trim_end_matches('/'));
     let res = state
         .http
@@ -57,6 +59,7 @@ pub async fn models(
     let resp = axum::response::Response::builder()
         .status(status)
         .header("content-type", "application/json")
+        .header("X-Request-ID", request_id.to_string())
         .body(axum::body::Body::from(body_vec))
         .map_err(|e| crate::errors::ApiError::Anyhow(e.into()))?;
     Ok(resp)

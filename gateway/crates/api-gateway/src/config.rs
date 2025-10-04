@@ -75,6 +75,8 @@ pub struct Config {
     pub s3_region: Option<String>,
     pub s3_bucket_inputs: Option<String>,
     pub s3_bucket_outputs: Option<String>,
+    // Optional public endpoint to rewrite presigned URLs for browser access
+    pub s3_public_endpoint: Option<String>,
     #[serde(default = "default_s3_sign_ttl_seconds")]
     pub s3_sign_ttl_seconds: Option<u32>,
     #[serde(default = "default_studio_input_ttl_days")]
@@ -162,6 +164,7 @@ impl Default for Config {
             s3_region: None,
             s3_bucket_inputs: None,
             s3_bucket_outputs: None,
+            s3_public_endpoint: None,
             s3_sign_ttl_seconds: default_s3_sign_ttl_seconds(),
             studio_input_ttl_days: default_studio_input_ttl_days(),
             studio_output_ttl_days: default_studio_output_ttl_days(),
