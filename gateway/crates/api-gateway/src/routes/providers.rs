@@ -7,7 +7,8 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 use sqlx::Row;
-use std::path::{Path as FsPath, PathBuf};
+use std::io;
+use std::path::{Component, Path as FsPath, PathBuf};
 use tokio::process::Command as TokioCommand;
 use tracing::{error, info};
 use uuid::Uuid;
@@ -29,7 +30,9 @@ fn clamp_i64_to_i32(v: i64) -> i32 {
 
 #[cfg(test)]
 mod tests {
-    use super::clamp_i64_to_i32;
+    use super::{clamp_i64_to_i32, resolve_model_install_target};
+    use crate::errors::ApiError;
+    use tempfile::tempdir;
 
     #[test]
     fn clamp_handles_lower_boundaries() {
@@ -42,6 +45,46 @@ mod tests {
     fn clamp_caps_at_i32_max() {
         let above_max = i64::from(i32::MAX) + 500;
         assert_eq!(clamp_i64_to_i32(above_max), i32::MAX);
+    }
+
+    #[test]
+    fn resolve_rejects_parent_components() {
+        let tmp = tempdir().unwrap();
+        let base = tmp.path().join("llm");
+        std::fs::create_dir_all(&base).unwrap();
+
+        let err = resolve_model_install_target(base.to_str().unwrap(), "../escape").unwrap_err();
+        assert!(matches!(err, ApiError::BadRequest(_)));
+    }
+
+    #[test]
+    fn resolve_accepts_relative_paths() {
+        let tmp = tempdir().unwrap();
+        let base = tmp.path().join("llm");
+        std::fs::create_dir_all(&base).unwrap();
+
+        let target = resolve_model_install_target(base.to_str().unwrap(), "models/foo").unwrap();
+        let expected_base = std::fs::canonicalize(&base).unwrap();
+        assert_eq!(target, expected_base.join("models/foo"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resolve_rejects_symlink_escape() {
+        use std::os::unix::fs::symlink;
+
+        let tmp = tempdir().unwrap();
+        let base = tmp.path().join("llm");
+        std::fs::create_dir_all(&base).unwrap();
+
+        let outside = tmp.path().join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+
+        let link = base.join("link");
+        symlink(&outside, &link).unwrap();
+
+        let err = resolve_model_install_target(base.to_str().unwrap(), "link/new").unwrap_err();
+        assert!(matches!(err, ApiError::BadRequest(_)));
     }
 }
 
@@ -402,26 +445,12 @@ pub async fn models_install(
         ApiError::BadRequest("LOCAL_LLM_DIR not set; configure provider settings".into())
     })?;
 
-    // Validate target_dir is under base_dir (canonicalized)
-    let target = FsPath::new(&req.target_dir);
-    if !target.is_absolute() {
-        return Err(ApiError::BadRequest("target_dir must be absolute".into()));
-    }
-    let canon_base =
-        std::fs::canonicalize(&base_dir).unwrap_or_else(|_| FsPath::new(&base_dir).to_path_buf());
-    // Ensure parent exists (create if needed)
-    if let Some(parent) = target.parent() {
-        tokio::fs::create_dir_all(parent)
-            .await
-            .map_err(|e| ApiError::Anyhow(e.into()))?;
-    }
-    let canon_target =
-        std::fs::canonicalize(&req.target_dir).unwrap_or_else(|_| target.to_path_buf());
-    if !canon_target.starts_with(&canon_base) {
-        return Err(ApiError::BadRequest(
-            "target_dir must be under LOCAL_LLM_DIR".into(),
-        ));
-    }
+    let canon_target = resolve_model_install_target(&base_dir, &req.target_dir)?;
+
+    // Ensure parent exists (after validation)
+    tokio::fs::create_dir_all(&canon_target)
+        .await
+        .map_err(|e| ApiError::Anyhow(e.into()))?;
 
     // Disk check: require at least 1 GiB free
     let (_mount, _total, free) = disk_for_path(&canon_target.to_string_lossy())
@@ -487,6 +516,106 @@ pub async fn models_install(
         target_dir: canon_target.to_string_lossy().to_string(),
         bytes,
     }))
+}
+
+fn resolve_model_install_target(base_dir: &str, target_dir: &str) -> Result<PathBuf, ApiError> {
+    let canon_base = std::fs::canonicalize(base_dir)
+        .map_err(|e| ApiError::BadRequest(format!("LOCAL_LLM_DIR not accessible: {e}")))?;
+
+    let requested = FsPath::new(target_dir);
+    if requested
+        .components()
+        .any(|c| matches!(c, Component::ParentDir))
+    {
+        return Err(ApiError::BadRequest(
+            "target_dir must not contain parent directory components".into(),
+        ));
+    }
+
+    let rel_path = if requested.is_absolute() {
+        if let Ok(stripped) = requested.strip_prefix(&canon_base) {
+            stripped.to_path_buf()
+        } else {
+            let base_path = FsPath::new(base_dir);
+            requested
+                .strip_prefix(base_path)
+                .map_err(|_| ApiError::BadRequest("target_dir must be under LOCAL_LLM_DIR".into()))?
+                .to_path_buf()
+        }
+    } else {
+        requested.to_path_buf()
+    };
+
+    let mut cleaned = PathBuf::new();
+    for comp in rel_path.components() {
+        match comp {
+            Component::CurDir => {}
+            Component::Normal(part) => cleaned.push(part),
+            Component::ParentDir => {
+                return Err(ApiError::BadRequest(
+                    "target_dir must not contain parent directory components".into(),
+                ));
+            }
+            Component::RootDir | Component::Prefix(_) => {
+                return Err(ApiError::BadRequest(
+                    "target_dir must be relative to LOCAL_LLM_DIR".into(),
+                ));
+            }
+        }
+    }
+
+    let dest = canon_base.join(&cleaned);
+    let canon_target = canonicalize_within_base(&canon_base, &dest)?;
+
+    if !canon_target.starts_with(&canon_base) {
+        return Err(ApiError::BadRequest(
+            "target_dir must be under LOCAL_LLM_DIR".into(),
+        ));
+    }
+
+    Ok(canon_target)
+}
+
+fn canonicalize_within_base(base: &FsPath, dest: &FsPath) -> Result<PathBuf, ApiError> {
+    match std::fs::canonicalize(dest) {
+        Ok(path) => Ok(path),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            let mut missing = Vec::new();
+            let mut current = dest;
+
+            while !current.exists() {
+                let parent = current.parent().ok_or_else(|| {
+                    ApiError::BadRequest("target_dir must be under LOCAL_LLM_DIR".into())
+                })?;
+                let name = current.file_name().ok_or_else(|| {
+                    ApiError::BadRequest("target_dir must be under LOCAL_LLM_DIR".into())
+                })?;
+                missing.push(name.to_os_string());
+                current = parent;
+            }
+
+            let canon_existing =
+                std::fs::canonicalize(current).map_err(|e| ApiError::Anyhow(e.into()))?;
+            if !canon_existing.starts_with(base) {
+                return Err(ApiError::BadRequest(
+                    "target_dir must be under LOCAL_LLM_DIR".into(),
+                ));
+            }
+
+            let mut rebuilt = canon_existing;
+            for component in missing.into_iter().rev() {
+                rebuilt.push(component);
+            }
+            if !rebuilt.starts_with(base) {
+                return Err(ApiError::BadRequest(
+                    "target_dir must be under LOCAL_LLM_DIR".into(),
+                ));
+            }
+
+            Ok(rebuilt)
+        }
+        Err(err) => Err(ApiError::Anyhow(err.into())),
+    }
 }
 
 async fn dir_size(path: &FsPath) -> Option<u64> {
