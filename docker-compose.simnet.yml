@@ -129,6 +129,26 @@ services:
         condition: service_completed_successfully
     networks: [simnet]
 
+  website:
+    image: node:20-alpine
+    working_dir: /app
+    command: ["sh", "-lc", "npm ci && npm run dev"]
+    environment:
+      NEXT_TELEMETRY_DISABLED: "1"
+      NEXT_PUBLIC_GATEWAY_BASE: http://localhost:8787
+      NEXT_PUBLIC_RELAY_BASE: http://localhost:9090
+      NEXT_PUBLIC_ENABLE_DEV_ADMIN: "1"
+      NEXT_PUBLIC_DEV_API_KEY: sk_dev_ChangeMe
+      WEB_ORIGIN: http://localhost:3000
+    volumes:
+      - ./website:/app:rw
+    ports:
+      - "3000:3000"
+    depends_on:
+      gateway:
+        condition: service_healthy
+    networks: [simnet]
+
   weekly-runner:
     image: gpyou/gateway:simnet
     restart: unless-stopped

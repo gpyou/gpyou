@@ -28,6 +28,10 @@ Run local stack
 - Relay: http://127.0.0.1:9090
 - Gateway: http://127.0.0.1:8787
 
+Website in simnet compose
+
+The `make simnet-up` stack includes a `website` service that runs `npm run dev` with Turbopack. It mounts your local `website/` directory into the container for hot-reload. The app targets the local Gateway and Relay (http://localhost:8787 and http://localhost:9090) and requires Gateway CORS to allow `WEB_ORIGIN=http://localhost:3000` (already set in simnet compose).
+
 Dev login
 
 Visit http://localhost:3000/auth/dev-login and enter the master key. The page POSTs to `/api/auth/dev-login` with `Authorization: Bearer <key>` and redirects to `/dashboard` on success.
