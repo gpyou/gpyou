@@ -41,6 +41,7 @@ fn load_env_file(path: &std::path::Path) -> anyhow::Result<()> {
 async fn main() -> anyhow::Result<()> {
     let _ = tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+        .json()
         .try_init();
 
     let args = Args::parse();

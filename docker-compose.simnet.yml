@@ -3,6 +3,7 @@ name: gpyou-simnet
 volumes:
   pgdata:
   hfhome:
+  miniodata:
 
 networks:
   simnet:
@@ -99,6 +100,13 @@ services:
       DEV_OVERRIDE_API_KEY: sk_dev_ChangeMe
       DEV_OVERRIDE_PROVIDER_KEY: pk_dev_ChangeMe
       HMAC_ACTIVE_KID: dev-2025-08-27
+      # Studio: S3/MinIO configuration (override via .env.simnet)
+      S3_ENDPOINT: ${S3_ENDPOINT:-http://minio:9000}
+      S3_ACCESS_KEY: ${S3_ACCESS_KEY:-admin}
+      S3_SECRET_KEY: ${S3_SECRET_KEY:-adminsecret}
+      S3_REGION: ${S3_REGION:-us-east-1}
+      S3_BUCKET_INPUTS: ${S3_BUCKET_INPUTS:-gpy-simnet-inputs}
+      S3_BUCKET_OUTPUTS: ${S3_BUCKET_OUTPUTS:-gpy-simnet-outputs}
     ports:
       - "8787:8787"
     healthcheck:
@@ -115,6 +123,10 @@ services:
         condition: service_completed_successfully
       relay:
         condition: service_started
+      minio:
+        condition: service_healthy
+      minio-setup:
+        condition: service_completed_successfully
     networks: [simnet]
 
   weekly-runner:
@@ -154,6 +166,8 @@ services:
       HEARTBEAT_MS: "5000"
       # Gateway provider heartbeat + vLLM proxy
       GATEWAY_BASE: http://gateway:8787
+      # Optional: direct ComfyUI sidecar URL for Studio (graph) execution
+      COMFY_DIRECT_URL: http://comfyui:8188
       # Use distinct first 8 chars for provider key prefixes
       PROVIDER_KEY: provA-key-a
       VLLM_BASE_URL: ${LLM_BASE_URL}
@@ -183,6 +197,8 @@ services:
       MAX_CONCURRENCY: "2"
       HEARTBEAT_MS: "5000"
       GATEWAY_BASE: http://gateway:8787
+      # Optional: direct ComfyUI sidecar URL for Studio (graph) execution
+      COMFY_DIRECT_URL: http://comfyui:8188
       # Use distinct first 8 chars for provider key prefixes
       PROVIDER_KEY: provB-key-b
       VLLM_BASE_URL: ${LLM_BASE_URL}
@@ -246,6 +262,61 @@ services:
             - driver: nvidia
               count: 1
               capabilities: [gpu]
+    networks: [simnet]
+
+  # ComfyUI sidecar for Studio jobs (image/video)
+  comfyui:
+    image: ghcr.io/comfyanonymous/comfyui:latest
+    restart: unless-stopped
+    environment:
+      # Customize as needed; by default it serves on 8188
+      CLI_ARGS: "--listen 0.0.0.0 --port 8188"
+    ports:
+      - "8188:8188"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8188/ || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 60
+    networks: [simnet]
+
+  # Local S3-compatible object store (MinIO) for Studio assets
+  minio:
+    image: quay.io/minio/minio:latest
+    restart: unless-stopped
+    command: ["server", "/data", "--console-address", ":9001"]
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-admin}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-adminsecret}
+    volumes:
+      - miniodata:/data
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:9000/minio/health/live || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 60
+    networks: [simnet]
+
+  # One-shot init to create input/output buckets
+  minio-setup:
+    image: quay.io/minio/mc:latest
+    depends_on:
+      minio:
+        condition: service_healthy
+    environment:
+      MC_HOST_minio: http://${MINIO_ROOT_USER:-admin}:${MINIO_ROOT_PASSWORD:-adminsecret}@minio:9000
+      S3_BUCKET_INPUTS: ${S3_BUCKET_INPUTS:-gpy-simnet-inputs}
+      S3_BUCKET_OUTPUTS: ${S3_BUCKET_OUTPUTS:-gpy-simnet-outputs}
+    entrypoint: ["/bin/sh", "-lc"]
+    command: >-
+      'set -e; \
+       mc mb --ignore-existing minio/$S3_BUCKET_INPUTS; \
+       mc mb --ignore-existing minio/$S3_BUCKET_OUTPUTS; \
+       echo "Buckets ready: $S3_BUCKET_INPUTS, $S3_BUCKET_OUTPUTS"; \
+       sleep 1'
     networks: [simnet]
 
   # GGUF path (profile: gguf) — optional llama.cpp OpenAI-compatible server

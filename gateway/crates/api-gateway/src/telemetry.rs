@@ -6,7 +6,13 @@ pub fn init(service_name: &str) {
 
     let subscriber = Registry::default()
         .with(EnvFilter::new(env))
-        .with(tracing_subscriber::fmt::layer().with_target(false));
+        .with(
+            tracing_subscriber::fmt::layer()
+                .json()
+                .with_target(false)
+                .with_current_span(true)
+                .with_span_list(true),
+        );
 
     let _ = tracing::subscriber::set_global_default(subscriber);
     tracing::info!(%service_name, "telemetry initialized");
