@@ -56,6 +56,8 @@ Dev login
 
 Visit http://localhost:3000/auth/dev-login and enter the master key. The page POSTs to `/api/auth/dev-login` with `Authorization: Bearer <key>` and redirects to `/dashboard` on success.
 
+To surface magic-link tokens in the JSON response for troubleshooting, set `ENV=development` (any non-`production` value works) and `DEV_MAGIC_LINK_EXPOSE_TOKEN=true` before starting the Gateway. Leave the flag unset in shared environments so responses never leak tokens.
+
 Testing steps
 
 1) Start services (Gateway + Relay) and the website dev server.

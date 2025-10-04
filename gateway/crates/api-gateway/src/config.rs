@@ -12,6 +12,8 @@ pub struct Config {
     pub hmac_active_kid: String,
     pub comfy_direct_url: Option<String>,
     pub dev_override_provider_key: Option<String>,
+    #[serde(default = "default_dev_magic_link_expose_token")]
+    pub dev_magic_link_expose_token: bool,
     // Whether to mark session cookies as Secure (HTTPS only)
     #[serde(default = "default_cookie_secure")]
     pub cookie_secure: bool,
@@ -132,6 +134,7 @@ impl Default for Config {
             hmac_active_kid: "kid1".into(),
             comfy_direct_url: None,
             dev_override_provider_key: None,
+            dev_magic_link_expose_token: default_dev_magic_link_expose_token(),
             cookie_secure: false,
             scheduler_base_urls: Vec::new(),
             region: None,
@@ -286,6 +289,10 @@ fn default_cookie_secure() -> bool {
     true
 }
 fn default_pricing_dynamic() -> bool {
+    false
+}
+
+fn default_dev_magic_link_expose_token() -> bool {
     false
 }
 fn default_price_min_multiplier() -> f64 {
