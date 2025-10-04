@@ -19,6 +19,7 @@ use super::AppState;
 use crate::{
     auth::{session::hash_session_token, SessionAuth},
     billing,
+    config::Config,
     errors::ApiError,
     receipts::load_hmac_key,
 };
@@ -43,6 +44,17 @@ pub struct UserResponse {
 }
 
 const SESSION_TTL_SECS: i64 = 60 * 60 * 24 * 7; // 7 days
+
+fn should_expose_magic_link_token(cfg: &Config) -> bool {
+    if !cfg.dev_magic_link_expose_token {
+        return false;
+    }
+
+    match std::env::var("ENV") {
+        Ok(value) => !value.eq_ignore_ascii_case("production"),
+        Err(_) => false,
+    }
+}
 
 async fn create_session(
     state: &AppState,
@@ -189,16 +201,71 @@ pub async fn magic_link_send(
     let token_hash = hex::encode(Sha256::digest(sig.as_bytes()));
     tracing::info!(%email, token_sha256=%token_hash, "magic link token generated");
 
-    let body = if cfg!(debug_assertions)
-        || std::env::var("ENV")
-            .map(|v| v != "production")
-            .unwrap_or(true)
-    {
+    let body = if should_expose_magic_link_token(&state.cfg) {
         serde_json::json!({"status": "sent", "token": token})
     } else {
         serde_json::json!({"status": "sent"})
     };
     Ok(Json(body))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::should_expose_magic_link_token;
+    use crate::config::Config;
+    use once_cell::sync::Lazy;
+    use std::sync::Mutex;
+
+    static ENV_GUARD: Lazy<Mutex<()>> = Lazy::new(|| Mutex::new(()));
+
+    fn with_env(env: Option<&str>, f: impl FnOnce()) {
+        let _guard = ENV_GUARD.lock().expect("env guard lock");
+        let prev = std::env::var("ENV").ok();
+
+        match env {
+            Some(value) => std::env::set_var("ENV", value),
+            None => std::env::remove_var("ENV"),
+        }
+
+        f();
+
+        match prev {
+            Some(value) => std::env::set_var("ENV", value),
+            None => std::env::remove_var("ENV"),
+        }
+    }
+
+    #[test]
+    fn magic_link_token_hidden_when_env_unset() {
+        with_env(None, || {
+            let cfg = Config::default();
+            assert!(!should_expose_magic_link_token(&cfg));
+
+            let mut cfg = Config::default();
+            cfg.dev_magic_link_expose_token = true;
+            assert!(!should_expose_magic_link_token(&cfg));
+        });
+    }
+
+    #[test]
+    fn magic_link_token_hidden_in_production_env_any_case() {
+        for value in ["production", "Production", "PRODUCTION"] {
+            with_env(Some(value), || {
+                let mut cfg = Config::default();
+                cfg.dev_magic_link_expose_token = true;
+                assert!(!should_expose_magic_link_token(&cfg));
+            });
+        }
+    }
+
+    #[test]
+    fn magic_link_token_visible_when_dev_flag_enabled() {
+        with_env(Some("development"), || {
+            let mut cfg = Config::default();
+            cfg.dev_magic_link_expose_token = true;
+            assert!(should_expose_magic_link_token(&cfg));
+        });
+    }
 }
 
 #[derive(Deserialize)]

@@ -1,6 +1,7 @@
 Deployment
 
 - Environment: Set `ENV=production` for production deployments. This disables any development-only overrides even if accidentally configured.
+- Magic link debugging: Leave `DEV_MAGIC_LINK_EXPOSE_TOKEN` unset in production. Even if set, the Gateway suppresses tokens whenever `ENV` resolves to `production` (case-insensitive).
 - Overrides: Ensure `DEV_OVERRIDE_API_KEY` and `DEV_OVERRIDE_PROVIDER_KEY` are unset or empty in production. These variables are intended for local development only.
 - Scheduler: Set `SCHEDULER_BASE_URLS` to a comma-separated list of scheduler base URLs (e.g., `http://sched1:9090,http://sched2:9090`). The gateway will try each in order until one responds.
 - Logging: When a dev override is used in non-production builds, the gateway emits a warning indicating that an override matched (only the key prefix is logged).
