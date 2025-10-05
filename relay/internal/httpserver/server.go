@@ -3,6 +3,7 @@ package httpserver
 
 import (
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -18,16 +19,16 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/gorilla/websocket"
 	"github.com/gpyou/relay/internal/auth"
 	"github.com/gpyou/relay/internal/config"
 	"github.com/gpyou/relay/internal/leases"
 	"github.com/gpyou/relay/internal/metrics"
 	"github.com/gpyou/relay/internal/registry"
-	"github.com/gpyou/relay/internal/studio"
 	"github.com/gpyou/relay/internal/scheduler"
+	"github.com/gpyou/relay/internal/studio"
 	"github.com/gpyou/relay/internal/types"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
-	"github.com/gorilla/websocket"
 	"sync"
 )
 
@@ -38,9 +39,9 @@ type Server struct {
 	sch  *scheduler.Scheduler
 	ls   leases.StoreIface
 	pkey *auth.ProviderKeyAuth
-    // readonly is dynamic; can be toggled by leader election
-    readonly atomic.Bool
-    router   http.Handler
+	// readonly is dynamic; can be toggled by leader election
+	readonly atomic.Bool
+	router   http.Handler
 	prog     *studio.ProgressDebouncer
 
 	// WS hub: providerID -> client
@@ -82,14 +83,14 @@ func New(log *slog.Logger, cfg config.Config, reg registry.Store, sch *scheduler
 	r.HandleFunc("/debug/pprof/symbol", pprof.Symbol)
 	r.HandleFunc("/debug/pprof/trace", pprof.Trace)
 
-    // v0 endpoints
-    r.Post("/v1/provider/heartbeat", s.providerHeartbeat)
-    r.Get("/v1/provider/ws", s.providerWS)
-    r.Get("/v1/providers", s.listProviders)
-    r.Post("/v1/jobs/assign", s.jobsAssign)
-    r.Post("/v1/jobs/release", s.jobsRelease)
-    // Pull fallback: providers may poll for assignments
-    r.Post("/v1/jobs/claim", s.jobsClaim)
+	// v0 endpoints
+	r.Post("/v1/provider/heartbeat", s.providerHeartbeat)
+	r.Get("/v1/provider/ws", s.providerWS)
+	r.Get("/v1/providers", s.listProviders)
+	r.Post("/v1/jobs/assign", s.jobsAssign)
+	r.Post("/v1/jobs/release", s.jobsRelease)
+	// Pull fallback: providers may poll for assignments
+	r.Post("/v1/jobs/claim", s.jobsClaim)
 
 	// Back-compat aliases used by current Gateway
 	r.Post("/v1/schedule/chat", s.scheduleChat)
@@ -144,45 +145,102 @@ func (s *Server) write(w http.ResponseWriter, code int, v any) {
 }
 
 type studioProgressReq struct {
-    Pct     *float32 `json:"pct,omitempty"`
-    Stage   *string  `json:"stage,omitempty"`
-    Message *string  `json:"message,omitempty"`
-    Preview *string  `json:"preview,omitempty"`
+	Pct     *float32 `json:"pct,omitempty"`
+	Stage   *string  `json:"stage,omitempty"`
+	Message *string  `json:"message,omitempty"`
+	Preview *string  `json:"preview,omitempty"`
 }
 
 // Accepts agent progress and forwards (debounced) to Gateway internal endpoint.
 func (s *Server) studioProgress(w http.ResponseWriter, r *http.Request) {
-    leaseID := chi.URLParam(r, "lease_id")
-    var req studioProgressReq
-    if !s.decode(w, r, &req) { return }
+	leaseID := chi.URLParam(r, "lease_id")
+	if leaseID == "" {
+		http.Error(w, "missing lease id", http.StatusBadRequest)
+		return
+	}
 
-    // Debounce to reduce chatter
-    if !s.prog.Allow(leaseID, 500*time.Millisecond) {
-        w.WriteHeader(http.StatusNoContent)
-        return
-    }
+	if s.ls == nil {
+		http.Error(w, "lease store unavailable", http.StatusInternalServerError)
+		return
+	}
 
-    if s.cfg.GatewayBaseURL == "" {
-        http.Error(w, "gateway base url not configured", http.StatusFailedDependency)
-        return
-    }
-    // Forward to Gateway internal
-    gwURL := strings.TrimRight(s.cfg.GatewayBaseURL, "/") + "/internal/gateway/studio/" + leaseID + "/progress"
-    ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
-    defer cancel()
-    buf, _ := json.Marshal(req)
-    httpReq, _ := http.NewRequestWithContext(ctx, http.MethodPost, gwURL, strings.NewReader(string(buf)))
-    httpReq.Header.Set("content-type", "application/json")
-    if s.cfg.GatewayInternalKey != "" {
-        httpReq.Header.Set("Authorization", "Bearer "+s.cfg.GatewayInternalKey)
-    }
-    resp, err := http.DefaultClient.Do(httpReq)
-    if err != nil {
-        http.Error(w, "gateway forward failed", http.StatusBadGateway)
-        return
-    }
-    defer resp.Body.Close()
-    w.WriteHeader(resp.StatusCode)
+	lease, ok := s.ls.Get(leaseID)
+	if !ok {
+		http.Error(w, "unknown lease", http.StatusNotFound)
+		return
+	}
+
+	if ok, status := s.authorizeStudioProgress(r, lease); !ok {
+		switch status {
+		case http.StatusForbidden:
+			http.Error(w, "forbidden", http.StatusForbidden)
+		default:
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+		}
+		return
+	}
+
+	var req studioProgressReq
+	if !s.decode(w, r, &req) {
+		return
+	}
+
+	// Debounce to reduce chatter
+	if !s.prog.Allow(leaseID, 500*time.Millisecond) {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+
+	if s.cfg.GatewayBaseURL == "" {
+		http.Error(w, "gateway base url not configured", http.StatusFailedDependency)
+		return
+	}
+	// Forward to Gateway internal
+	gwURL := strings.TrimRight(s.cfg.GatewayBaseURL, "/") + "/internal/gateway/studio/" + leaseID + "/progress"
+	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+	defer cancel()
+	buf, _ := json.Marshal(req)
+	httpReq, _ := http.NewRequestWithContext(ctx, http.MethodPost, gwURL, strings.NewReader(string(buf)))
+	httpReq.Header.Set("content-type", "application/json")
+	if s.cfg.GatewayInternalKey != "" {
+		httpReq.Header.Set("Authorization", "Bearer "+s.cfg.GatewayInternalKey)
+	}
+	resp, err := http.DefaultClient.Do(httpReq)
+	if err != nil {
+		http.Error(w, "gateway forward failed", http.StatusBadGateway)
+		return
+	}
+	defer resp.Body.Close()
+	w.WriteHeader(resp.StatusCode)
+}
+
+func (s *Server) authorizeStudioProgress(r *http.Request, lease leases.Lease) (bool, int) {
+	authHeader := strings.TrimSpace(r.Header.Get("Authorization"))
+	if len(authHeader) > 7 && strings.EqualFold(authHeader[:7], "bearer ") {
+		if s.cfg.GatewayInternalKey == "" {
+			return false, http.StatusUnauthorized
+		}
+		presented := strings.TrimSpace(authHeader[7:])
+		if subtle.ConstantTimeCompare([]byte(presented), []byte(s.cfg.GatewayInternalKey)) == 1 {
+			return true, 0
+		}
+		return false, http.StatusUnauthorized
+	}
+
+	key := strings.TrimSpace(r.Header.Get("X-Provider-Key"))
+	if key == "" && len(authHeader) > 9 && strings.EqualFold(authHeader[:9], "provider ") {
+		key = strings.TrimSpace(authHeader[9:])
+	}
+	if key == "" {
+		return false, http.StatusUnauthorized
+	}
+	if !s.pkey.Enabled() {
+		return false, http.StatusUnauthorized
+	}
+	if s.pkey.Check(lease.ProviderID, key) {
+		return true, 0
+	}
+	return false, http.StatusForbidden
 }
 
 // corsMiddleware sets permissive CORS headers suitable for local development
@@ -246,92 +304,100 @@ func (s *Server) providerHeartbeat(w http.ResponseWriter, r *http.Request) {
 // ——— Provider WebSocket (agent NAT path) ———
 
 type wsClient struct {
-    id   string
-    conn *websocket.Conn
+	id   string
+	conn *websocket.Conn
 }
 
 func (s *Server) providerWS(w http.ResponseWriter, r *http.Request) {
-    // provider id from query param
-    id := r.URL.Query().Get("id")
-    if id == "" {
-        http.Error(w, "missing provider id (query id)", http.StatusBadRequest)
-        return
-    }
-    // Optional provider key check
-    if s.pkey.Enabled() {
-        if !s.pkey.Check(id, r.Header.Get("X-Provider-Key")) {
-            http.Error(w, "unauthorized provider", http.StatusUnauthorized)
-            return
-        }
-    }
-    // Upgrade
-    up := websocket.Upgrader{
-        CheckOrigin: func(r *http.Request) bool { return true },
-        EnableCompression: true,
-    }
-    c, err := up.Upgrade(w, r, nil)
-    if err != nil { return }
+	// provider id from query param
+	id := r.URL.Query().Get("id")
+	if id == "" {
+		http.Error(w, "missing provider id (query id)", http.StatusBadRequest)
+		return
+	}
+	// Optional provider key check
+	if s.pkey.Enabled() {
+		if !s.pkey.Check(id, r.Header.Get("X-Provider-Key")) {
+			http.Error(w, "unauthorized provider", http.StatusUnauthorized)
+			return
+		}
+	}
+	// Upgrade
+	up := websocket.Upgrader{
+		CheckOrigin:       func(r *http.Request) bool { return true },
+		EnableCompression: true,
+	}
+	c, err := up.Upgrade(w, r, nil)
+	if err != nil {
+		return
+	}
 
-    // Replace any existing connection
-    s.wsMu.Lock()
-    if prev, ok := s.wsConns[id]; ok {
-        _ = prev.conn.Close()
-    }
-    s.wsConns[id] = &wsClient{id: id, conn: c}
-    s.wsMu.Unlock()
+	// Replace any existing connection
+	s.wsMu.Lock()
+	if prev, ok := s.wsConns[id]; ok {
+		_ = prev.conn.Close()
+	}
+	s.wsConns[id] = &wsClient{id: id, conn: c}
+	s.wsMu.Unlock()
 
-    // Send hello
-    _ = c.WriteJSON(types.WSRelayMsg{Type: "hello", Role: "provider"})
+	// Send hello
+	_ = c.WriteJSON(types.WSRelayMsg{Type: "hello", Role: "provider"})
 
-    // Attempt to drain any queued assignments immediately
-    s.pushQueuedAssignments(id)
+	// Attempt to drain any queued assignments immediately
+	s.pushQueuedAssignments(id)
 
-    // Heartbeat/idle management
-    idle := 60 * time.Second
-    _ = c.SetReadDeadline(time.Now().Add(idle))
-    c.SetPongHandler(func(string) error {
-        return c.SetReadDeadline(time.Now().Add(idle))
-    })
+	// Heartbeat/idle management
+	idle := 60 * time.Second
+	_ = c.SetReadDeadline(time.Now().Add(idle))
+	c.SetPongHandler(func(string) error {
+		return c.SetReadDeadline(time.Now().Add(idle))
+	})
 
-    // Read loop: provider -> relay messages
-    for {
-        var msg types.WSProviderMsg
-        if err := c.ReadJSON(&msg); err != nil {
-            break
-        }
-        switch strings.ToLower(msg.Type) {
-        case "keepalive":
-            if msg.LeaseID != "" {
-                s.ls.Refresh(msg.LeaseID)
-            }
-        default:
-            // ignore
-        }
-    }
+	// Read loop: provider -> relay messages
+	for {
+		var msg types.WSProviderMsg
+		if err := c.ReadJSON(&msg); err != nil {
+			break
+		}
+		switch strings.ToLower(msg.Type) {
+		case "keepalive":
+			if msg.LeaseID != "" {
+				s.ls.Refresh(msg.LeaseID)
+			}
+		default:
+			// ignore
+		}
+	}
 
-    // cleanup
-    s.wsMu.Lock()
-    if cur, ok := s.wsConns[id]; ok && cur.conn == c {
-        delete(s.wsConns, id)
-    }
-    s.wsMu.Unlock()
-    _ = c.Close()
+	// cleanup
+	s.wsMu.Lock()
+	if cur, ok := s.wsConns[id]; ok && cur.conn == c {
+		delete(s.wsConns, id)
+	}
+	s.wsMu.Unlock()
+	_ = c.Close()
 }
 
 // pushQueuedAssignments flushes any queued assignments to a connected client.
 func (s *Server) pushQueuedAssignments(providerID string) {
-    s.wsMu.RLock()
-    cli, ok := s.wsConns[providerID]
-    s.wsMu.RUnlock()
-    if !ok { return }
-    // Pop snapshot of queue under lock
-    s.qMu.Lock()
-    items := s.assignQ[providerID]
-    if len(items) > 0 { s.assignQ[providerID] = nil }
-    s.qMu.Unlock()
-    if len(items) == 0 { return }
-    // Send in a single envelope
-    _ = cli.conn.WriteJSON(types.WSRelayMsg{Type: "assign", Assignments: items})
+	s.wsMu.RLock()
+	cli, ok := s.wsConns[providerID]
+	s.wsMu.RUnlock()
+	if !ok {
+		return
+	}
+	// Pop snapshot of queue under lock
+	s.qMu.Lock()
+	items := s.assignQ[providerID]
+	if len(items) > 0 {
+		s.assignQ[providerID] = nil
+	}
+	s.qMu.Unlock()
+	if len(items) == 0 {
+		return
+	}
+	// Send in a single envelope
+	_ = cli.conn.WriteJSON(types.WSRelayMsg{Type: "assign", Assignments: items})
 }
 
 // listProviders returns a read-only snapshot suitable for dashboards with optional filters and pagination.
@@ -340,96 +406,121 @@ func (s *Server) pushQueuedAssignments(providerID string) {
 //   - offset: int >= 0 (default 0)
 //   - limit:  int [1,500] (default 100)
 func (s *Server) listProviders(w http.ResponseWriter, r *http.Request) {
-    q := r.URL.Query()
-    region := strings.TrimSpace(q.Get("region"))
-    offset := 0
-    limit := 100
-    if v := strings.TrimSpace(q.Get("offset")); v != "" {
-        if n, err := strconv.Atoi(v); err == nil && n >= 0 { offset = n }
-    }
-    if v := strings.TrimSpace(q.Get("limit")); v != "" {
-        if n, err := strconv.Atoi(v); err == nil {
-            if n < 1 { n = 1 }
-            if n > 500 { n = 500 }
-            limit = n
-        }
-    }
+	q := r.URL.Query()
+	region := strings.TrimSpace(q.Get("region"))
+	offset := 0
+	limit := 100
+	if v := strings.TrimSpace(q.Get("offset")); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n >= 0 {
+			offset = n
+		}
+	}
+	if v := strings.TrimSpace(q.Get("limit")); v != "" {
+		if n, err := strconv.Atoi(v); err == nil {
+			if n < 1 {
+				n = 1
+			}
+			if n > 500 {
+				n = 500
+			}
+			limit = n
+		}
+	}
 
-    snap := s.reg.Snapshot()
-    now := time.Now()
+	snap := s.reg.Snapshot()
+	now := time.Now()
 
-    type gpu struct { Name string `json:"name,omitempty"`; VRAMGB float64 `json:"vram_gb,omitempty"` }
-    type row struct {
-        ProviderID      string   `json:"provider_id"`
-        ProviderURL     string   `json:"provider_url"`
-        Region          string   `json:"region"`
-        GPUs            []gpu    `json:"gpus"`
-        AvailableVRAMGB float64  `json:"available_vram_gb"`
-        RunningJobs     int      `json:"running_jobs"`
-        MaxConcurrency  int      `json:"max_concurrency"`
-        PerfNorm        float64  `json:"perf_norm"`
-        WarmModels      int      `json:"warm_models"`
-        Models          []string `json:"models"`
-        P95ms           float64  `json:"p95_ms,omitempty"`
-        Version         string   `json:"version,omitempty"`
-        LastHeartbeat   int64    `json:"last_heartbeat_unix"`
-        Status          string   `json:"status"`
-    }
+	type gpu struct {
+		Name   string  `json:"name,omitempty"`
+		VRAMGB float64 `json:"vram_gb,omitempty"`
+	}
+	type row struct {
+		ProviderID      string   `json:"provider_id"`
+		ProviderURL     string   `json:"provider_url"`
+		Region          string   `json:"region"`
+		GPUs            []gpu    `json:"gpus"`
+		AvailableVRAMGB float64  `json:"available_vram_gb"`
+		RunningJobs     int      `json:"running_jobs"`
+		MaxConcurrency  int      `json:"max_concurrency"`
+		PerfNorm        float64  `json:"perf_norm"`
+		WarmModels      int      `json:"warm_models"`
+		Models          []string `json:"models"`
+		P95ms           float64  `json:"p95_ms,omitempty"`
+		Version         string   `json:"version,omitempty"`
+		LastHeartbeat   int64    `json:"last_heartbeat_unix"`
+		Status          string   `json:"status"`
+	}
 
-    // Collect and filter
-    type item struct { HB types.Heartbeat }
-    items := make([]item, 0, len(snap))
-    for _, p := range snap {
-        hb := p.HB
-        if region != "" && hb.Region != "" && !strings.EqualFold(region, hb.Region) { continue }
-        items = append(items, item{HB: hb})
-    }
-    // Sort by most recent heartbeat
-    sort.Slice(items, func(i, j int) bool { return items[i].HB.Ts.After(items[j].HB.Ts) })
+	// Collect and filter
+	type item struct{ HB types.Heartbeat }
+	items := make([]item, 0, len(snap))
+	for _, p := range snap {
+		hb := p.HB
+		if region != "" && hb.Region != "" && !strings.EqualFold(region, hb.Region) {
+			continue
+		}
+		items = append(items, item{HB: hb})
+	}
+	// Sort by most recent heartbeat
+	sort.Slice(items, func(i, j int) bool { return items[i].HB.Ts.After(items[j].HB.Ts) })
 
-    total := len(items)
-    if offset > total { offset = total }
-    end := offset + limit
-    if end > total { end = total }
+	total := len(items)
+	if offset > total {
+		offset = total
+	}
+	end := offset + limit
+	if end > total {
+		end = total
+	}
 
-    out := make([]row, 0, end-offset)
-    for _, it := range items[offset:end] {
-        hb := it.HB
-        gpus := hb.GPUs
-        if len(gpus) == 0 && hb.GPU != nil { gpus = []types.GPU{*hb.GPU} }
-        status := "healthy"
-        age := now.Sub(hb.Ts)
-        if age > s.cfg.HeartbeatTTL { status = "offline" } else if age > (s.cfg.HeartbeatTTL/2) { status = "degraded" }
-        rr := row{
-            ProviderID: hb.ProviderID,
-            ProviderURL: hb.ProviderURL,
-            Region: hb.Region,
-            AvailableVRAMGB: hb.AvailableVRAM,
-            RunningJobs: hb.RunningJobs,
-            MaxConcurrency: hb.MaxConcurrency,
-            PerfNorm: hb.PerfNorm,
-            WarmModels: len(hb.Cache.BaseModels),
-            Models: hb.Models,
-            P95ms: hb.P95ms,
-            Version: hb.Version,
-            LastHeartbeat: hb.Ts.Unix(),
-            Status: status,
-        }
-        if len(gpus) > 0 {
-            rr.GPUs = make([]gpu, 0, len(gpus))
-            for _, g := range gpus { rr.GPUs = append(rr.GPUs, gpu{Name: g.Name, VRAMGB: g.VRAMGB}) }
-        }
-        out = append(out, rr)
-    }
+	out := make([]row, 0, end-offset)
+	for _, it := range items[offset:end] {
+		hb := it.HB
+		gpus := hb.GPUs
+		if len(gpus) == 0 && hb.GPU != nil {
+			gpus = []types.GPU{*hb.GPU}
+		}
+		status := "healthy"
+		age := now.Sub(hb.Ts)
+		if age > s.cfg.HeartbeatTTL {
+			status = "offline"
+		} else if age > (s.cfg.HeartbeatTTL / 2) {
+			status = "degraded"
+		}
+		rr := row{
+			ProviderID:      hb.ProviderID,
+			ProviderURL:     hb.ProviderURL,
+			Region:          hb.Region,
+			AvailableVRAMGB: hb.AvailableVRAM,
+			RunningJobs:     hb.RunningJobs,
+			MaxConcurrency:  hb.MaxConcurrency,
+			PerfNorm:        hb.PerfNorm,
+			WarmModels:      len(hb.Cache.BaseModels),
+			Models:          hb.Models,
+			P95ms:           hb.P95ms,
+			Version:         hb.Version,
+			LastHeartbeat:   hb.Ts.Unix(),
+			Status:          status,
+		}
+		if len(gpus) > 0 {
+			rr.GPUs = make([]gpu, 0, len(gpus))
+			for _, g := range gpus {
+				rr.GPUs = append(rr.GPUs, gpu{Name: g.Name, VRAMGB: g.VRAMGB})
+			}
+		}
+		out = append(out, rr)
+	}
 
-    resp := map[string]any{
-        "providers": out,
-        "total": total,
-        "offset": offset,
-        "limit": limit,
-    }
-    if offset+limit < total { resp["next_offset"] = offset + limit }
-    s.write(w, http.StatusOK, resp)
+	resp := map[string]any{
+		"providers": out,
+		"total":     total,
+		"offset":    offset,
+		"limit":     limit,
+	}
+	if offset+limit < total {
+		resp["next_offset"] = offset + limit
+	}
+	s.write(w, http.StatusOK, resp)
 }
 
 // Back-compat with Gateway’s /v1/schedule/chat
@@ -448,8 +539,8 @@ func (s *Server) scheduleChat(w http.ResponseWriter, r *http.Request) {
 	if req.StickyLease == "" && req.LeaseID != "" {
 		req.StickyLease = req.LeaseID
 	}
-    resp, ok := s.sch.ScheduleChat(req)
-    if !ok {
+	resp, ok := s.sch.ScheduleChat(req)
+	if !ok {
 		metrics.DecisionTotal.WithLabelValues("none", "false").Inc()
 		http.Error(w, "no providers", http.StatusServiceUnavailable)
 		return
@@ -458,19 +549,24 @@ func (s *Server) scheduleChat(w http.ResponseWriter, r *http.Request) {
 	if resp.Backup != nil {
 		hedged = "true"
 	}
-    metrics.DecisionTotal.WithLabelValues("ok", hedged).Inc()
-    // Structured log with decision context
-    s.log.Info("schedule_chat",
-        "job_id", req.JobID,
-        "model", req.Model,
-        "region", req.Region,
-        "sticky_lease", req.StickyLease,
-        "decision_id", resp.DecisionID,
-        "lease_id", resp.LeaseID,
-        "primary_provider_id", resp.Primary.ProviderID,
-        "backup_provider_id", func() string { if resp.Backup != nil { return resp.Backup.ProviderID }; return "" }(),
-        "hedged", hedged,
-    )
+	metrics.DecisionTotal.WithLabelValues("ok", hedged).Inc()
+	// Structured log with decision context
+	s.log.Info("schedule_chat",
+		"job_id", req.JobID,
+		"model", req.Model,
+		"region", req.Region,
+		"sticky_lease", req.StickyLease,
+		"decision_id", resp.DecisionID,
+		"lease_id", resp.LeaseID,
+		"primary_provider_id", resp.Primary.ProviderID,
+		"backup_provider_id", func() string {
+			if resp.Backup != nil {
+				return resp.Backup.ProviderID
+			}
+			return ""
+		}(),
+		"hedged", hedged,
+	)
 
 	code := http.StatusOK
 	if resp.Backup != nil {
@@ -512,27 +608,27 @@ func (s *Server) jobsAssign(w http.ResponseWriter, r *http.Request) {
 
 // Accepts both /v1/jobs/release and /v1/decisions/{id}/finish
 func (s *Server) jobsRelease(w http.ResponseWriter, r *http.Request) {
-    var rr types.ReleaseRequest
-    if !s.decode(w, r, &rr) {
-        w.WriteHeader(http.StatusNoContent)
-        return
-    }
-    if id := chi.URLParam(r, "id"); id != "" {
-        rr.DecisionID = id
-    }
-    s.sch.OnRelease(rr)
-    s.log.Info("decision_finish",
-        "decision_id", rr.DecisionID,
-        "provider_id", rr.ProviderID,
-        "ok", rr.OK,
-        "latency_ms", rr.LatencyMS,
-        "prompt_tokens", rr.PromptTokens,
-        "output_tokens", rr.OutputTokens,
-    )
-    if !rr.OK {
-        metrics.LeaseCanceledTotal.Inc()
-    }
-    w.WriteHeader(http.StatusNoContent)
+	var rr types.ReleaseRequest
+	if !s.decode(w, r, &rr) {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	if id := chi.URLParam(r, "id"); id != "" {
+		rr.DecisionID = id
+	}
+	s.sch.OnRelease(rr)
+	s.log.Info("decision_finish",
+		"decision_id", rr.DecisionID,
+		"provider_id", rr.ProviderID,
+		"ok", rr.OK,
+		"latency_ms", rr.LatencyMS,
+		"prompt_tokens", rr.PromptTokens,
+		"output_tokens", rr.OutputTokens,
+	)
+	if !rr.OK {
+		metrics.LeaseCanceledTotal.Inc()
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 // ——— Internal: Gateway → Relay assignment with centralized leases in Gateway DB ———
@@ -638,33 +734,37 @@ func (s *Server) internalAssign(w http.ResponseWriter, r *http.Request) {
 	metrics.HedgeFanoutGauge.WithLabelValues(req.Model).Set(fanout)
 	metrics.HedgeFanoutHistogram.WithLabelValues(req.Model).Observe(fanout)
 
-    out := internalAssignResp{
-        DecisionID:   resp.DecisionID,
-        HedgeAfterMS: resp.HedgeAfterMS,
-        Primary:      resp.Primary,
-        Backup:       resp.Backup,
-        LeaseIDs:     lr.LeaseIDs,
-    }
-    // Stage push to providers (WS or pull)
-    providers := []string{out.Primary.ProviderID}
-    if out.Backup != nil { providers = append(providers, out.Backup.ProviderID) }
-    ttlSecs := int(s.cfg.LeaseTTL.Seconds())
-    for i, pid := range providers {
-        if i < len(out.LeaseIDs) {
-            s.enqueueAssignment(pid, out.LeaseIDs[i], ttlSecs)
-        }
-    }
-    s.write(w, http.StatusOK, out)
+	out := internalAssignResp{
+		DecisionID:   resp.DecisionID,
+		HedgeAfterMS: resp.HedgeAfterMS,
+		Primary:      resp.Primary,
+		Backup:       resp.Backup,
+		LeaseIDs:     lr.LeaseIDs,
+	}
+	// Stage push to providers (WS or pull)
+	providers := []string{out.Primary.ProviderID}
+	if out.Backup != nil {
+		providers = append(providers, out.Backup.ProviderID)
+	}
+	ttlSecs := int(s.cfg.LeaseTTL.Seconds())
+	for i, pid := range providers {
+		if i < len(out.LeaseIDs) {
+			s.enqueueAssignment(pid, out.LeaseIDs[i], ttlSecs)
+		}
+	}
+	s.write(w, http.StatusOK, out)
 }
 
 // enqueueAssignment stages an assignment for a provider and attempts immediate WS push.
 func (s *Server) enqueueAssignment(providerID, leaseID string, ttlSeconds int) {
-    if providerID == "" || leaseID == "" { return }
-    a := types.WSAssignment{LeaseID: leaseID, TTLSeconds: ttlSeconds}
-    s.qMu.Lock()
-    s.assignQ[providerID] = append(s.assignQ[providerID], a)
-    s.qMu.Unlock()
-    s.pushQueuedAssignments(providerID)
+	if providerID == "" || leaseID == "" {
+		return
+	}
+	a := types.WSAssignment{LeaseID: leaseID, TTLSeconds: ttlSeconds}
+	s.qMu.Lock()
+	s.assignQ[providerID] = append(s.assignQ[providerID], a)
+	s.qMu.Unlock()
+	s.pushQueuedAssignments(providerID)
 }
 
 // ---- URL validation helpers ----
@@ -789,24 +889,27 @@ func (s *Server) readyz(w http.ResponseWriter, r *http.Request) {
 	}
 	w.WriteHeader(http.StatusOK)
 }
+
 // Minimal pull-fallback endpoint. For now, this returns 204 No Content to signal
 // no available assignments. A future Redis-backed queue can populate claims.
 type jobsClaimReq struct {
-    ProviderID string `json:"provider_id"`
-    Max        int    `json:"max,omitempty"`
+	ProviderID string `json:"provider_id"`
+	Max        int    `json:"max,omitempty"`
 }
 type jobsClaimResp struct {
-    // Reuse dispatch contract fields when assignments are available.
-    Assignments []types.ScheduleChatResponse `json:"assignments"`
+	// Reuse dispatch contract fields when assignments are available.
+	Assignments []types.ScheduleChatResponse `json:"assignments"`
 }
 
 func (s *Server) jobsClaim(w http.ResponseWriter, r *http.Request) {
-    var req jobsClaimReq
-    if !s.decode(w, r, &req) {
-        w.WriteHeader(http.StatusNoContent)
-        return
-    }
-    if req.Max <= 0 { req.Max = 1 }
-    // No queue yet; reply empty set
-    w.WriteHeader(http.StatusNoContent)
+	var req jobsClaimReq
+	if !s.decode(w, r, &req) {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	if req.Max <= 0 {
+		req.Max = 1
+	}
+	// No queue yet; reply empty set
+	w.WriteHeader(http.StatusNoContent)
 }

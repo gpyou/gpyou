@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -17,6 +18,7 @@ import (
 	"github.com/gpyou/relay/internal/leases"
 	"github.com/gpyou/relay/internal/registry"
 	"github.com/gpyou/relay/internal/scheduler"
+	"github.com/gpyou/relay/internal/studio"
 	"github.com/gpyou/relay/internal/types"
 )
 
@@ -148,5 +150,138 @@ func TestJobsReleaseUsesDecisionID(t *testing.T) {
 	p := reg.Snapshot()["p1"]
 	if p.InUse != 0 {
 		t.Fatalf("expected InUse 0 got %d", p.InUse)
+	}
+}
+
+func TestStudioProgressAuthorized(t *testing.T) {
+	t.Setenv("RELAY_PROVIDER_KEYS", "prov-123=secret")
+
+	ls := leases.NewStore(time.Minute)
+	t.Cleanup(ls.Close)
+	lease, err := ls.New("job-1", "prov-123")
+	if err != nil {
+		t.Fatalf("failed to create lease: %v", err)
+	}
+
+	var forwarded atomic.Bool
+	gw := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			t.Errorf("expected POST got %s", r.Method)
+		}
+		wantPath := "/internal/gateway/studio/" + lease.LeaseID + "/progress"
+		if r.URL.Path != wantPath {
+			t.Errorf("unexpected path: %s", r.URL.Path)
+		}
+		forwarded.Store(true)
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	defer gw.Close()
+
+	s := &Server{
+		cfg:  config.Config{GatewayBaseURL: gw.URL},
+		ls:   ls,
+		pkey: auth.NewProviderKeyAuthFromEnv(),
+		prog: studio.NewProgressDebouncer(),
+	}
+
+	body := `{"pct":0.5}`
+	req := httptest.NewRequest(http.MethodPost, "/v1/studio/leases/"+lease.LeaseID+"/progress", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Provider-Key", "secret")
+	rc := chi.NewRouteContext()
+	rc.URLParams.Add("lease_id", lease.LeaseID)
+	req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rc))
+
+	w := httptest.NewRecorder()
+	s.studioProgress(w, req)
+
+	if status := w.Result().StatusCode; status != http.StatusAccepted {
+		t.Fatalf("expected status %d got %d", http.StatusAccepted, status)
+	}
+	if !forwarded.Load() {
+		t.Fatal("expected request to be forwarded")
+	}
+}
+
+func TestStudioProgressUnauthorized(t *testing.T) {
+	t.Setenv("RELAY_PROVIDER_KEYS", "prov-123=secret")
+
+	ls := leases.NewStore(time.Minute)
+	t.Cleanup(ls.Close)
+	lease, err := ls.New("job-1", "prov-123")
+	if err != nil {
+		t.Fatalf("failed to create lease: %v", err)
+	}
+
+	var forwarded atomic.Bool
+	gw := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		forwarded.Store(true)
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	defer gw.Close()
+
+	s := &Server{
+		cfg:  config.Config{GatewayBaseURL: gw.URL},
+		ls:   ls,
+		pkey: auth.NewProviderKeyAuthFromEnv(),
+		prog: studio.NewProgressDebouncer(),
+	}
+
+	req := httptest.NewRequest(http.MethodPost, "/v1/studio/leases/"+lease.LeaseID+"/progress", strings.NewReader(`{"pct":0.1}`))
+	req.Header.Set("Content-Type", "application/json")
+	rc := chi.NewRouteContext()
+	rc.URLParams.Add("lease_id", lease.LeaseID)
+	req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rc))
+
+	w := httptest.NewRecorder()
+	s.studioProgress(w, req)
+
+	if status := w.Result().StatusCode; status != http.StatusUnauthorized {
+		t.Fatalf("expected status %d got %d", http.StatusUnauthorized, status)
+	}
+	if forwarded.Load() {
+		t.Fatal("did not expect request to be forwarded")
+	}
+}
+
+func TestStudioProgressForbiddenLeaseMismatch(t *testing.T) {
+	t.Setenv("RELAY_PROVIDER_KEYS", "prov-123=secret,prov-456=other")
+
+	ls := leases.NewStore(time.Minute)
+	t.Cleanup(ls.Close)
+	lease, err := ls.New("job-1", "prov-123")
+	if err != nil {
+		t.Fatalf("failed to create lease: %v", err)
+	}
+
+	var forwarded atomic.Bool
+	gw := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		forwarded.Store(true)
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	defer gw.Close()
+
+	s := &Server{
+		cfg:  config.Config{GatewayBaseURL: gw.URL},
+		ls:   ls,
+		pkey: auth.NewProviderKeyAuthFromEnv(),
+		prog: studio.NewProgressDebouncer(),
+	}
+
+	req := httptest.NewRequest(http.MethodPost, "/v1/studio/leases/"+lease.LeaseID+"/progress", strings.NewReader(`{"pct":0.1}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Provider-Key", "other")
+	rc := chi.NewRouteContext()
+	rc.URLParams.Add("lease_id", lease.LeaseID)
+	req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rc))
+
+	w := httptest.NewRecorder()
+	s.studioProgress(w, req)
+
+	if status := w.Result().StatusCode; status != http.StatusForbidden {
+		t.Fatalf("expected status %d got %d", http.StatusForbidden, status)
+	}
+	if forwarded.Load() {
+		t.Fatal("did not expect request to be forwarded")
 	}
 }
