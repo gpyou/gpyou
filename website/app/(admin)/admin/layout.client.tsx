@@ -3,6 +3,7 @@
 import React, { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+import { GATEWAY_BASE, DEV_API_KEY } from "@/lib/env";
 
 // ---- Admin Layout (nav + breadcrumbs) ----
 // Tailwind-only; no runtime deps. Clean, dark, responsive.
@@ -170,6 +171,20 @@ function TopBar() {
 }
 
 export default function AdminLayoutClient({ children }: { children: React.ReactNode }) {
+  // Auto-seed Admin settings (dev): set localStorage values if missing so users don't need to fill manually
+  useEffect(() => {
+    try {
+      const ls = window.localStorage;
+      const currentKey = (() => { try { return JSON.parse(ls.getItem("admin.apiKey") || "\"\""); } catch { return ""; } })();
+      if (!currentKey) {
+        ls.setItem("admin.apiKey", JSON.stringify(DEV_API_KEY || ""));
+      }
+      const currentGateway = (() => { try { return JSON.parse(ls.getItem("admin.gateway") || "\"\""); } catch { return ""; } })();
+      if (!currentGateway) {
+        ls.setItem("admin.gateway", JSON.stringify(GATEWAY_BASE || ""));
+      }
+    } catch {}
+  }, []);
   return (
     <div className="min-h-screen bg-zinc-950 text-zinc-100">
       <div className="mx-auto max-w-[1400px] flex">

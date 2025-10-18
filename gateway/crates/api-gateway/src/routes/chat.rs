@@ -350,10 +350,23 @@ pub async fn chat_completions(
         .execute(&state.db)
         .await;
 
+        // When scheduler selected a provider and AUTO model was requested, rewrite model to provider hint
+        let single_body = if is_auto_model {
+            if let Some(ref m) = primary_model_hint {
+                let mut v = upstream.clone();
+                v["model"] = serde_json::Value::String(m.clone());
+                serde_json::to_vec(&v).unwrap_or_else(|_| canonical_req.clone())
+            } else {
+                canonical_req.clone()
+            }
+        } else {
+            canonical_req.clone()
+        };
+
         let upstream_res = http
             .post(&url)
             .header("Content-Type", "application/json")
-            .body(canonical_req.clone())
+            .body(single_body)
             .send()
             .await;
 
@@ -575,6 +588,8 @@ pub async fn chat_completions(
             )));
         }
     };
+    // Base upstream JSON for provider calls; when using AUTO model, rewrite per-target model id
+    let base_upstream = upstream.clone();
     // Prepare lease ids per provider: ensure an ASSIGNED lease exists for each planned provider
     // Primary uses scheduler-provided lease_id; backup gets a new id we insert here.
     let mut lease_ids_by_provider: std::collections::HashMap<String, Uuid> =
@@ -693,6 +708,7 @@ pub async fn chat_completions(
         let state2 = state.clone();
         // ensure each spawned task gets its own copy of the data it needs
         let http = http.clone();
+        let base_upstream_cl = base_upstream.clone();
         let body = canonical_req.clone();
         let tx = tx.clone();
         let out_accum = output_primary.clone();
@@ -721,10 +737,21 @@ pub async fn chat_completions(
                 let mut ps = primary_started_flag.lock().await;
                 *ps = true;
             }
+            // For AUTO model, prefer provider-target model id for upstream
+            let body_override = if is_auto_model {
+                let mut v = base_upstream_cl.clone();
+                if let Some(hint) = provider_target_model(&first_entry.target) {
+                    v["model"] = serde_json::Value::String(hint);
+                }
+                serde_json::to_vec(&v).unwrap_or_else(|_| body.clone())
+            } else {
+                body.clone()
+            };
+
             let mut rb = http
                 .post(build_url(&first_entry.target.base_url))
                 .header("Content-Type", "application/json")
-                .body(body.clone());
+                .body(body_override);
             if let Some(ref lid) = lease_id_for_this {
                 rb = rb.header("X-GPY-Lease-ID", lid.to_string());
             }
@@ -897,6 +924,7 @@ pub async fn chat_completions(
         let state2 = state.clone();
         // ensure each spawned task gets its own copy of the data it needs
         let http = http.clone();
+        let base_upstream_cl = base_upstream.clone();
         let body = canonical_req.clone();
         let tx = tx.clone();
         let out_accum = output_backup.clone();
@@ -990,10 +1018,21 @@ pub async fn chat_completions(
                 let mut bs = backup_started_flag.lock().await;
                 *bs = true;
             }
+            // For AUTO model, prefer provider-target model id per entry
+            let body_override = if is_auto_model {
+                let mut v = base_upstream_cl.clone();
+                if let Some(hint) = provider_target_model(&entry.target) {
+                    v["model"] = serde_json::Value::String(hint);
+                }
+                serde_json::to_vec(&v).unwrap_or_else(|_| body.clone())
+            } else {
+                body.clone()
+            };
+
             let mut rb = http
                 .post(build_url(&entry.target.base_url))
                 .header("Content-Type", "application/json")
-                .body(body.clone());
+                .body(body_override);
             if let Some(ref lid) = lease_id_for_this {
                 rb = rb.header("X-GPY-Lease-ID", lid.to_string());
             }

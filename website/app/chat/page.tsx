@@ -15,6 +15,37 @@ type Message = { id: string; role: string; content: string; created_at: string }
 type SearchHit = { thread_id: string; message_id: string; snippet: string; rank: number };
 type BestValueInfo = { providerId?: string; modelId?: string };
 
+function escapeHtml(s: string) {
+  return s
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/\"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function renderMarkdown(md: string): string {
+  // Escape first, then apply minimal markdown transforms.
+  let text = escapeHtml(md || "");
+  // Fenced code blocks ```lang\ncode\n```
+  text = text.replace(/```([a-zA-Z0-9_+-]*)\n([\s\S]*?)```/g, (_m, lang, code) => {
+    const language = String(lang || "").trim();
+    return `<pre class=\"md-code-block rounded border border-neutral-800 bg-neutral-950 p-3 overflow-auto\"><code class=\"language-${language}\">${code}</code></pre>`;
+  });
+  // Inline code `code`
+  text = text.replace(/`([^`]+)`/g, (_m, g1) => `<code class=\"md-inline-code rounded bg-neutral-900 px-1 py-0.5\">${g1}</code>`);
+  // Bold **text**
+  text = text.replace(/\*\*([^*]+)\*\*/g, (_m, g1) => `<strong>${g1}</strong>`);
+  // Links [text](url)
+  text = text.replace(/\[([^\]]+)\]\((https?:[^\s)]+)\)/g, (_m, label, url) => `<a href=\"${url}\" target=\"_blank\" rel=\"noopener noreferrer\" class=\"text-emerald-400 underline\">${label}</a>`);
+  // Paragraphs: split by blank lines; within paragraphs, single newlines => <br/>
+  const parts = text.split(/\n{2,}/);
+  const html = parts
+    .map((p) => `<p class=\"mb-3 leading-relaxed\">${p.replace(/\n/g, "<br/>")}</p>`)
+    .join("");
+  return html;
+}
+
 export default function ChatPage() {
   const [gatewayBase, setGatewayBase] = useState<string>(GATEWAY_BASE);
   const [apiKey, setApiKey] = useState<string>("");
@@ -26,6 +57,7 @@ export default function ChatPage() {
   const [folders, setFolders] = useState<Folder[]>([]);
   const [threads, setThreads] = useState<Thread[]>([]);
   const [messages, setMessages] = useState<Message[]>([]);
+  const [sidebarOpen, setSidebarOpen] = useState(false);
   const [selectedFolder, setSelectedFolder] = useState<string | null>(null);
   const [selectedThread, setSelectedThread] = useState<Thread | null>(null);
   const [searchQ, setSearchQ] = useState("");
@@ -169,9 +201,15 @@ export default function ChatPage() {
     }
     const res = await fetchJson<{ balance_usd?: number; balanceUsd?: number; balance_credits?: number }>("/v1/billing/balance", {
       base: gatewayBase,
-      headers: { Authorization: `Bearer ${apiKey}` },
+      // Balance endpoint requires session cookie; include credentials if present and avoid API header
+      credentials: "include",
     });
     if (!res.ok) {
+      // If not signed in (401/403), silently ignore and keep balance null.
+      if (res.status === 401 || res.status === 403) {
+        setBalanceUsd(null);
+        return;
+      }
       handleAuthStatus(res.status);
       return;
     }
@@ -464,7 +502,7 @@ export default function ChatPage() {
       showToast("Add an API key in Admin settings to start a chat.");
       return null;
     }
-    const res = await fetchJson<Thread>("/v1/chat/threads", { base: gatewayBase, method: "POST", headers: { Authorization: `Bearer ${apiKey}` } });
+    const res = await fetchJson<Thread>("/v1/chat/threads", { base: gatewayBase, method: "POST", headers: { Authorization: `Bearer ${apiKey}` }, body: {} });
     if (!handleJsonError(res, "Failed to create thread.")) return null;
     if (res.data) {
       const thread = res.data;
@@ -594,11 +632,61 @@ export default function ChatPage() {
         body: JSON.stringify({ model, stream: true, messages: msgs, max_tokens: 512 }),
         signal: controller.signal,
       });
+      // Helper: fallback to non-stream + concrete model when Auto isn't available or scheduler is missing
+      const tryFallbackOnce = async (): Promise<string> => {
+        // Choose a concrete model if Auto is selected
+        const fallback = model !== AUTO_MODEL_ID
+          ? model
+          : (modelsLocal[0] || modelsRemote[0] || model);
+        const resp2 = await fetch(url, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiKey}`, Accept: "application/json" },
+          body: JSON.stringify({ model: fallback, stream: false, messages: msgs, max_tokens: 512 }),
+          signal: controller.signal,
+        });
+        if (!resp2.ok) {
+          const text2 = await resp2.text().catch(() => "");
+          throw new Error(text2 || `Fallback failed (${resp2.status})`);
+        }
+        // Non-stream JSON success
+        const j = await resp2.json().catch(() => null);
+        const assistantText = j?.choices?.[0]?.message?.content || "";
+        // Update resolved info if provided
+        const providerId2 = resp2.headers.get("GPY-Provider-ID") || undefined;
+        const providerModelId2 = resp2.headers.get("GPY-Model-ID") || undefined;
+        if (model === AUTO_MODEL_ID && (providerId2 || providerModelId2)) {
+          updateBestValueForThread(activeThread.id, { providerId: providerId2, modelId: providerModelId2 });
+        }
+        if (assistantText) {
+          const persistAssistant2 = await fetchJson(`/v1/chat/threads/${activeThread.id}/messages`, {
+            base: gatewayBase,
+            method: "POST",
+            headers: { Authorization: `Bearer ${apiKey}` },
+            body: { role: "assistant", content: assistantText },
+          });
+          handleJsonError(persistAssistant2, "Failed to save assistant reply.");
+          await loadMessages(activeThread);
+        }
+        return assistantText;
+      };
+
       if (!resp.ok) {
         if (handleAuthStatus(resp.status)) {
           return;
         }
         const text = await resp.text().catch(() => "");
+        // Auto fallback for common scheduler/model errors
+        if (
+          model === AUTO_MODEL_ID &&
+          (resp.status === 404 || /does not exist|scheduler required/i.test(text))
+        ) {
+          try {
+            await tryFallbackOnce();
+          } catch (e: any) {
+            showToast(e?.message || String(e) || "Failed to generate a response.");
+          }
+          return;
+        }
         showToast(text || "Failed to generate a response.");
         return;
       }
@@ -608,12 +696,21 @@ export default function ChatPage() {
       if (model === AUTO_MODEL_ID && (providerId || providerModelId)) {
         updateBestValueForThread(activeThread.id, { providerId, modelId: providerModelId });
       }
-      // Accumulate assistant text and persist when done
+      // Decide streaming vs JSON based on content-type
+      const ct = resp.headers.get("content-type") || "";
+      const isSSE = /text\/event-stream/i.test(ct);
+      // Accumulate assistant text and persist when done; update UI incrementally
       let assistant = "";
-      if (!resp.body) {
+      const tempId = `__temp__${Date.now()}`;
+      let savedAssistant = false;
+      if (!isSSE) {
         const j = await resp.json().catch(() => null);
         assistant = j?.choices?.[0]?.message?.content || "";
       } else {
+        // Show a temporary assistant bubble while streaming
+        setMessages((prev) => (
+          prev.concat([{ id: tempId, role: "assistant", content: "", created_at: new Date().toISOString() }])
+        ));
         const reader = resp.body.getReader();
         const td = new TextDecoder();
         let buffer = "";
@@ -635,6 +732,8 @@ export default function ChatPage() {
             } catch {
               assistant += payload;
             }
+            // Update the temporary assistant message incrementally
+            setMessages((prev) => prev.map((m) => (m.id === tempId ? { ...m, content: assistant } : m)));
           }
           scrollToBottomSoon();
         }
@@ -647,12 +746,15 @@ export default function ChatPage() {
           body: { role: "assistant", content: assistant },
         });
         if (!handleJsonError(persistAssistant, "Failed to save assistant reply.")) return;
+        savedAssistant = true;
         await loadMessages(activeThread);
       }
       await refreshBalance();
     } finally {
       setIsStreaming(false);
       abortRef.current = null;
+      // If streaming was canceled or failed before saving, remove the temporary bubble
+      setMessages((prev) => prev.filter((m) => !m.id.startsWith("__temp__")));
     }
   }
 
@@ -674,13 +776,22 @@ export default function ChatPage() {
     <main className="min-h-screen bg-neutral-950 text-neutral-100">
       <section className="px-6 py-8 md:py-12">
         <div className="mx-auto max-w-6xl">
-          <div className="flex items-center justify-between gap-3">
-            <h1 className="text-3xl font-semibold tracking-tight">Chat</h1>
-            <div className="flex items-center gap-2 text-xs text-neutral-400">
-              <span>Gateway:</span>
-              <code className="rounded bg-neutral-900 px-2 py-1 text-[11px] text-neutral-300">{gatewayBase || ""}</code>
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <button
+                  className="md:hidden rounded border border-neutral-800 px-2 py-1 text-xs"
+                  onClick={() => setSidebarOpen(true)}
+                  aria-label="Open sidebar"
+                >
+                  Menu
+                </button>
+                <h1 className="text-3xl font-semibold tracking-tight">Chat</h1>
+              </div>
+              <div className="flex items-center gap-2 text-xs text-neutral-400">
+                <span>Gateway:</span>
+                <code className="rounded bg-neutral-900 px-2 py-1 text-[11px] text-neutral-300">{gatewayBase || ""}</code>
+              </div>
             </div>
-          </div>
           {showBalanceBanner && (
             <div className="mt-4 flex flex-col gap-3 rounded-lg border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-sm text-amber-100 md:flex-row md:items-center md:justify-between">
               <div>
@@ -834,7 +945,7 @@ export default function ChatPage() {
                     </select>
                     <button onClick={() => toggleArchive(selectedThread, !selectedThread.archived)} className="rounded border border-neutral-700 px-2 py-1 text-xs">{selectedThread.archived ? "Unarchive" : "Archive"}</button>
                   </div>
-                  <div className="max-h-[55vh] overflow-auto rounded border border-neutral-800 bg-neutral-950 p-2">
+                  <div className="h-[calc(100vh-260px)] md:h-[calc(100vh-320px)] overflow-auto rounded border border-neutral-800 bg-neutral-950 p-2">
                     {messages.map((m) => {
                       const isUser = m.role === "user";
                       const isAssistant = m.role === "assistant";
@@ -842,7 +953,14 @@ export default function ChatPage() {
                         <div key={m.id} className={`mb-3 flex ${isUser ? "justify-end" : "justify-start"}`}>
                           <div className={`max-w-[85%] rounded-2xl px-3 py-2 text-sm ${isUser ? "bg-emerald-700/25 text-emerald-100" : "bg-neutral-800 text-neutral-100"}`}>
                             <div className="mb-1 text-[11px] uppercase tracking-wide text-neutral-400">{m.role}</div>
-                            <div className="whitespace-pre-wrap">{m.content}</div>
+                            {isAssistant ? (
+                              <div
+                                className="prose prose-invert max-w-none prose-pre:my-2 prose-pre:bg-neutral-950 prose-pre:border prose-pre:border-neutral-800 prose-pre:rounded"
+                                dangerouslySetInnerHTML={{ __html: DOMPurify.sanitize(renderMarkdown(m.content), { ADD_ATTR: ["class"] }) }}
+                              />
+                            ) : (
+                              <div className="whitespace-pre-wrap">{m.content}</div>
+                            )}
                             {isAssistant && (
                               <div className="mt-2 text-right">
                                 <button
@@ -915,6 +1033,12 @@ export default function ChatPage() {
                         </div>
                       )}
                     </div>
+                    {/* Resolved model hint near composer for clarity */}
+                    {model === AUTO_MODEL_ID && bestValueInfo?.modelId && (
+                      <div className="text-[11px] text-neutral-400">
+                        Using model: <span className="text-neutral-200">{bestValueInfo.modelId}</span>
+                      </div>
+                    )}
                     <div className="flex items-end gap-2">
                       <textarea
                         ref={composeRef}
@@ -949,8 +1073,88 @@ export default function ChatPage() {
           </div>
         </div>
       </section>
+      {/* Mobile: floating new chat button */}
+      <button
+        onClick={createThread}
+        className="fixed bottom-6 right-6 z-30 md:hidden rounded-full bg-emerald-600 px-4 py-3 text-sm font-medium text-white shadow-lg"
+      >
+        New
+      </button>
       {toast && (
         <Toast message={toast.message} variant={toast.variant} onDismiss={() => setToast(null)} />
+      )}
+      {sidebarOpen && (
+        <div className="fixed inset-0 z-40">
+          <div className="absolute inset-0 bg-black/50" onClick={() => setSidebarOpen(false)} />
+          <div className="absolute inset-y-0 left-0 w-[86%] max-w-sm overflow-auto border-r border-neutral-800 bg-neutral-950 p-3 shadow-xl">
+            <div className="mb-2 flex items-center justify-between">
+              <div className="text-sm font-semibold">Navigation</div>
+              <button onClick={() => setSidebarOpen(false)} className="rounded border border-neutral-700 px-2 py-1 text-xs">Close</button>
+            </div>
+            {/* Folders */}
+            <div className="rounded-2xl border border-neutral-800 bg-neutral-900/40 p-3">
+              <div className="flex items-center justify-between">
+                <div className="text-sm font-semibold">Folders</div>
+                <div className="flex items-center gap-2">
+                  <button
+                    onClick={newFolder}
+                    disabled={!hasApiKey}
+                    className="rounded border border-neutral-700 px-2 py-1 text-xs disabled:cursor-not-allowed disabled:opacity-60"
+                  >
+                    New folder
+                  </button>
+                  <button
+                    onClick={createThread}
+                    disabled={!hasApiKey}
+                    className="rounded border border-neutral-700 px-2 py-1 text-xs disabled:cursor-not-allowed disabled:opacity-60"
+                  >
+                    New chat
+                  </button>
+                </div>
+              </div>
+              <div className="mt-2 space-y-1 text-sm">
+                <button onClick={() => { setSelectedFolder(null); setSidebarOpen(false); }} className={`block w-full text-left rounded px-2 py-1 ${selectedFolder ? "text-neutral-300" : "bg-neutral-800"}`}>All</button>
+                {folders.map((f) => (
+                  <div key={f.id} className="flex items-center gap-2">
+                    <button onClick={() => { setSelectedFolder(f.id); setSidebarOpen(false); }} className={`block w-full text-left rounded px-2 py-1 ${selectedFolder === f.id ? "bg-neutral-800" : "text-neutral-300"}`}>{f.name}</button>
+                    <button onClick={() => renameFolder(f)} className="rounded border border-neutral-700 px-1.5 py-0.5 text-[10px]">Rename</button>
+                    <button onClick={() => deleteFolder(f)} className="rounded border border-rose-900 bg-rose-900/20 px-1.5 py-0.5 text-[10px] text-rose-200">Delete</button>
+                  </div>
+                ))}
+              </div>
+              <div className="mt-3">
+                <input value={searchQ} onChange={(e) => setSearchQ(e.target.value)} placeholder="Search messages…" className="w-full rounded border border-neutral-800 bg-neutral-950 px-2 py-1 text-xs" />
+                <button
+                  onClick={runSearch}
+                  disabled={!hasApiKey}
+                  className="mt-2 w-full rounded border border-neutral-700 px-2 py-1 text-xs disabled:cursor-not-allowed disabled:opacity-60"
+                >
+                  Search
+                </button>
+              </div>
+            </div>
+            {/* Threads */}
+            <div className="mt-3 rounded-2xl border border-neutral-800 bg-neutral-900/40 p-3">
+              <div className="flex items-center justify-between">
+                <div className="text-sm font-semibold">Threads</div>
+              </div>
+              <div className="mt-2 divide-y divide-neutral-800 rounded-lg border border-neutral-800">
+                {visibleThreads.map((t) => (
+                  <button key={t.id} onClick={async () => { setSelectedThread(t); await loadMessages(t); setSidebarOpen(false); }} className={`w-full px-3 py-2 text-left hover:bg-neutral-900 ${selectedThread?.id === t.id ? "bg-neutral-900" : ""}`}>
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="min-w-0 flex-1">
+                        <div className="break-all text-sm font-medium text-neutral-100">{t.title}</div>
+                        <div className="truncate text-[12px] text-neutral-500">{t.last_message_at ? new Date(t.last_message_at).toLocaleString() : new Date(t.created_at).toLocaleString()}</div>
+                      </div>
+                      {t.archived && <span className="rounded-full bg-neutral-800 px-2 py-0.5 text-[10px] text-neutral-300">Archived</span>}
+                    </div>
+                  </button>
+                ))}
+                {!visibleThreads.length && <div className="p-3 text-sm text-neutral-400">No threads</div>}
+              </div>
+            </div>
+          </div>
+        </div>
       )}
     </main>
   );

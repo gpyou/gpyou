@@ -146,6 +146,32 @@ services:
         condition: service_healthy
     networks: [simnet]
 
+  # Seed dev environment after Gateway is healthy: create a dev-admin session and a test user.
+  seed-dev:
+    image: alpine:3.20
+    depends_on:
+      gateway:
+        condition: service_healthy
+    environment:
+      DEV_KEY: ${DEV_OVERRIDE_API_KEY:-sk_dev_ChangeMe}
+      SIMNET_USER_EMAIL: ${SIMNET_USER_EMAIL:-user@example.com}
+      SIMNET_USER_PASSWORD: ${SIMNET_USER_PASSWORD:-password123}
+    entrypoint: ["sh","-lc"]
+    command: |
+      set -e
+      apk add --no-cache curl jq >/dev/null
+      BASE="http://gateway:8787"
+      echo "[seed-dev] waiting for $BASE/health..."
+      for i in $(seq 1 60); do curl -fsS "$BASE/health" >/dev/null && break || sleep 2; done
+      echo "[seed-dev] dev-login to create admin session"
+      curl -fsS -X POST -H "Authorization: Bearer $DEV_KEY" "$BASE/api/auth/dev-login" >/dev/null || true
+      echo "[seed-dev] ensure test user exists: $SIMNET_USER_EMAIL"
+      curl -fsS -X POST -H "Content-Type: application/json" \
+        -d '{"email":"'"$SIMNET_USER_EMAIL"'","password":"'"$SIMNET_USER_PASSWORD"'"}' \
+        "$BASE/api/auth/register" >/dev/null || true
+    restart: "no"
+    networks: [simnet]
+
   weekly-runner:
     image: gpyou/gateway:simnet
     restart: unless-stopped
