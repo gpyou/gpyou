@@ -173,12 +173,6 @@ export default function StudioAppPage() {
     return () => controller.abort();
   }, [spec]);
 
-  useEffect(() => {
-    if (run.status === "completed" && run.id) {
-      loadOutputs(run.id);
-    }
-  }, [run.status, run.id, loadOutputs]);
-
   const loadOutputs = useCallback(
     async (jobId: string) => {
       if (!jobId) return;
@@ -191,12 +185,18 @@ export default function StudioAppPage() {
         setOutputsLoading(false);
         return;
       }
-      const assets = extractOutputs(res.data?.meta);
+      const assets = extractOutputs((res.data as any)?.meta);
       setOutputs(assets);
       setOutputsLoading(false);
     },
     []
   );
+
+  useEffect(() => {
+    if (run.status === "completed" && run.id) {
+      loadOutputs(run.id);
+    }
+  }, [run.status, run.id, loadOutputs]);
 
   const handleDownload = useCallback(
     async (asset: StudioOutput) => {
@@ -538,13 +538,13 @@ function extractOutputs(meta: any): StudioOutput[] {
     return [];
   })();
 
-  return candidates
+  const mapped = candidates
     .map((item, index) => {
       if (typeof item === "string") {
         return {
           key: item,
           name: item.split("/").pop() || `asset-${index + 1}`,
-        } satisfies StudioOutput;
+        } as StudioOutput;
       }
       if (!item || typeof item !== "object") return null;
       const key = ["object_key", "key", "file", "file_key", "path"].map((k) => (typeof item[k] === "string" ? item[k] : undefined)).find(Boolean);
@@ -559,9 +559,10 @@ function extractOutputs(meta: any): StudioOutput[] {
         kind,
         name,
         bytes: bytesValue ?? null,
-      } satisfies StudioOutput;
+      } as StudioOutput;
     })
-    .filter((v): v is StudioOutput => Boolean(v));
+    .filter((v): v is StudioOutput => v !== null);
+  return mapped;
 }
 
 function formatBytes(bytes?: number | null): string | undefined {

@@ -711,6 +711,10 @@ export default function ChatPage() {
         setMessages((prev) => (
           prev.concat([{ id: tempId, role: "assistant", content: "", created_at: new Date().toISOString() }])
         ));
+        if (!resp.body) {
+          showToast("Streaming response missing body.");
+          return;
+        }
         const reader = resp.body.getReader();
         const td = new TextDecoder();
         let buffer = "";

@@ -24,6 +24,8 @@ export type JobStatusResp = {
   wu_estimate?: number | null;
   wu_final?: number | null;
   error?: string | null;
+  // Optional metadata from providers (may include asset listings, etc.)
+  meta?: any;
 };
 
 export async function estimate(spec: StudioJobSpec): Promise<JsonResult<StudioEstimate>> {
