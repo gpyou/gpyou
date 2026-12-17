@@ -1,88 +1,49 @@
-# LLM Queue Operations
+# Inference jobs, leases and recovery
 
-This doc explains scheduling, timeouts, retries, and hedging behavior for the LLM job queue.
+[Chat request flow](../inference.md) · [Job status API](../api/jobs.md) · [Grafana dashboard](../../ops/grafana/dashboards/llm.json)
 
-## Data Model
+The [chat handler](../../gateway/crates/api-gateway/src/routes/chat.rs) dispatches work during the HTTP request. PostgreSQL holds job state for inspection and recovery. The background tasks sample the queue and expire leases. Returning a job to `PENDING` does not by itself start a new inference call.
 
-- `llm_jobs`: durable record for every request, including `status`, timestamps (`created_at`, `scheduled_at`, `dequeued_at`, `started_at`, `completed_at`), and accounting.
-- `llm_leases`: multiple per job for hedging. Only one winner (`is_winner = true`) is allowed by a partial unique index.
+## Read the records at the right level
 
-## Scheduling
+| Record | What it represents | What can go wrong |
+| --- | --- | --- |
+| `llm_jobs` | A logical job with project, model, request, routing metadata, status and timestamps | A retry may reuse an ID. The request specification can include conversation text. |
+| `llm_leases` | One provider attempt associated with a job | A primary and backup can both start. Some routes skip persistence when IDs fail UUID parsing. |
+| `usage_receipts` | A usage record written separately from response delivery | A write can lag or fail. Stream counts can reflect a partial snapshot. |
 
-Jobs eligible for scheduling have `status='PENDING'` and `scheduled_at <= now()`.
+The [queue migration](../../gateway/migrations/0043_llm_queue_upgrade.sql) permits one flagged winner per job. The [hedging migration](../../gateway/migrations/0050_dispatch_hedging_contract.sql) permits one receipt per non-null hedge group. Neither constraint requires a row to exist. Joining every attempt to every receipt can multiply the reported usage.
 
-Recommended selection pattern (SKIP LOCKED):
+For one job in a local PostgreSQL database, set the psql variable `job_id` to the UUID. This read-only query counts attempts separately and omits prompt text.
 
 ```sql
-WITH next AS (
-  SELECT id
-  FROM llm_jobs
-  WHERE status = 'PENDING'
-    AND scheduled_at <= now()
-  ORDER BY priority DESC, created_at
-  FOR UPDATE SKIP LOCKED
-  LIMIT $N
-)
-UPDATE llm_jobs j
-SET status = 'ASSIGNED', dequeued_at = now()
-FROM next
-WHERE j.id = next.id
-RETURNING j.id;
+SELECT j.id, j.model, j.status, j.created_at, j.started_at, j.completed_at,
+       COUNT(l.id) AS recorded_attempts,
+       COUNT(l.id) FILTER (WHERE l.is_winner) AS recorded_winners
+FROM llm_jobs j
+LEFT JOIN llm_leases l ON l.job_id = j.id
+WHERE j.id = :'job_id'::uuid
+GROUP BY j.id, j.model, j.status, j.created_at, j.started_at, j.completed_at;
 ```
 
-## Hedging
+## Investigate a slow or missing reply
 
-- A job may fan out to multiple providers (leases). On first token from a provider:
-  - Mark that lease `is_winner=true`, `status='WINNER'`, `winner_at=now()` and cancel others (`status='CANCELED'`).
-  - Gateways should only stream from the winner; all other streams are ignored.
+1. **Check the runtime.** Compare the gateway and model server responses to `GET /v1/models`. Confirm that the model ID resolves. Test a non-streaming call first.
+2. **Inspect routing.** Check `GET /v1/providers` on the relay for capacity and model information. Confirm that the gateway reaches the same completion path the agent serves. See the [simnet path and ID constraints](../inference.md#current-integration-limits).
+3. **Separate first response from completion.** The [dispatch policy](../../gateway/crates/api-gateway/src/dispatch/hedge.rs) can schedule a delayed backup. The gateway selects a stream at the first upstream chunk and tries to cancel competing attempts. Compare that timestamp with the first visible text and the last event in the client.
+4. **Reconcile the result.** Use the request ID in logs and the job ID in the [status API](../api/jobs.md). The scheduled path waits up to 30 seconds for a winner before returning 504 and attempting to mark the job expired. Check the client result before retrying.
 
-## Timeouts
+## Expiry and retries
 
-- `ASSIGNED` TTL: 3–5s (no ACK → `EXPIRED`).
-- `RUNNING` TTL: rolling extension on token output; idle beyond threshold (e.g., 20s) → `EXPIRED` and optionally reschedule.
-- A background task (`expire_llm_leases`) marks timed-out leases `EXPIRED` and reschedules jobs to `PENDING` if no winner and no active leases remain.
+The [expiry task](../../gateway/crates/api-gateway/src/llm_queue.rs) checks roughly every two seconds. It expires overdue assigned or running leases. An assigned or running job with no winner and no remaining active leases can return to `PENDING`. This can include a job with no recorded leases. The [startup code](../../gateway/crates/api-gateway/src/main.rs) runs this task alongside metrics collection.
 
-## Retries
+If adding a separate retry worker, select due pending rows by priority and creation time, claim them transactionally with `FOR UPDATE SKIP LOCKED`, and bound retries with backoff. Treat this as a proposed recovery strategy. Check the [idempotency behavior](../api/jobs.md#retries-and-idempotency) before replaying a request.
 
-- Use exponential backoff in `scheduled_at` upon a total failure (no winner), e.g.
-  - retry 1: +1s
-  - retry 2: +4s
-  - retry 3: +16s
-- Store retry count (`params->>'retry'`) or a dedicated column if stricter control is needed.
+## Metrics
 
-## Cancellation
+The gateway exposes Prometheus metrics at `/metrics`. Check the [instrument definitions](../../gateway/crates/api-gateway/src/metrics.rs) and actual observations together.
 
-- Client: `DELETE /v1/jobs/{id}` soft-cancels the job. Active leases become `CANCELED`. If the job already finished, no changes are made.
-- Admin: `POST /admin/jobs/{id}/cancel` same effect, intended for operator intervention.
-
-## Crash Recovery
-
-- Durable state allows clean recovery after restarts.
-- Orphaned `ASSIGNED`/`RUNNING` leases will be marked `EXPIRED` by the expiry task based on `lease_expires_at` and lack of updates.
-- Jobs with no winner and no active leases are rescheduled to `PENDING`.
-
-## Idempotency
-
-- `idempotency_key` is recorded on `llm_jobs` to deduplicate rapid duplicates:
-  - If a job is already `COMPLETED|RUNNING|ASSIGNED` with the same key, reuse the same `job_id`.
-- For non-streaming requests, the response is also cached using the `Idempotency-Key` header (if provided) or request hash fallback.
-
-## Metrics (Prometheus)
-
-- `gpy_llm_queue_depth{region,model}` — PENDING jobs gauge.
-- `gpy_llm_queue_age_seconds_bucket{bucket}` — age histogram for PENDING jobs.
-- `gpy_llm_jobs_total{status,model,region}` — job lifecycle counters.
-- `gpy_llm_leases_total{status}` — lease lifecycle counters.
-- `gpy_llm_job_latency_seconds_bucket{model,region}` — time from created→completed (todo: wire exact observation on finalization).
-- `ttft_ms{provider,model,region}` — time to first token, from hedging stream path.
-
-## Dashboards
-
-- A reference Grafana dashboard is provided at `/ops/grafana/dashboards/llm.json`.
-
-## Operational Tips
-
-- Keep `lease_ttl` short enough to fail fast but long enough for slow providers to ACK.
-- Monitor p95 TTFT and queue age; rising values indicate provider backpressure or model hot spots.
-- Use admin list filters to inspect specific model/region queues when debugging.
-
+- `gpy_llm_queue_depth` groups pending jobs by region and model. The sampler runs about every five seconds.
+- `gpy_llm_queue_age_seconds_bucket` samples the oldest 200 pending rows. A long-waiting job can appear in multiple samples.
+- `ttft_ms` and `gpy_first_token_latency_ms` track the start of a winning stream. The first chunk may carry only metadata.
+- `gpy_llm_jobs_total`, `gpy_llm_leases_total` and `gpy_llm_job_latency_seconds` are defined for lifecycle reporting. Verify coverage of the path under test before treating these as end-to-end totals.
